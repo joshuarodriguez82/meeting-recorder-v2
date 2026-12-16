@@ -29,6 +29,7 @@ Modeled on `services/portal_push_service.py` so nothing runs on the
 from __future__ import annotations
 
 import datetime
+import itertools
 import json
 import re
 import tempfile
@@ -47,6 +48,7 @@ logger = get_logger(__name__)
 BINDINGS_FILENAME = "context_hub_bindings.json"
 _TOKEN_KEY_FMT = "context_hub_token::{scope}"  # noqa: S105  # nosec B105 - keychain entry name, not a secret
 _HTTP_TIMEOUT_S = 30
+_PULL_TIMEOUT_S = 2.5
 _CONTEXT_CACHE_TTL_S = 300.0
 _MAX_PUSHED_HISTORY = 500
 _MAX_TASKS_PER_SESSION = 20
@@ -123,11 +125,15 @@ def parse_connection(text: str) -> Dict[str, str]:
     err = _base_url_error(hub_url)
     if err:
         raise ValueError(f"Context Hub hubUrl {err}")
+    workspace_kind = str(
+        blob.get("workspaceKind") or blob.get("workspace_kind") or ""
+    ).strip().lower()
     return {
         "hub_url": hub_url,
         "workspace_id": workspace_id,
         "project_id": project_id,
         "token": token,
+        "workspace_kind": workspace_kind,
     }
 
 
@@ -242,9 +248,9 @@ class HubPushService:
         self._path = self._dir / BINDINGS_FILENAME
         self._lock = threading.Lock()
         self._get_hub_url = get_hub_url or (lambda: "")
-        self._ctx_cache: Dict[Tuple[str, str], Tuple[float, str]] = {}
+        self._ctx_cache: Dict[str, Tuple[float, str]] = {}
         self._ctx_lock = threading.Lock()
-        self._rpc_id = 0
+        self._rpc_ids = itertools.count(1)
 
     # ── persistence ──────────────────────────────────────────────────
 
@@ -282,6 +288,8 @@ class HubPushService:
         token: str,
         workspace_name: str = "",
         project_name: str = "",
+        workspace_kind: str = "",
+        allow_shared: bool = False,
     ) -> Dict[str, Any]:
         if not (client_key or "").strip():
             raise ValueError("client is required")
@@ -295,6 +303,12 @@ class HubPushService:
             raise ValueError("project_id is required")
         if not (token or "").strip():
             raise ValueError("token is required")
+        wk = (workspace_kind or "").strip().lower()
+        if wk and wk != "personal" and not allow_shared:
+            raise ValueError(
+                "Refusing to bind a shared workspace without allow_shared=True — "
+                "meeting outcomes can carry customer or personal names."
+            )
 
         scope = scope_key(client_key, project_key)
         if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
@@ -303,7 +317,9 @@ class HubPushService:
             )
         with self._lock:
             data = self._read()
-            existing_pushed = list((data.get(scope) or {}).get("pushed_sessions") or [])
+            existing = data.get(scope) or {}
+            existing_pushed = list(existing.get("pushed_sessions") or [])
+            existing_steps = dict(existing.get("pushed_steps") or {})
             data[scope] = {
                 "client": client_key.strip().lower(),
                 "project": (project_key or "").strip().lower(),
@@ -312,6 +328,8 @@ class HubPushService:
                 "projectId": project_id.strip(),
                 "workspaceName": (workspace_name or "").strip(),
                 "projectName": (project_name or "").strip(),
+                "workspaceKind": wk or "personal",
+                "allowShared": bool(allow_shared),
                 "boundAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "enabled": True,
                 "broken": False,
@@ -319,6 +337,7 @@ class HubPushService:
                 "last_push_at": None,
                 "last_push_result": None,
                 "pushed_sessions": existing_pushed[-_MAX_PUSHED_HISTORY:],
+                "pushed_steps": existing_steps,
             }
             self._write(data)
             entry = dict(data[scope])
@@ -406,6 +425,30 @@ class HubPushService:
                     if session_id not in pushed:
                         pushed.append(session_id)
                     b["pushed_sessions"] = pushed[-_MAX_PUSHED_HISTORY:]
+                    steps = dict(b.get("pushed_steps") or {})
+                    steps.pop(session_id, None)
+                    b["pushed_steps"] = steps
+            self._write(data)
+
+    def _save_step_progress(
+        self, scope: str, session_id: str, progress: Dict[str, Any]
+    ) -> None:
+        """Persist per-step progress so a 503 mid-push never duplicates
+        already-created session/task/memory records on retry."""
+        if not session_id:
+            return
+        with self._lock:
+            data = self._read()
+            b = data.get(scope)
+            if not b:
+                return
+            steps = dict(b.get("pushed_steps") or {})
+            steps[session_id] = {
+                "session": bool(progress.get("session")),
+                "tasks": list(progress.get("tasks") or []),
+                "memories": list(progress.get("memories") or []),
+            }
+            b["pushed_steps"] = steps
             self._write(data)
 
     # ── MCP JSON-RPC transport ───────────────────────────────────────
@@ -418,11 +461,12 @@ class HubPushService:
         arguments: Dict[str, Any],
         *,
         scope: Optional[str] = None,
+        timeout_s: float = _HTTP_TIMEOUT_S,
     ) -> str:
-        self._rpc_id += 1
+        rpc_id = next(self._rpc_ids)
         body = json.dumps({
             "jsonrpc": "2.0",
-            "id": self._rpc_id,
+            "id": rpc_id,
             "method": "tools/call",
             "params": {"name": tool_name, "arguments": arguments},
         }).encode("utf-8")
@@ -440,7 +484,7 @@ class HubPushService:
         try:
             # URL scheme is allow-listed (https / localhost http) before reaching here.
             with urllib.request.urlopen(  # noqa: S310  # nosec B310
-                req, timeout=_HTTP_TIMEOUT_S
+                req, timeout=timeout_s
             ) as resp:
                 text = resp.read().decode("utf-8", "replace")
                 status = resp.status
@@ -537,18 +581,35 @@ class HubPushService:
         ws_id = binding["workspaceId"]
         proj_id = binding["projectId"]
 
-        session_args = _build_session_payload(session, ws_id, proj_id)
-        self._call_mcp_tool(hub_url, token, "record_session", session_args, scope=scope)
+        raw_progress = (
+            {} if force else dict((binding.get("pushed_steps") or {}).get(sid) or {})
+        )
+        progress: Dict[str, Any] = {
+            "session": bool(raw_progress.get("session")),
+            "tasks": list(raw_progress.get("tasks") or []),
+            "memories": list(raw_progress.get("memories") or []),
+        }
+
+        session_pushed = False
+        if not progress["session"]:
+            session_args = _build_session_payload(session, ws_id, proj_id)
+            self._call_mcp_tool(
+                hub_url, token, "record_session", session_args, scope=scope
+            )
+            progress["session"] = True
+            session_pushed = True
+            self._save_step_progress(scope, sid, progress)
 
         tasks_created = 0
-        for item in getattr(session, "action_items_struct", None) or []:
-            if tasks_created >= _MAX_TASKS_PER_SESSION:
-                break
-            if (getattr(item, "status", "open") or "open").lower() != "open":
+        open_items = [
+            item for item in (getattr(session, "action_items_struct", None) or [])
+            if (getattr(item, "status", "open") or "open").lower() == "open"
+            and (getattr(item, "text", "") or "").strip()
+        ][:_MAX_TASKS_PER_SESSION]
+        for idx, item in enumerate(open_items):
+            if idx in progress["tasks"]:
                 continue
             title = (getattr(item, "text", "") or "").strip()
-            if not title:
-                continue
             task_args: Dict[str, Any] = {
                 "workspace_id": ws_id,
                 "project_id": proj_id,
@@ -568,17 +629,22 @@ class HubPushService:
             if due and _ISO_DATE_RE.match(due):
                 task_args["due_date"] = due
             self._call_mcp_tool(hub_url, token, "create_task", task_args, scope=scope)
+            progress["tasks"].append(idx)
             tasks_created += 1
+            self._save_step_progress(scope, sid, progress)
 
         memories_created = 0
-        for dec in getattr(session, "decisions_struct", None) or []:
-            if memories_created >= _MAX_MEMORIES_PER_SESSION:
-                break
+        valid_decs = [
+            dec for dec in (getattr(session, "decisions_struct", None) or [])
+            if (getattr(dec, "title", "") or "").strip()
+            or (getattr(dec, "decided", "") or "").strip()
+        ][:_MAX_MEMORIES_PER_SESSION]
+        for idx, dec in enumerate(valid_decs):
+            if idx in progress["memories"]:
+                continue
             title = (getattr(dec, "title", "") or "").strip()
             decided = (getattr(dec, "decided", "") or "").strip()
             rationale = (getattr(dec, "rationale", "") or "").strip()
-            if not (title or decided):
-                continue
             body_parts = [p for p in (decided, f"Rationale: {rationale}" if rationale else "") if p]
             body = "\n".join(body_parts) or title
             mem_args: Dict[str, Any] = {
@@ -590,7 +656,9 @@ class HubPushService:
                 "tags": ["meeting-decision"],
             }
             self._call_mcp_tool(hub_url, token, "save_memory", mem_args, scope=scope)
+            progress["memories"].append(idx)
             memories_created += 1
+            self._save_step_progress(scope, sid, progress)
 
         note = (
             f"ok: session={sid} tasks={tasks_created} memories={memories_created}"
@@ -600,7 +668,7 @@ class HubPushService:
         return {
             "skipped": False,
             "session_id": sid,
-            "session_pushed": True,
+            "session_pushed": session_pushed or progress["session"],
             "tasks_created": tasks_created,
             "memories_created": memories_created,
         }
@@ -634,7 +702,7 @@ class HubPushService:
         if not token:
             return ""
 
-        cache_key = (scope, (query or "").strip().lower()[:120])
+        cache_key = scope
         now = time.monotonic()
         with self._ctx_lock:
             cached = self._ctx_cache.get(cache_key)
@@ -645,11 +713,11 @@ class HubPushService:
             "workspace_id": binding["workspaceId"],
             "project_id": binding["projectId"],
         }
-        if (query or "").strip():
-            args["query"] = query.strip()[:300]
 
         try:
-            text = self._call_mcp_tool(hub_url, token, "get_context", args)
+            text = self._call_mcp_tool(
+                hub_url, token, "get_context", args, timeout_s=_PULL_TIMEOUT_S
+            )
         except Exception as e:
             logger.debug(f"Context Hub pull_project_context failed for {scope}: {e}")
             return ""

@@ -7796,6 +7796,8 @@ class HubBindRequest(BaseModel):
     project_id: str = ""
     workspace_name: str = ""
     project_name: str = ""
+    workspace_kind: str = ""
+    allow_shared: bool = False
     token: str = ""
 
 
@@ -7828,6 +7830,8 @@ async def hub_bind(req: HubBindRequest):
             project_id=req.project_id,
             workspace_name=req.workspace_name,
             project_name=req.project_name,
+            workspace_kind=req.workspace_kind,
+            allow_shared=req.allow_shared,
             token=req.token,
         )
         if (req.connection or "").strip():
@@ -7837,6 +7841,7 @@ async def hub_bind(req: HubBindRequest):
                 hub_url=conn["hub_url"],
                 workspace_id=conn["workspace_id"],
                 project_id=conn["project_id"],
+                workspace_kind=conn.get("workspace_kind") or req.workspace_kind,
                 token=conn["token"],
             )
         binding = await asyncio.to_thread(
