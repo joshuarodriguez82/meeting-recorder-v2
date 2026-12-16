@@ -374,9 +374,11 @@ def test_known_profile_match_returns_real_name_immediately():
     assert tracker.drain_relabels() == []
 
 
-def test_a_name_is_withheld_when_the_meeting_is_full():
+def test_a_name_is_withheld_when_the_meeting_is_full(caplog):
     """A known voice is held to the same head-count as a numbered one:
-    a name must not open a seat the invite does not have."""
+    a name must not open a seat the invite does not have. The log must
+    give the real reason (the cap), not claim the match fell short of
+    the naming bar it actually cleared."""
     def _profile_lookup(embedding):
         if float(np.dot(embedding, VEC_B)) > 0.9:
             return "Jane Roe", 0.95
@@ -386,8 +388,11 @@ def test_a_name_is_withheld_when_the_meeting_is_full():
         embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}),
         profile_lookup=_profile_lookup, max_speakers=1)
     _found(tracker, 1.0)
-    assert tracker.assign(_clip(2.0), SR) != "Jane Roe"
+    with caplog.at_level("DEBUG", logger="core.live_speakers"):
+        assert tracker.assign(_clip(2.0), SR) != "Jane Roe"
     assert tracker.speaker_count == 1
+    assert "name withheld" in caplog.text
+    assert "below the live naming bar" not in caplog.text
 
 
 def test_profile_match_below_the_live_naming_bar_yields_speaker_n():

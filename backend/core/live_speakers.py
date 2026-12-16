@@ -455,10 +455,11 @@ class LiveSpeakerTracker:
                     logger.info(
                         "Live speaker name withheld: no room under the "
                         f"cap of {self._max_speakers}")
-                logger.debug(
-                    f"Live profile match '{name}' at {sim:.3f} is below the "
-                    f"live naming bar ({self._profile_name_threshold}); "
-                    f"falling back to a generic Speaker label.")
+                else:
+                    logger.debug(
+                        f"Live profile match '{name}' at {sim:.3f} is below "
+                        f"the live naming bar ({self._profile_name_threshold}); "
+                        f"falling back to a generic Speaker label.")
 
         label = self._match_or_create(embedding, duration_s)
         self._last_label = label

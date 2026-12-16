@@ -127,7 +127,7 @@ class _Live:
 
 
 def _service_with(tracker):
-    from tests._app_import import _stub_optional_modules
+    from _app_import import _stub_optional_modules
     _stub_optional_modules()
     from services.recording_service import RecordingService
     svc = RecordingService.__new__(RecordingService)
