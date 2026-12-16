@@ -32,7 +32,7 @@ jobs:
           - os: windows-latest
             label: cpu
             reqs: backend/requirements-cpu.txt
-          - os: macos-14
+          - os: macos-15
             label: mac
             reqs: backend/requirements-mac.txt
     steps:
