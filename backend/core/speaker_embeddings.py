@@ -83,6 +83,31 @@ def _get_classifier():
         return _classifier
 
 
+# The rate spkrec-ecapa-voxceleb was trained at. encode_batch does not
+# resample: audio at any other rate is read as 16 kHz, which shifts every
+# formant and gives a fingerprint that matches the wrong saved voice.
+ECAPA_SAMPLE_RATE = 16000
+
+
+def _at_ecapa_rate(chunk, fs: int):
+    """`chunk` (a [1, n] tensor at `fs` Hz) resampled to 16 kHz.
+
+    Recordings are finalised at 16 kHz already, so this is a no-op for
+    them. An imported .wav is copied as-is (session_service
+    import_from_file), so a 44.1 or 48 kHz file reaches here at its own
+    rate. Returns None when the resample fails, the same as an
+    unreadable span."""
+    if not fs or int(fs) == ECAPA_SAMPLE_RATE:
+        return chunk
+    try:
+        import torchaudio
+        return torchaudio.functional.resample(
+            chunk, orig_freq=int(fs), new_freq=ECAPA_SAMPLE_RATE)
+    except Exception as e:
+        logger.debug(f"Could not resample {fs} Hz span for ECAPA: {e}")
+        return None
+
+
 def is_available() -> bool:
     """Probe whether the encoder can be loaded. Safe to call before
     diarization has run; returns False on any import error so callers
@@ -106,7 +131,8 @@ def extract_speaker_centroids(
     Compute per-speaker centroid embeddings.
 
     Args:
-        audio_path: 16 kHz mono WAV file (the session's final audio).
+        audio_path: the session's audio. Recordings are 16 kHz mono; an
+            imported file may be at any rate and is resampled per turn.
         turns_by_speaker: {speaker_label: [(start_s, end_s), ...]}.
             Speaker labels come from diarize() and are session-local
             (e.g. "SPEAKER_00", "SPEAKER_01"). Turns can be in any order;
@@ -170,7 +196,7 @@ def extract_speaker_centroids(
             return None
         if chunk.shape[0] > 1:
             chunk = chunk.mean(dim=0, keepdim=True)
-        return chunk
+        return _at_ecapa_rate(chunk, fs)
 
     per_turn = _embed_turns(classifier, _read_span, turns_by_speaker,
                             min_total_seconds)
@@ -267,7 +293,7 @@ def extract_turn_embeddings(
             return None
         if chunk.shape[0] > 1:
             chunk = chunk.mean(dim=0, keepdim=True)
-        return chunk
+        return _at_ecapa_rate(chunk, fs)
 
     out = _embed_turns(classifier, _read_span, turns_by_speaker,
                        min_total_seconds)
