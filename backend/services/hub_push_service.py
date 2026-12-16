@@ -50,10 +50,12 @@ _TOKEN_KEY_FMT = "context_hub_token::{scope}"  # noqa: S105  # nosec B105 - keyc
 _HTTP_TIMEOUT_S = 30
 _PULL_TIMEOUT_S = 2.5
 _CONTEXT_CACHE_TTL_S = 300.0
+_PULL_FAILURE_CACHE_TTL_S = 60.0
 _MAX_PUSHED_HISTORY = 500
 _MAX_TASKS_PER_SESSION = 20
 _MAX_MEMORIES_PER_SESSION = 10
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_WS_KIND_HEAD_RE = re.compile(r"^Workspace\b[^|\n]*\|\s*([a-zA-Z0-9_-]+)\s*\|", re.IGNORECASE)
 
 
 class HubTransient(Exception):
@@ -248,7 +250,7 @@ class HubPushService:
         self._path = self._dir / BINDINGS_FILENAME
         self._lock = threading.Lock()
         self._get_hub_url = get_hub_url or (lambda: "")
-        self._ctx_cache: Dict[str, Tuple[float, str]] = {}
+        self._ctx_cache: Dict[str, Tuple[float, float, str]] = {}
         self._ctx_lock = threading.Lock()
         self._rpc_ids = itertools.count(1)
 
@@ -304,11 +306,26 @@ class HubPushService:
         if not (token or "").strip():
             raise ValueError("token is required")
         wk = (workspace_kind or "").strip().lower()
-        if wk and wk != "personal" and not allow_shared:
-            raise ValueError(
-                "Refusing to bind a shared workspace without allow_shared=True — "
-                "meeting outcomes can carry customer or personal names."
+        if not allow_shared:
+            if wk and wk != "personal":
+                raise ValueError(
+                    f"Refusing to bind a {wk} workspace without allow_shared=True — "
+                    "meeting outcomes can carry customer or personal names."
+                )
+            verified_kind = self._verify_workspace_kind(
+                hub_url, token.strip(), workspace_id.strip()
             )
+            if verified_kind != "personal":
+                if not verified_kind:
+                    raise ValueError(
+                        "Could not verify workspace kind from Context Hub — "
+                        "refusing to bind without allow_shared=True."
+                    )
+                raise ValueError(
+                    f"Refusing to bind a {verified_kind} workspace without allow_shared=True — "
+                    "meeting outcomes can carry customer or personal names."
+                )
+            wk = verified_kind
 
         scope = scope_key(client_key, project_key)
         if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
@@ -463,6 +480,21 @@ class HubPushService:
         scope: Optional[str] = None,
         timeout_s: float = _HTTP_TIMEOUT_S,
     ) -> str:
+        text, _ = self._call_mcp_tool_raw(
+            hub_url, token, tool_name, arguments, scope=scope, timeout_s=timeout_s
+        )
+        return text
+
+    def _call_mcp_tool_raw(
+        self,
+        hub_url: str,
+        token: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        *,
+        scope: Optional[str] = None,
+        timeout_s: float = _HTTP_TIMEOUT_S,
+    ) -> Tuple[str, Any]:
         rpc_id = next(self._rpc_ids)
         body = json.dumps({
             "jsonrpc": "2.0",
@@ -539,7 +571,43 @@ class HubPushService:
             if scope:
                 self._record_result(scope, ok=False, note=f"tool error — {safe}")
             raise HubPermanent(f"Context Hub tool {tool_name} failed: {safe}")
-        return reply_text
+        return reply_text, result.get("structuredContent")
+
+    def _verify_workspace_kind(
+        self, hub_url: str, token: str, workspace_id: str
+    ) -> str:
+        """Query the Hub via use_tool(get_workspace) and return lowercase kind,
+        or '' when the Hub cannot be reached or kind cannot be parsed (fail closed)."""
+        try:
+            reply_text, structured = self._call_mcp_tool_raw(
+                hub_url,
+                token,
+                "use_tool",
+                {
+                    "name": "get_workspace",
+                    "arguments": {"workspace_id": workspace_id},
+                },
+                timeout_s=10.0,
+            )
+        except Exception as e:
+            logger.warning(
+                f"Context Hub workspace kind verification failed: "
+                f"{self._redact(str(e), token)}"
+            )
+            return ""
+
+        if isinstance(structured, dict):
+            raw_kind = structured.get("kind")
+            if not raw_kind and isinstance(structured.get("workspace"), dict):
+                raw_kind = structured["workspace"].get("kind")
+            if isinstance(raw_kind, str) and raw_kind.strip():
+                return raw_kind.strip().lower()
+
+        first_line = (reply_text or "").splitlines()[0] if reply_text else ""
+        m = _WS_KIND_HEAD_RE.match(first_line.strip())
+        if m:
+            return m.group(1).strip().lower()
+        return ""
 
     # ── outbound push ────────────────────────────────────────────────
 
@@ -706,8 +774,8 @@ class HubPushService:
         now = time.monotonic()
         with self._ctx_lock:
             cached = self._ctx_cache.get(cache_key)
-            if cached and (now - cached[0]) < _CONTEXT_CACHE_TTL_S:
-                return cached[1]
+            if cached and (now - cached[0]) < cached[1]:
+                return cached[2]
 
         args: Dict[str, Any] = {
             "workspace_id": binding["workspaceId"],
@@ -720,11 +788,13 @@ class HubPushService:
             )
         except Exception as e:
             logger.debug(f"Context Hub pull_project_context failed for {scope}: {e}")
+            with self._ctx_lock:
+                self._ctx_cache[cache_key] = (now, _PULL_FAILURE_CACHE_TTL_S, "")
             return ""
 
         trimmed = text[:max_chars].strip() if max_chars > 0 else text.strip()
         with self._ctx_lock:
-            self._ctx_cache[cache_key] = (now, trimmed)
+            self._ctx_cache[cache_key] = (now, _CONTEXT_CACHE_TTL_S, trimmed)
         return trimmed
 
     @staticmethod

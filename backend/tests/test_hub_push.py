@@ -74,6 +74,11 @@ def fake_secrets(monkeypatch):
     fk = FakeSecrets()
     monkeypatch.setattr(hps.secrets, "set_secret", fk.set_secret)
     monkeypatch.setattr(hps.secrets, "get_secret", fk.get_secret)
+    # Default stub so bind() verifies personal workspace cleanly unless a test
+    # overrides urlopen with a custom handler.
+    def _default_personal(req, timeout=None):
+        return _rpc_ok("Workspace `ws-personal` | personal | visibility: private")
+    monkeypatch.setattr(hps.urllib.request, "urlopen", _default_personal)
     return fk
 
 
@@ -318,8 +323,11 @@ def test_pull_project_context_caches_and_degrades_gracefully(tmp_path, fake_secr
     def boom(req, payload):
         raise OSError("network unreachable")
 
-    _patch_http(monkeypatch, boom)
+    fail_calls = _patch_http(monkeypatch, boom)
     assert svc.pull_project_context("acme", "contact center") == ""
+    # Failure is cached for 60s so offline Hub does not stall every Co-Pilot question.
+    assert svc.pull_project_context("acme", "contact center") == ""
+    assert len(fail_calls) == 1
 
 
 def test_copilot_meeting_context_includes_hub_context_when_present():
@@ -392,8 +400,14 @@ def test_pull_uses_short_timeout_and_caches_by_scope(tmp_path, fake_secrets, mon
     assert calls[0]["timeout"] is not None and calls[0]["timeout"] <= 3.0
 
 
-def test_bind_refuses_shared_workspace_unless_explicitly_allowed(tmp_path, fake_secrets):
+def test_bind_refuses_shared_workspace_unless_explicitly_allowed(tmp_path, fake_secrets, monkeypatch):
     svc = HubPushService(tmp_path)
+    # Connection block omits workspaceKind — bind() MUST query Hub via use_tool(get_workspace)
+    # and fail closed when the Hub reports a shared workspace.
+    calls = _patch_http(
+        monkeypatch,
+        lambda req, payload: _rpc_ok("Workspace `ws-shared` | shared | visibility: members"),
+    )
     with pytest.raises(ValueError, match="shared workspace"):
         svc.bind(
             "acme", "contact center",
@@ -401,8 +415,23 @@ def test_bind_refuses_shared_workspace_unless_explicitly_allowed(tmp_path, fake_
             workspace_id="ws-shared",
             project_id="P-10",
             token=TOKEN,
-            workspace_kind="shared",
         )
+    assert len(calls) == 1
+    assert calls[0]["body"]["params"]["name"] == "use_tool"
+    assert calls[0]["body"]["params"]["arguments"]["name"] == "get_workspace"
+
+    # Fail closed when Hub is unreachable or returns unparseable text.
+    _patch_http(monkeypatch, lambda req, payload: _rpc_ok("unexpected response format"))
+    with pytest.raises(ValueError, match="Could not verify workspace kind"):
+        svc.bind(
+            "acme", "contact center",
+            hub_url="https://hub.example.com",
+            workspace_id="ws-unknown",
+            project_id="P-10",
+            token=TOKEN,
+        )
+
+    # Explicit allow_shared=True succeeds.
     binding = svc.bind(
         "acme", "contact center",
         hub_url="https://hub.example.com",
