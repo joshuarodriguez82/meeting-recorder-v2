@@ -23,6 +23,7 @@ from typing import Iterable, List, Optional
 
 MAX_ATTENDEES = 15
 MAX_NOTES_CHARS = 800
+MAX_HUB_CONTEXT_CHARS = 2000
 
 
 def speaker_name(segment: dict) -> str:
@@ -54,9 +55,10 @@ def format_transcript(segments: Iterable[dict], limit: int = 200) -> str:
     return "\n".join(f"{who}: {text}" for who, text in turns)
 
 
-def meeting_context(session: Optional[object]) -> str:
+def meeting_context(session: Optional[object], hub_context: str = "") -> str:
     """The meeting's own facts, from the session: name, client, project,
-    organiser, attendees, and the user's notes so far."""
+    organiser, attendees, the user's notes so far, and optional project
+    history pulled from AI Context Hub."""
     if session is None:
         return ""
     lines = []
@@ -84,4 +86,9 @@ def meeting_context(session: Optional[object]) -> str:
         if len(notes) > MAX_NOTES_CHARS:
             notes = notes[:MAX_NOTES_CHARS].rstrip() + " …"
         lines.append("The user's own notes so far:\n" + notes)
+    hub = (hub_context or "").strip()
+    if hub:
+        if len(hub) > MAX_HUB_CONTEXT_CHARS:
+            hub = hub[:MAX_HUB_CONTEXT_CHARS].rstrip() + " …"
+        lines.append("Project context (AI Context Hub):\n" + hub)
     return "\n".join(lines)

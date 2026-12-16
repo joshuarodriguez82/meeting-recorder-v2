@@ -137,6 +137,7 @@ rather than one value, per rule 5.
 | `list_meetings` | yes — exact |
 | `get_meeting` | yes — exact |
 | `get_portal_binding` | yes — the tool whose whole purpose is the identity |
+| `get_context_hub_binding` | yes — returns AI Context Hub `workspaceId` and `projectId` for a scope |
 
 The identifier *parameter* remains `session_id`, not `meeting_id`: it is
 the key in `/sessions/{id}`, in every stored session JSON, and in the

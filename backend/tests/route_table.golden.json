@@ -350,6 +350,30 @@
   ]
  ],
  [
+  "/hub/bind",
+  [
+   "POST"
+  ]
+ ],
+ [
+  "/hub/bindings",
+  [
+   "GET"
+  ]
+ ],
+ [
+  "/hub/sync",
+  [
+   "POST"
+  ]
+ ],
+ [
+  "/hub/unbind",
+  [
+   "POST"
+  ]
+ ],
+ [
   "/insights/summary",
   [
    "GET"
