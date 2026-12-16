@@ -241,23 +241,28 @@ def _merging_tracker():
         v = np.asarray(v, dtype=np.float32)
         return v / np.linalg.norm(v)
 
-    seq = [unit([0.6, 0.8, 0.0]), unit([0.6, -0.8, 0.0])]
+    # Each label is founded by two clips (live_speakers probation), and
+    # a two-clip centroid needs ~24 clips of the shared voice to converge.
+    a, b = unit([0.6, 0.8, 0.0]), unit([0.6, -0.8, 0.0])
+    seq = [a, a, b, b]
     seq += [unit([0.95, 0.31, 0.0]) if k % 2 == 0
-            else unit([0.95, -0.31, 0.0]) for k in range(12)]
+            else unit([0.95, -0.31, 0.0]) for k in range(24)]
     it = iter(seq)
     return LiveSpeakerTracker(embed_fn=lambda pcm, sr: next(it))
 
 
 def test_merged_speakers_are_relabelled_on_screen_and_in_history():
     lt, model, q = _transcriber(_merging_tracker())
-    for k in range(14):
+    for k in range(28):
         _say(lt, model, "them", f"far end sentence number {k} goes here",
              LOUD)
     events = _events(q)
     relabels = [e for e in events if e.get("type") == "relabel"]
     assert {"type": "relabel", "from": "Speaker 2",
             "to": "Speaker 1"} in relabels
-    assert {s.get("speaker_label") for s in lt.all_segments()} == {
+    # Every segment that carries a label carries the surviving one; the
+    # first clip of each voice, heard while on probation, carries none.
+    assert {s.get("speaker_label") for s in lt.all_segments()} - {None} == {
         "Speaker 1"}
 
 
@@ -280,7 +285,7 @@ def _stream_payload():
     drain()
     _say(lt, model, "you", "we should ship the release on friday", QUIET)
     drain()
-    for k in range(14):
+    for k in range(28):
         text = ("we should ship the release on friday" if k == 3
                 else f"far end sentence number {k} goes here")
         _say(lt, model, "them", text, LOUD)

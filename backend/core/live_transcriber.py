@@ -409,6 +409,18 @@ class LiveTranscriber:
     def is_running(self) -> bool:
         return self._running
 
+    @property
+    def speaker_tracker(self) -> Optional[object]:
+        """The live speaker tracker in use, or None."""
+        return self._speaker_tracker
+
+    def set_speaker_tracker(self, tracker: Optional[object]) -> None:
+        """Swap the speaker tracker. Called before start() for each
+        recording: this object outlives recordings, so a tracker built
+        once at the first recording kept the Settings toggle (on or off)
+        of that first recording until the app restarted."""
+        self._speaker_tracker = tracker
+
     def start(
         self,
         samplerate: int,
@@ -684,21 +696,6 @@ class LiveTranscriber:
                 f"Live transcribe call raised [{source.label}]: {e}")
             return 0
 
-        speaker_label: Optional[str] = None
-        if (source is self._loopback and self._speaker_tracker is not None
-                and len(audio) > 0):
-            try:
-                speaker_label = self._speaker_tracker.assign(audio, source.sr)
-                drain = getattr(self._speaker_tracker, "drain_relabels", None)
-                for old, new in (drain() if drain else []):
-                    self._relabel(old, new)
-            except Exception as e:
-                # Never let a speaker-ID failure take down the live
-                # transcript — degrade to the plain "them" label for
-                # this chunk only, exactly as if no tracker were wired.
-                logger.debug(f"Live speaker assignment failed: {e}")
-                speaker_label = None
-
         pending: List[dict] = []
         for s in segments_iter:
             text = (s.text or "").strip()
@@ -712,8 +709,6 @@ class LiveTranscriber:
                 "speaker": source.label,
             }
             self._next_id += 1
-            if speaker_label:
-                segment["speaker_label"] = speaker_label
             pending.append(segment)
         if not pending:
             return 0
@@ -740,9 +735,49 @@ class LiveTranscriber:
                 f"Live [{source.label}] chunk replaces {len(decision.retract)} "
                 f"quieter duplicate segment(s) from the other stream")
             self._retract(decision.retract)
+        # Speaker labelling runs only now, on a chunk that produced words
+        # AND survived the cross-stream dedup. It used to run before
+        # either: a chunk with no speech (music, a notification, room
+        # noise) and a chunk later dropped as a duplicate of the other
+        # stream (the user's own voice routed into system audio) still
+        # trained or created live speakers, which is one way a two-person
+        # call grew extra "Speaker N"s.
+        speaker_label = self._label_speaker(source, audio, pending,
+                                            window_start)
         for segment in pending:
+            if speaker_label:
+                segment["speaker_label"] = speaker_label
             self._publish(segment)
         return len(pending)
+
+    def _label_speaker(self, source: "_SourceBuffer", audio: np.ndarray,
+                       pending: List[dict],
+                       window_start: float) -> Optional[str]:
+        """One live speaker label for a transcribed loopback chunk, or
+        None. Fingerprints only the span Whisper heard speech in: the
+        VAD chunk carries pre-roll and trailing silence that say nothing
+        about the voice and dilute a short clip's embedding."""
+        if (source is not self._loopback or self._speaker_tracker is None
+                or len(audio) == 0 or not pending):
+            return None
+        sr = source.sr
+        lo = int(max(0.0, min(s["start"] for s in pending) - window_start) * sr)
+        hi = int((max(s["end"] for s in pending) - window_start) * sr)
+        lo = max(0, min(lo, len(audio)))
+        hi = max(lo, min(hi, len(audio)))
+        speech = audio[lo:hi] if hi > lo else audio
+        try:
+            label = self._speaker_tracker.assign(speech, sr)
+            drain = getattr(self._speaker_tracker, "drain_relabels", None)
+            for old, new in (drain() if drain else []):
+                self._relabel(old, new)
+            return label
+        except Exception as e:
+            # Never let a speaker-ID failure take down the live
+            # transcript — degrade to the plain "them" label for this
+            # chunk only, exactly as if no tracker were wired.
+            logger.debug(f"Live speaker assignment failed: {e}")
+            return None
 
     def _try_drain_one(self, source: _SourceBuffer) -> bool:
         """If `source` has a chunk ready (VAD boundary, or a full fixed

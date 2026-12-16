@@ -2850,6 +2850,13 @@ def _start_recording_sync(req: StartRecordingRequest):
     # core/speaker_roster.roster_names() reads it positionally and ""
     # is its documented "no organiser" input.
     session.organizer = str(req.organizer or "")
+    # The live speaker tracker is already running; give it the invite
+    # now so it caps speakers at the head-count and names only invitees.
+    try:
+        svc.recording_svc.set_live_roster(session.attendees,
+                                          session.organizer)
+    except Exception as e:
+        logger.debug(f"Live roster not applied: {e}")
     svc.current_session = session
     svc.record_started_at = datetime.now()
     return session

@@ -334,3 +334,107 @@ def test_the_live_path_does_not_pay_for_word_timestamps():
     nothing in it consumes them."""
     assert _run_one_window().get("word_timestamps") is False
 
+
+
+# ── Speaker labelling runs on transcribed, kept speech only ──────────
+#
+# The tracker used to be called before the chunk's text was read and
+# before the cross-stream dedup. A chunk with no words (music, a chime,
+# room noise) and a chunk dropped as a duplicate of the mic (the user's
+# own voice routed into system audio) still created or trained live
+# speakers.
+
+
+class _RecordingTracker:
+    def __init__(self, label="Speaker 1"):
+        self.calls = []
+        self.label = label
+
+    def reset(self):
+        pass
+
+    def assign(self, pcm, samplerate):
+        self.calls.append(len(pcm))
+        return self.label
+
+
+class _ScriptedModel(_FakeModel):
+    """Returns the segments it is given, in seconds from chunk start."""
+
+    def __init__(self, spans):
+        super().__init__()
+        self.spans = spans
+
+    def transcribe(self, audio, **opts):
+        self.calls.append(len(audio))
+        return iter([_FakeSegment(a, b, t) for a, b, t in self.spans]), None
+
+
+def _loopback_chunk(lt):
+    lt._running = True
+    lt.push_loopback(_sine(1.5))
+    lt.push_loopback(_silence(0.5))
+    return lt._try_drain_one(lt._loopback)
+
+
+def test_a_chunk_with_no_words_never_reaches_the_speaker_tracker():
+    engine = _FakeEngine()
+    engine._model = _ScriptedModel([(0.0, 1.0, "   ")])
+    tracker = _RecordingTracker()
+    lt = LiveTranscriber(engine_provider=lambda: engine, samplerate=SR,
+                         speaker_tracker=tracker)
+    assert _loopback_chunk(lt) is True
+    assert tracker.calls == []
+
+
+def test_a_chunk_dropped_as_a_duplicate_never_reaches_the_speaker_tracker():
+    class _DropAll:
+        def observe(self, *a, **k):
+            class D:
+                drop = True
+                retract = []
+            return D()
+
+    engine = _FakeEngine()
+    tracker = _RecordingTracker()
+    lt = LiveTranscriber(engine_provider=lambda: engine, samplerate=SR,
+                         speaker_tracker=tracker)
+    lt._deduper = _DropAll()
+    assert _loopback_chunk(lt) is True
+    assert tracker.calls == []
+    assert lt.all_segments() == []
+
+
+def test_the_tracker_hears_only_the_span_whisper_found_speech_in():
+    engine = _FakeEngine()
+    engine._model = _ScriptedModel([(0.4, 1.0, "hello"), (1.0, 1.3, "there")])
+    tracker = _RecordingTracker()
+    lt = LiveTranscriber(engine_provider=lambda: engine, samplerate=SR,
+                         speaker_tracker=tracker)
+    assert _loopback_chunk(lt) is True
+    assert tracker.calls == [int(1.3 * SR) - int(0.4 * SR)]
+    assert all(s.get("speaker_label") == "Speaker 1"
+               for s in lt.all_segments())
+
+
+def test_an_unsure_tracker_leaves_the_segment_as_them():
+    engine = _FakeEngine()
+    lt = LiveTranscriber(engine_provider=lambda: engine, samplerate=SR,
+                         speaker_tracker=_RecordingTracker(label=None))
+    assert _loopback_chunk(lt) is True
+    segs = lt.all_segments()
+    assert segs and all("speaker_label" not in s for s in segs)
+    assert segs[0]["speaker"] == "them"
+
+
+def test_the_speaker_tracker_can_be_replaced_between_recordings():
+    engine = _FakeEngine()
+    first, second = _RecordingTracker("A"), _RecordingTracker("B")
+    lt = LiveTranscriber(engine_provider=lambda: engine, samplerate=SR,
+                         speaker_tracker=first)
+    lt.set_speaker_tracker(second)
+    assert lt.speaker_tracker is second
+    _loopback_chunk(lt)
+    assert first.calls == [] and second.calls
+    lt.set_speaker_tracker(None)
+    assert lt.speaker_tracker is None

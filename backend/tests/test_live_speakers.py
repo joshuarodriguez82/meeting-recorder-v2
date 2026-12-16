@@ -19,10 +19,18 @@ behavior:
     embedding jitter on short clips;
   * creating is HARD — a separate, much lower "clearly different"
     threshold (0.40) AND a 2.5s duration floor, both required;
-  * anything ambiguous or short goes to the best existing match,
-    never to a new identity;
   * a real NAME needs 0.88 similarity AND 2.5s, because a confidently
     wrong name is the worst failure this feature has.
+
+December 2026 changed what happens when the tracker is NOT sure:
+
+  * a clearly new voice is a candidate until a second clip confirms it
+    (probation), so one bad clip can no longer create a person;
+  * an ambiguous clip, a clip too short to found anyone on, a new voice
+    past the cap, and a chunk holding two voices all come back None
+    ("Them") instead of the nearest speaker's label, and nothing learns
+    from them;
+  * the cap can be set per meeting from the invite's head-count.
 
 The `_clip` default duration is 3.0s (above MIN_NEW_SPEAKER_SECONDS)
 so tests that aren't ABOUT the duration gate read cleanly; tests that
@@ -36,9 +44,12 @@ import pytest
 
 from core.live_speakers import (
     MATCH_THRESHOLD,
+    MAX_LIVE_SPEAKERS,
     MIN_NEW_SPEAKER_SECONDS,
     NEW_SPEAKER_THRESHOLD,
+    PROBATION_CLIPS,
     PROFILE_NAME_THRESHOLD,
+    PURITY_CHECK_SECONDS,
     LiveSpeakerTracker,
 )
 
@@ -95,6 +106,25 @@ def test_threshold_constants_encode_the_merge_bias():
     assert MIN_NEW_SPEAKER_SECONDS >= 2.0
 
 
+def _found(tracker, marker, duration_s=3.0):
+    """Create a speaker the only way one can now be created: a clearly
+    new voice heard twice. Returns the label the second clip got."""
+    first = tracker.assign(_clip(marker, duration_s), SR)
+    assert first is None, "a single clip must never create a speaker"
+    return tracker.assign(_clip(marker, duration_s), SR)
+
+
+def _two_voice_clip(first_marker, second_marker, duration_s=6.0):
+    """A chunk whose first half is one voice and second half another,
+    the shape a quick back-and-forth produces. The fake embed_fn reads
+    pcm[0], so a whole-chunk embedding sees only the FIRST voice: that
+    is the blend being mistaken for one person."""
+    n = int(duration_s * SR)
+    pcm = np.full(n, first_marker, dtype=np.float32)
+    pcm[n // 2:] = second_marker
+    return pcm
+
+
 # ── Fix 1: over-splitting ────────────────────────────────────────────
 
 
@@ -107,9 +137,8 @@ def test_one_jittery_voice_over_many_short_clips_stays_one_speaker():
     the old 0.75 threshold, and every dip minting a new identity.
 
     Here: 12 clips of ONE voice, each a slightly rotated version of the
-    same underlying vector (cosine to the base vector runs ~0.71-0.995,
-    i.e. squarely in the range that used to create new speakers). The
-    tracker must end with exactly ONE label.
+    same underlying vector. The tracker must end with exactly ONE
+    speaker, and every label it does show must be that speaker.
     """
     rng = np.random.default_rng(20260811)
     base = _unit([1.0, 0.0, 0.0])
@@ -119,8 +148,6 @@ def test_one_jittery_voice_over_many_short_clips_stays_one_speaker():
         jitter[0] = abs(jitter[0]) * 0.05   # keep it the SAME voice
         vectors[float(i)] = _unit(base + jitter)
 
-    # Sanity: this jitter really does push below the OLD 0.75 bar at
-    # least once — otherwise the test wouldn't reproduce the bug.
     assert any(float(np.dot(v, base)) < 0.75 for v in vectors.values())
 
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vectors))
@@ -128,138 +155,133 @@ def test_one_jittery_voice_over_many_short_clips_stays_one_speaker():
 
     assert tracker.speaker_count == 1, (
         f"one voice split into {tracker.speaker_count} identities: "
-        f"{sorted(set(labels))}")
-    assert set(labels) == {"Speaker 1"}
+        f"{sorted(set(labels) - {None})}")
+    assert set(labels) - {None} == {"Speaker 1"}
+
+
+def test_a_single_clip_never_creates_a_speaker():
+    """Probation. One clearly-new clip used to create "Speaker N" for
+    the rest of the call; a laugh or a burst of crosstalk was enough."""
+    tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A}))
+    assert tracker.assign(_clip(1.0), SR) is None
+    assert tracker.speaker_count == 0
+    assert tracker.assign(_clip(1.0), SR) == "Speaker 1"
+    assert tracker.speaker_count == 1
+
+
+def test_a_one_off_voice_never_becomes_a_speaker():
+    """A clearly new voice heard once, then never again within the
+    probation window, expires without ever being shown as a person."""
+    vectors = {1.0: VEC_A, 2.0: VEC_B, 3.0: VEC_A_NEAR}
+    tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vectors))
+    _found(tracker, 1.0)
+    assert tracker.assign(_clip(2.0), SR) is None      # B: candidate only
+    for _ in range(PROBATION_CLIPS + 1):
+        tracker.assign(_clip(3.0), SR)                 # A keeps talking
+    assert tracker.assign(_clip(2.0), SR) is None      # B again: too late
+    assert tracker.speaker_count == 1
+    assert tracker.stats()["candidates_expired"] >= 1
 
 
 def test_same_voice_twice_gets_same_label():
     tracker = LiveSpeakerTracker(
         embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_A_NEAR}))
-    l1 = tracker.assign(_clip(1.0), SR)
-    l2 = tracker.assign(_clip(2.0), SR)
-    assert l1 == l2 == "Speaker 1"
+    assert _found(tracker, 1.0) == "Speaker 1"
+    assert tracker.assign(_clip(2.0), SR) == "Speaker 1"
     assert tracker.speaker_count == 1
 
 
 def test_clearly_different_voice_still_gets_new_label():
     """Biasing toward merging must not collapse everyone into one
-    label — an orthogonal voice (cosine 0.0, well under the 0.40
-    "clearly different" bar) on a long-enough clip still earns its own
-    identity."""
+    label: an orthogonal voice heard twice earns its own identity."""
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}))
-    l1 = tracker.assign(_clip(1.0), SR)
-    l2 = tracker.assign(_clip(2.0), SR)
+    l1 = _found(tracker, 1.0)
+    l2 = _found(tracker, 2.0)
     assert l1 != l2
     assert tracker.speaker_count == 2
 
 
-def test_ambiguous_similarity_goes_to_best_match_not_a_new_speaker():
+def test_ambiguous_similarity_is_left_unlabelled_and_learns_nothing():
     """The band BETWEEN the two thresholds is where the field report's
-    phantom speakers came from. A clip that's neither a confident match
-    nor clearly different must be handed to the closest existing
-    speaker — long clip or not."""
-    # cos(A, ambiguous) ≈ 0.47: below MATCH_THRESHOLD (0.55) but above
-    # NEW_SPEAKER_THRESHOLD (0.40) — squarely ambiguous.
+    phantom speakers came from, and handing it the nearest label is how
+    one person's words appeared under another's name. It must neither
+    create a speaker nor borrow one's label nor move their centroid."""
     ambiguous = _unit([0.47, 0.883, 0.0])
     sim = float(np.dot(ambiguous, VEC_A))
     assert NEW_SPEAKER_THRESHOLD < sim < MATCH_THRESHOLD
 
     tracker = LiveSpeakerTracker(
         embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: ambiguous}))
-    l1 = tracker.assign(_clip(1.0), SR)
-    # Deliberately a LONG clip: duration is not the reason this must
-    # not create a speaker — the ambiguity is.
-    l2 = tracker.assign(_clip(2.0, duration_s=8.0), SR)
-    assert l2 == l1
+    _found(tracker, 1.0)
+    before = tracker._centroids[0].copy()
+    assert tracker.assign(_clip(2.0, duration_s=8.0), SR) is None
     assert tracker.speaker_count == 1
+    assert np.allclose(tracker._centroids[0], before)
 
 
 def test_short_clip_never_creates_a_new_speaker_even_when_clearly_different():
-    """Both gates are required. This clip is unmistakably a different
-    voice (orthogonal, similarity 0.0) but it's under
-    MIN_NEW_SPEAKER_SECONDS, so it folds into the best existing match
-    instead of minting an identity."""
+    """Both gates are required. Unmistakably a different voice, but
+    under MIN_NEW_SPEAKER_SECONDS: unlabelled, nothing created, and NOT
+    given the existing speaker's label."""
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}))
-    l1 = tracker.assign(_clip(1.0), SR)
-    l2 = tracker.assign(_clip(2.0, duration_s=1.8), SR)  # > 1.0s, < 2.5s
-    assert l2 == l1
+    _found(tracker, 1.0)
+    assert tracker.assign(_clip(2.0, duration_s=1.8), SR) is None
     assert tracker.speaker_count == 1
-    # Same voice, now on a long enough clip — NOW it may create.
-    l3 = tracker.assign(_clip(2.0, duration_s=3.0), SR)
-    assert l3 != l1
-    assert tracker.speaker_count == 2
+    assert _found(tracker, 2.0) == "Speaker 2"
 
 
 def test_sub_one_second_utterance_reuses_previous_speaker():
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}))
-    l1 = tracker.assign(_clip(1.0), SR)
-    # A short (400ms) clip that LOOKS like voice B by marker, but is
-    # under the 1.0s reliability floor — must NOT create a new speaker,
-    # must NOT even consult the embedding.
-    l2 = tracker.assign(_clip(2.0, duration_s=0.4), SR)
-    assert l2 == l1
+    l1 = _found(tracker, 1.0)
+    # Under the 1.0s floor: never embedded, never creates, keeps the
+    # current speaker (a "yeah" mid-turn).
+    assert tracker.assign(_clip(2.0, duration_s=0.4), SR) == l1
     assert tracker.speaker_count == 1
 
 
-def test_first_utterance_too_short_returns_placeholder_without_creating_centroid():
+def test_first_utterances_too_short_are_unlabelled_without_a_centroid():
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A}))
-    label = tracker.assign(_clip(1.0, duration_s=0.2), SR)
-    assert label == "Speaker 1"
-    assert tracker.speaker_count == 0  # no centroid created yet
-    # Still no centroid off a 1.5s clip — embeddable, but not enough
-    # evidence to assert a NEW PERSON exists.
-    label2 = tracker.assign(_clip(1.0, duration_s=1.5), SR)
-    assert label2 == "Speaker 1"
+    assert tracker.assign(_clip(1.0, duration_s=0.2), SR) is None
+    assert tracker.assign(_clip(1.0, duration_s=1.5), SR) is None
     assert tracker.speaker_count == 0
-    # A real (long-enough) utterance finally creates Speaker 1 fresh.
-    label3 = tracker.assign(_clip(1.0, duration_s=3.0), SR)
-    assert label3 == "Speaker 1"
+    assert _found(tracker, 1.0) == "Speaker 1"
     assert tracker.speaker_count == 1
 
 
 def test_previous_speaker_wins_a_near_tie():
-    """Stickiness: consecutive turns from one person are the common
-    case, so a near-tie between two centroids resolves toward whoever
-    was already talking rather than flipping the label."""
+    """Stickiness: a near-tie between two centroids resolves toward
+    whoever was already talking rather than flipping the label."""
     v_a = _unit([1.0, 0.0, 0.0])
     v_b = _unit([0.0, 1.0, 0.0])
-    # Sits almost exactly between A and B, tipped microscopically
-    # toward B — without stickiness this lands on Speaker 2.
+    # Between A and B but above the match bar for both after training.
     tie = _unit([0.70, 0.72, 0.0])
     tracker = LiveSpeakerTracker(
-        embed_fn=_make_embed_fn({1.0: v_a, 2.0: v_b, 3.0: tie}))
-    tracker.assign(_clip(2.0), SR)          # Speaker 1 = voice B
-    a_label = tracker.assign(_clip(1.0), SR)  # Speaker 2 = voice A
+        embed_fn=_make_embed_fn({1.0: v_a, 2.0: v_b, 3.0: tie}),
+        consolidate_threshold=0.99)
+    _found(tracker, 2.0)                  # Speaker 1 = voice B
+    a_label = _found(tracker, 1.0)        # Speaker 2 = voice A
     assert tracker.speaker_count == 2
-    tied_label = tracker.assign(_clip(3.0), SR)
-    assert tied_label == a_label  # stayed with whoever was just talking
+    assert tracker.assign(_clip(3.0), SR) == a_label
     assert tracker.speaker_count == 2
 
 
 def test_centroid_updates_move_toward_repeated_samples():
-    # Start centroid at A, then repeatedly show a vector that's close to
-    # A but not identical — the running mean should track toward it
-    # rather than staying frozen at the very first sample.
     drift_vec = np.array([0.6, 0.8, 0.0], dtype=np.float32)  # cos(A, drift) = 0.6
     tracker = LiveSpeakerTracker(
         embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: drift_vec}),
         match_threshold=0.5,
     )
-    tracker.assign(_clip(1.0), SR)
+    _found(tracker, 1.0)
     centroid_before = tracker._centroids[0].copy()
     for _ in range(5):
         tracker.assign(_clip(2.0), SR)
-    centroid_after = tracker._centroids[0]
-    # Similarity to the drift vector should have increased as the
-    # centroid absorbed repeated samples of it.
     sim_before = float(np.dot(centroid_before, drift_vec))
-    sim_after = float(np.dot(centroid_after, drift_vec))
+    sim_after = float(np.dot(tracker._centroids[0], drift_vec))
     assert sim_after > sim_before
-    assert tracker.speaker_count == 1  # never split into a new speaker
+    assert tracker.speaker_count == 1
 
 
 def test_speaker_cap_is_respected():
-    # 12 totally distinct orthogonal-ish vectors, cap at 3.
     vectors = {}
     for i in range(12):
         v = np.zeros(12, dtype=np.float32)
@@ -268,24 +290,70 @@ def test_speaker_cap_is_respected():
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vectors), max_speakers=3)
     for i in range(12):
         tracker.assign(_clip(float(i)), SR)
+        tracker.assign(_clip(float(i)), SR)
     assert tracker.speaker_count == 3
 
 
-def test_at_the_cap_everything_folds_into_best_match():
-    """Once at the cap, even a clearly-different long clip must be
-    assigned, never appended — the bound on drift is unconditional."""
+def test_at_the_cap_a_new_voice_is_unlabelled_not_given_someone_elses_label():
+    """At the cap a clearly different voice is, by definition, none of
+    the tracked people. It used to be folded into the nearest of them,
+    which put its words under the wrong person."""
     vectors = {}
     for i in range(4):
         v = np.zeros(4, dtype=np.float32)
         v[i] = 1.0
         vectors[float(i)] = v
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vectors), max_speakers=2)
-    tracker.assign(_clip(0.0), SR)
-    tracker.assign(_clip(1.0), SR)
+    _found(tracker, 0.0)
+    _found(tracker, 1.0)
     assert tracker.speaker_count == 2
-    label = tracker.assign(_clip(2.0, duration_s=8.0), SR)
-    assert label in ("Speaker 1", "Speaker 2")
+    assert tracker.assign(_clip(2.0, duration_s=8.0), SR) is None
+    assert tracker.assign(_clip(2.0, duration_s=3.0), SR) is None
     assert tracker.speaker_count == 2
+
+
+def test_the_meeting_cap_replaces_the_default_and_reset_restores_it():
+    vectors = {float(i): np.eye(8, dtype=np.float32)[i] for i in range(8)}
+    tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vectors))
+    assert tracker.stats()["max_speakers"] == MAX_LIVE_SPEAKERS
+    tracker.set_max_speakers(2)          # a three-person invite
+    for i in range(5):
+        _ = tracker.assign(_clip(float(i)), SR)
+        _ = tracker.assign(_clip(float(i)), SR)
+    assert tracker.speaker_count == 2
+    tracker.reset()
+    assert tracker.stats()["max_speakers"] == MAX_LIVE_SPEAKERS
+
+
+def test_default_cap_is_meeting_sized():
+    assert MAX_LIVE_SPEAKERS <= 6
+
+
+# ── Mixed-speaker chunks ─────────────────────────────────────────────
+
+
+def test_a_chunk_holding_two_voices_is_unlabelled_and_learns_nothing():
+    """A quick back-and-forth puts two people in one chunk. Its one
+    label is wrong for half of it, and learning from it drags a centroid
+    toward the other person."""
+    tracker = LiveSpeakerTracker(
+        embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}))
+    _found(tracker, 1.0)
+    before = tracker._centroids[0].copy()
+    mixed = _two_voice_clip(1.0, 2.0, duration_s=PURITY_CHECK_SECONDS + 2)
+    assert tracker.assign(mixed, SR) is None
+    assert np.allclose(tracker._centroids[0], before)
+    assert tracker.speaker_count == 1
+    assert tracker.stats()["mixed"] == 1
+
+
+def test_a_long_chunk_of_one_voice_is_labelled_normally():
+    tracker = LiveSpeakerTracker(
+        embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_A_NEAR}))
+    label = _found(tracker, 1.0)
+    same = _two_voice_clip(1.0, 2.0, duration_s=PURITY_CHECK_SECONDS + 2)
+    assert tracker.assign(same, SR) == label
+    assert tracker.stats()["mixed"] == 0
 
 
 # ── Fix 2: wrong names from profile matching ─────────────────────────
@@ -301,38 +369,43 @@ def test_known_profile_match_returns_real_name_immediately():
         embed_fn=_make_embed_fn({1.0: VEC_A}),
         profile_lookup=_profile_lookup,
     )
-    label = tracker.assign(_clip(1.0), SR)
-    assert label == "Jane Roe"
-    # One tracked identity, under the name — never a "Speaker N" too.
-    # (It used to track nothing, which is how the same person's short
-    # clips, which skip the profile lookup, came out as "Speaker 1".)
+    assert tracker.assign(_clip(1.0), SR) == "Jane Roe"
     assert tracker.speaker_count == 1
     assert tracker.drain_relabels() == []
 
 
+def test_a_name_is_withheld_when_the_meeting_is_full():
+    """A known voice is held to the same head-count as a numbered one:
+    a name must not open a seat the invite does not have."""
+    def _profile_lookup(embedding):
+        if float(np.dot(embedding, VEC_B)) > 0.9:
+            return "Jane Roe", 0.95
+        return None
+
+    tracker = LiveSpeakerTracker(
+        embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}),
+        profile_lookup=_profile_lookup, max_speakers=1)
+    _found(tracker, 1.0)
+    assert tracker.assign(_clip(2.0), SR) != "Jane Roe"
+    assert tracker.speaker_count == 1
+
+
 def test_profile_match_below_the_live_naming_bar_yields_speaker_n():
     """Field report 2026-08-11: a FEMALE speaker was labelled "JOHN
-    DOE" — a male colleague with a saved voiceprint. 0.80 clears
-    SpeakerProfileService's post-stop default of 0.75 but must NOT be
-    enough to assert a real person's name in the live preview."""
+    DOE". 0.80 must NOT be enough to name from one clip."""
     def _profile_lookup(embedding):
-        return "John Doe", 0.80  # above 0.75, below 0.88
+        return "John Doe", 0.80
 
     tracker = LiveSpeakerTracker(
         embed_fn=_make_embed_fn({1.0: VEC_A}),
         profile_lookup=_profile_lookup,
     )
-    label = tracker.assign(_clip(1.0), SR)
-    assert label == "Speaker 1"
-    assert "John" not in label
-    # It fell through to the ordinary live-centroid path, so the voice
-    # is now tracked generically.
+    assert tracker.assign(_clip(1.0), SR) is None
+    assert tracker.assign(_clip(1.0), SR) == "Speaker 1"
     assert tracker.speaker_count == 1
 
 
 def test_short_clip_never_yields_a_name_even_at_perfect_similarity():
-    """A 1-second clip must never produce a person's name, no matter
-    how confident the profile store claims to be."""
     calls = []
 
     def _profile_lookup(embedding):
@@ -344,16 +417,12 @@ def test_short_clip_never_yields_a_name_even_at_perfect_similarity():
         profile_lookup=_profile_lookup,
     )
     label = tracker.assign(_clip(1.0, duration_s=1.2), SR)
-    assert label == "Speaker 1"
-    # The lookup isn't even consulted on a clip this short.
+    assert label is None
     assert calls == []
-    # And no identity was created off it either.
     assert tracker.speaker_count == 0
 
 
 def test_profile_lookup_without_a_usable_similarity_does_not_name():
-    """A lookup that can't say how confident it is is treated as not
-    confident enough — never as a licence to print a name."""
     def _profile_lookup(embedding):
         return "John Doe", None  # type: ignore[return-value]
 
@@ -361,7 +430,7 @@ def test_profile_lookup_without_a_usable_similarity_does_not_name():
         embed_fn=_make_embed_fn({1.0: VEC_A}),
         profile_lookup=_profile_lookup,
     )
-    assert tracker.assign(_clip(1.0), SR) == "Speaker 1"
+    assert _found(tracker, 1.0) == "Speaker 1"
 
 
 # ── Degradation / lifecycle ──────────────────────────────────────────
@@ -372,36 +441,34 @@ def test_embed_failure_degrades_to_previous_label_without_raising():
         raise RuntimeError("boom")
 
     tracker = LiveSpeakerTracker(embed_fn=_flaky_embed)
-    l1 = tracker.assign(_clip(1.0), SR)
-    l2 = tracker.assign(_clip(1.0), SR)
-    assert l1 == "Speaker 1"
-    assert l2 == l1  # stayed on the placeholder, no crash
+    assert tracker.assign(_clip(1.0), SR) is None
+    assert tracker.assign(_clip(1.0), SR) is None
     assert tracker.speaker_count == 0
 
 
 def test_reset_clears_state_but_keeps_config():
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_B}))
-    tracker.assign(_clip(1.0), SR)
-    tracker.assign(_clip(2.0), SR)
+    _found(tracker, 1.0)
+    _found(tracker, 2.0)
     assert tracker.speaker_count == 2
     tracker.reset()
     assert tracker.speaker_count == 0
-    # Fresh meeting starts back at "Speaker 1".
-    label = tracker.assign(_clip(1.0), SR)
-    assert label == "Speaker 1"
+    assert tracker.stats()["created"] == 0
+    assert _found(tracker, 1.0) == "Speaker 1"
 
+
+def test_stats_are_numbers_only():
+    tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({1.0: VEC_A}))
+    _found(tracker, 1.0)
+    stats = tracker.stats()
+    assert stats["created"] == 1 and stats["candidates"] == 1
+    assert all(isinstance(v, int) for v in stats.values())
 
 
 # ── Fix 3 (2026-09): one voice, two labels ───────────────────────────
-#
-# Field report: the live view split one far-end person across two labels
-# for a whole call. Two mechanisms, both covered here.
 
 
 def test_a_named_voices_short_clips_keep_the_name():
-    """Short clips never reach the profile lookup (it needs 2.5 s). They
-    used to be matched only against generic centroids, so the same known
-    person read "Jane Roe" on long clips and "Speaker 1" on short ones."""
     def _profile_lookup(embedding):
         if float(np.dot(embedding, VEC_A)) > 0.9:
             return "Jane Roe", 0.95
@@ -411,7 +478,7 @@ def test_a_named_voices_short_clips_keep_the_name():
         embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_A_NEAR}),
         profile_lookup=_profile_lookup,
     )
-    assert tracker.assign(_clip(1.0, duration_s=4.0), SR) == "Jane Roe"
+    assert tracker.assign(_clip(1.0, duration_s=3.5), SR) == "Jane Roe"
     assert tracker.assign(_clip(2.0, duration_s=1.5), SR) == "Jane Roe"
 
 
@@ -424,34 +491,27 @@ def test_a_generic_speaker_later_recognised_is_renamed_not_duplicated():
         embed_fn=_make_embed_fn({1.0: VEC_A, 2.0: VEC_A_NEAR}),
         profile_lookup=_profile_lookup,
     )
-    assert tracker.assign(_clip(1.0), SR) == "Speaker 1"
+    assert _found(tracker, 1.0) == "Speaker 1"
     long_clip[0] = True
     assert tracker.assign(_clip(2.0), SR) == "Jane Roe"
     assert tracker.speaker_count == 1
     assert tracker.drain_relabels() == [("Speaker 1", "Jane Roe")]
 
 
-def _unit(v):
-    v = np.asarray(v, dtype=np.float32)
-    return v / np.linalg.norm(v)
-
-
 def test_two_labels_that_converge_on_one_voice_are_merged():
-    """Speaker 2 is minted from a clip that scored under the create bar
-    against Speaker 1's single founding clip. The same person's later
-    clips then split between the two by whichever noisy mean is closer —
-    the field symptom. Both centroids learn that one voice, converge,
-    and must then become one label, with everything shown under
-    Speaker 2 moved to Speaker 1."""
-    view_a = _unit([0.95, 0.31, 0.0])    # the voice, heard one way
-    view_b = _unit([0.95, -0.31, 0.0])   # the same voice, another way
+    """Two speakers founded from two noisy views of one voice. Both
+    learn that voice, converge, and must become one label."""
+    view_a = _unit([0.95, 0.31, 0.0])
+    view_b = _unit([0.95, -0.31, 0.0])
     vectors = {1.0: _unit([0.6, 0.8, 0.0]), 2.0: _unit([0.6, -0.8, 0.0])}
-    for k in range(12):
+    # 24 clips: a speaker founded by probation starts from two clips,
+    # so its centroid takes longer to move than one founded by one.
+    for k in range(24):
         vectors[3.0 + k] = view_a if k % 2 == 0 else view_b
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vectors))
-    assert tracker.assign(_clip(1.0), SR) == "Speaker 1"
-    assert tracker.assign(_clip(2.0), SR) == "Speaker 2"
-    labels = [tracker.assign(_clip(3.0 + k), SR) for k in range(12)]
+    assert _found(tracker, 1.0) == "Speaker 1"
+    assert _found(tracker, 2.0) == "Speaker 2"
+    labels = [tracker.assign(_clip(3.0 + k), SR) for k in range(24)]
     assert tracker.speaker_count == 1
     assert ("Speaker 2", "Speaker 1") in tracker.drain_relabels()
     assert labels[-1] == "Speaker 1"
@@ -461,7 +521,7 @@ def test_two_different_voices_are_never_merged():
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({
         1.0: VEC_A, 2.0: VEC_B, 3.0: VEC_A, 4.0: VEC_B, 5.0: VEC_A_NEAR,
     }))
-    for m in (1.0, 2.0, 3.0, 4.0, 5.0):
+    for m in (1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 5.0):
         tracker.assign(_clip(m), SR)
     assert tracker.speaker_count == 2
     assert tracker.drain_relabels() == []
@@ -480,30 +540,23 @@ def test_two_different_names_are_never_merged():
 
 
 def test_a_merge_never_makes_the_next_label_collide():
-    """Numbering is monotonic: after Speaker 2 merges away, the next new
-    voice must not reuse a label that is still on screen."""
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn({
         1.0: _unit([0.6, 0.8, 0.0]), 2.0: _unit([0.6, -0.8, 0.0]),
         3.0: _unit([0.0, 0.0, 1.0]),
         **{4.0 + k: (_unit([0.95, 0.31, 0.0]) if k % 2 == 0
-                     else _unit([0.95, -0.31, 0.0])) for k in range(12)},
-        20.0: _unit([0.0, -0.6, -0.8]),
+                     else _unit([0.95, -0.31, 0.0])) for k in range(24)},
+        40.0: _unit([0.0, -0.6, -0.8]),
     }))
-    tracker.assign(_clip(1.0), SR)   # Speaker 1
-    tracker.assign(_clip(2.0), SR)   # Speaker 2
-    tracker.assign(_clip(3.0), SR)   # Speaker 3, a different person
-    for k in range(12):
+    _found(tracker, 1.0)   # Speaker 1
+    _found(tracker, 2.0)   # Speaker 2
+    _found(tracker, 3.0)   # Speaker 3, a different person
+    for k in range(24):
         tracker.assign(_clip(4.0 + k), SR)
     assert ("Speaker 2", "Speaker 1") in tracker.drain_relabels()
-    shown = {"Speaker 1", "Speaker 3"}
-    assert tracker.assign(_clip(20.0), SR) not in shown
+    assert _found(tracker, 40.0) not in {"Speaker 1", "Speaker 3"}
 
 
 # ── Naming from the speaker's averaged voice (2026-10-01) ────────────
-#
-# Saved voices stayed "Speaker 2" all call: one 2-3 s clip rarely clears
-# the 0.88 per-clip bar. A centroid over several clips is far steadier,
-# and is held to CENTROID_NAME_THRESHOLD once it has enough speech.
 
 from core.live_speakers import (  # noqa: E402
     CENTROID_NAME_MIN_CLIPS, CENTROID_NAME_MIN_SECONDS,
@@ -512,22 +565,14 @@ from core.live_speakers import (  # noqa: E402
 
 
 def _lookup_at(sim, name="Jane Roe"):
-    """A saved profile that scores `sim` against the speaker's voice —
-    the shape SpeakerProfileService.find_match returns, after the
-    service's own threshold (now the lower centroid bar)."""
     def lookup(embedding):
         return (name, sim) if sim >= CENTROID_NAME_THRESHOLD else None
     return lookup
 
 
 def _voice_clips(n, seconds=3.0):
-    vecs = {float(i): _unit_vec([1.0, 0.05 * (i % 3), 0.0]) for i in range(n)}
+    vecs = {float(i): _unit([1.0, 0.05 * (i % 3), 0.0]) for i in range(n)}
     return vecs, [_clip(float(i), duration_s=seconds) for i in range(n)]
-
-
-def _unit_vec(v):
-    v = np.asarray(v, dtype=np.float32)
-    return v / np.linalg.norm(v)
 
 
 def test_a_saved_voice_is_named_once_there_is_enough_of_it():
@@ -535,42 +580,38 @@ def test_a_saved_voice_is_named_once_there_is_enough_of_it():
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vecs),
                                  profile_lookup=_lookup_at(0.84))
     labels = [tracker.assign(c, SR) for c in clips]
-    assert labels[0] == "Speaker 1"        # one clip: 0.84 < 0.88 per clip
+    assert labels[1] == "Speaker 1"        # founded: 0.84 < 0.88 per clip
     assert labels[-1] == "Jane Roe"        # averaged voice: 0.84 >= 0.80
     assert ("Speaker 1", "Jane Roe") in tracker.drain_relabels()
 
 
 def test_too_little_speech_is_not_named():
-    # Long enough clips to be TRACKED (>= 2.5 s), too few to name from.
     vecs, clips = _voice_clips(2, seconds=3.0)
     assert 2 < CENTROID_NAME_MIN_CLIPS and 6.0 < CENTROID_NAME_MIN_SECONDS
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vecs),
                                  profile_lookup=_lookup_at(0.84))
-    assert [tracker.assign(c, SR) for c in clips] == ["Speaker 1"] * 2
+    assert [tracker.assign(c, SR) for c in clips] == [None, "Speaker 1"]
 
 
 def test_a_weak_match_is_never_named():
     vecs, clips = _voice_clips(6)
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vecs),
                                  profile_lookup=lambda e: ("Jane Roe", 0.74))
-    labels = [tracker.assign(c, SR) for c in clips]
-    assert "Jane Roe" not in labels
+    assert "Jane Roe" not in [tracker.assign(c, SR) for c in clips]
 
 
 def test_two_labels_recognised_as_one_saved_voice_become_one():
-    """Speaker 1 and Speaker 2 both turn out to be Jane Roe: one name,
-    one tracked speaker, everything shown relabelled."""
-    a = _unit_vec([0.6, 0.8, 0.0])
-    b = _unit_vec([0.6, -0.8, 0.0])        # 0.40 apart: two labels at first
+    a = _unit([0.6, 0.8, 0.0])
+    b = _unit([0.6, -0.8, 0.0])
     vecs = {1.0: a, 2.0: b}
-    for k in range(3, 9):
+    for k in range(3, 11):
         vecs[float(k)] = a if k % 2 else b
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vecs),
-                                 # Below the per-clip bar, so only the
-                                 # averaged voice can name them.
                                  profile_lookup=_lookup_at(0.84),
                                  consolidate_threshold=0.99)
-    for k in range(1, 9):
+    _found(tracker, 1.0)
+    _found(tracker, 2.0)
+    for k in range(3, 11):
         tracker.assign(_clip(float(k)), SR)
     relabels = tracker.drain_relabels()
     assert ("Speaker 1", "Jane Roe") in relabels
@@ -579,12 +620,11 @@ def test_two_labels_recognised_as_one_saved_voice_become_one():
 
 
 def test_many_short_clips_are_still_too_little_to_name():
-    """Four clips, but only ~7 s of speech: the seconds rule, not the
-    clip count, is what holds the name back."""
-    vecs = {float(i): _unit_vec([1.0, 0.05 * i, 0.0]) for i in range(4)}
-    clips = [_clip(0.0, duration_s=3.0)] + [
-        _clip(float(i), duration_s=1.3) for i in range(1, 4)]
-    assert 3.0 + 3 * 1.3 < CENTROID_NAME_MIN_SECONDS
+    """Three clips (the clip minimum) but only ~7 s of speech: the
+    seconds rule, not the clip count, holds the name back."""
+    vecs = {float(i): _unit([1.0, 0.05 * i, 0.0]) for i in range(3)}
+    clips = [_clip(0.0, 3.0), _clip(1.0, 3.0), _clip(2.0, 1.3)]
+    assert 3.0 + 3.0 + 1.3 < CENTROID_NAME_MIN_SECONDS
     tracker = LiveSpeakerTracker(embed_fn=_make_embed_fn(vecs),
                                  profile_lookup=_lookup_at(0.84))
     assert "Jane Roe" not in [tracker.assign(c, SR) for c in clips]
