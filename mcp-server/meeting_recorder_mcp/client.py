@@ -226,6 +226,15 @@ class MeetingRecorderClient:
         payload = await self._request("GET", "/portal/bindings")
         return payload if isinstance(payload, dict) else {}
 
+    async def hub_bindings(self) -> Dict[str, Any]:
+        """Every (client, project) -> AI Context Hub binding, keyed by scope slug.
+
+        Tokenless by construction: personal access tokens live in the OS
+        keychain and never enter the bindings JSON.
+        """
+        payload = await self._request("GET", "/hub/bindings")
+        return payload if isinstance(payload, dict) else {}
+
     async def list_commitments(
         self,
         *,

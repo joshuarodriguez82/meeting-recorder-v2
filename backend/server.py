@@ -447,8 +447,11 @@ from services import document_service
 from services.engagement_service import EngagementService
 from services.portal_push_service import (
     PortalBindingBroken, PortalPermanent, PortalPushService, PortalTransient)
+from services.hub_push_service import (
+    HubBindingBroken, HubPermanent, HubPushService, HubTransient)
 from services.export_service import ExportService
-from services.export_worker import ExportWorker, PortalPushWorker, resolve_export_folder
+from services.export_worker import (
+    ExportWorker, HubPushWorker, PortalPushWorker, resolve_export_folder)
 from services import export_reconcile
 from services import export_sweep
 from services.pipeline_progress import PipelineProgress
@@ -751,6 +754,8 @@ class Services:
         # services/owner_service.py's OwnerAliasStore docstring.
         self.owner_alias_store: Optional[OwnerAliasStore] = None
         self.engagement_svc: Optional[EngagementService] = None
+        self.hub_push_svc: Optional[HubPushService] = None
+        self.hub_push_worker: Optional[HubPushWorker] = None
         self.template_svc: Optional[TemplateService] = None
         self.copilot_mode_svc: Optional[CoPilotModeService] = None
         self.copilot_meeting_type_svc: Optional[CoPilotMeetingTypeService] = None
@@ -998,6 +1003,21 @@ class Services:
                     self.settings, "portal_url", "") if self.settings else "")
             self.portal_push_worker = PortalPushWorker(
                 self.portal_push_svc.push)
+
+            # AI Context Hub push + pull (T-100): dedicated daemon thread
+            # mirroring PortalPushService so Hub I/O never touches the
+            # record -> finalize -> process hot path.
+            self.hub_push_svc = HubPushService(_recordings_dir)
+
+            def _do_hub_push(session_id: str, _svc=self) -> None:
+                if not (_svc.session_svc and _svc.hub_push_svc):
+                    return
+                session = _svc.session_svc.load_full(session_id)
+                if session is None:
+                    return
+                _svc.hub_push_svc.push_session(session)
+
+            self.hub_push_worker = HubPushWorker(_do_hub_push)
 
             def _on_register_written(client_key: str, project_key: str,
                                      _svc=self) -> None:
@@ -3639,10 +3659,19 @@ async def copilot_ask(req: CoPilotAskRequest):
     session = rec.current_session
     segments = rec.live_transcriber.recent_segments(last_seconds=3600.0)
     coach = svc.live_summarizer or svc.summarizer
+    hub_ctx = ""
+    hub_svc = getattr(svc, "hub_push_svc", None)
+    if hub_svc and session is not None:
+        hub_ctx = await asyncio.to_thread(
+            hub_svc.pull_project_context,
+            getattr(session, "client", "") or "",
+            getattr(session, "project", "") or "",
+            query=question,
+        )
     try:
         answer = await coach.answer_question(
             question, segments,
-            meeting_context=meeting_context(session),
+            meeting_context=meeting_context(session, hub_context=hub_ctx),
             custom_context=getattr(svc.settings, "copilot_custom_context",
                                    "") or "")
     except Exception as e:  # noqa: BLE001
@@ -7765,6 +7794,118 @@ async def portal_sync(req: PortalScopeRequest):
     return {"ok": True, "sent": sent, **(result or {})}
 
 
+class HubBindRequest(BaseModel):
+    client: str
+    project: str = ""
+    connection: str = ""
+    hub_url: str = ""
+    workspace_id: str = ""
+    project_id: str = ""
+    workspace_name: str = ""
+    project_name: str = ""
+    workspace_kind: str = ""
+    allow_shared: bool = False
+    token: str = ""
+
+
+class HubScopeRequest(BaseModel):
+    client: str
+    project: str = ""
+
+
+class HubSyncRequest(BaseModel):
+    session_id: str
+    force: bool = False
+
+
+@app.get("/hub/bindings")
+async def hub_bindings():
+    """All Context Hub project bindings, tokenless by construction."""
+    if not svc.hub_push_svc:
+        return {}
+    return svc.hub_push_svc.bindings_with_token_state()
+
+
+@app.post("/hub/bind")
+async def hub_bind(req: HubBindRequest):
+    if not svc.hub_push_svc:
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    try:
+        fields = dict(
+            hub_url=req.hub_url,
+            workspace_id=req.workspace_id,
+            project_id=req.project_id,
+            workspace_name=req.workspace_name,
+            project_name=req.project_name,
+            workspace_kind=req.workspace_kind,
+            allow_shared=req.allow_shared,
+            token=req.token,
+        )
+        if (req.connection or "").strip():
+            from services.hub_push_service import parse_connection
+            conn = parse_connection(req.connection)
+            fields.update(
+                hub_url=conn["hub_url"],
+                workspace_id=conn["workspace_id"],
+                project_id=conn["project_id"],
+                workspace_kind=conn.get("workspace_kind") or req.workspace_kind,
+                token=conn["token"],
+            )
+        binding = await asyncio.to_thread(
+            svc.hub_push_svc.bind,
+            (req.client or "").strip().lower(),
+            (req.project or "").strip().lower(),
+            **fields,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True, "binding": binding}
+
+
+@app.post("/hub/unbind")
+async def hub_unbind(req: HubScopeRequest):
+    if not svc.hub_push_svc:
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    existed = await asyncio.to_thread(
+        svc.hub_push_svc.unbind,
+        (req.client or "").strip().lower(),
+        (req.project or "").strip().lower(),
+    )
+    return {"ok": True, "existed": existed}
+
+
+@app.post("/hub/sync")
+async def hub_sync(req: HubSyncRequest):
+    """Push one processed session's structured outcomes to AI Context Hub."""
+    if not (svc.hub_push_svc and svc.session_svc):
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    session = await asyncio.to_thread(svc.session_svc.load_full, req.session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    try:
+        result = await asyncio.to_thread(
+            svc.hub_push_svc.push_session, session, force=req.force
+        )
+    except HubBindingBroken as e:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Context Hub rejected the token — the binding is marked broken "
+                f"and automatic pushes have stopped. Re-bind to resume. ({e})"
+            ),
+        )
+    except HubPermanent as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except HubTransient as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Context Hub is unreachable right now; retry later. ({e})",
+        )
+    return {"ok": True, **(result or {})}
+
+
 @app.get("/engagements/known-statuses")
 async def engagement_known_statuses():
     """Canonical list of engagement status values. Frontend uses
@@ -8165,6 +8306,12 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         await asyncio.to_thread(
                             svc.engagement_svc.build_register,
                             fresh.client, fresh.project or "")
+                        hub_svc = getattr(svc, "hub_push_svc", None)
+                        hub_worker = getattr(svc, "hub_push_worker", None)
+                        if (hub_svc and hub_worker
+                                and hub_svc.should_push(
+                                    fresh.client, fresh.project or "")):
+                            hub_worker.enqueue(session_id)
                 except Exception as e:
                     logger.exception(f"process_full register refresh failed: {e}")
             asyncio.create_task(_do_register())
@@ -9160,6 +9307,19 @@ async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
             "### Open commitments still outstanding\n"
             + "\n".join(commit_lines)
         )
+
+    hub_svc = getattr(svc, "hub_push_svc", None)
+    if hub_svc and (req.client or "").strip():
+        hub_ctx = await asyncio.to_thread(
+            hub_svc.pull_project_context,
+            req.client,
+            req.project or "",
+            query=req.subject or "",
+        )
+        if hub_ctx:
+            parts.append(
+                "### Project context from AI Context Hub\n" + hub_ctx
+            )
 
     prior_notes = "\n\n---\n\n".join(parts)
     if not prior_notes:

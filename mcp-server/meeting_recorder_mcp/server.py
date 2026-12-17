@@ -37,6 +37,7 @@ from .formatting import (
     render_open_commitments,
     portal_id_line,
     render_portal_binding,
+    render_hub_binding,
     portal_ids_for,
     render_search_results,
     render_session_list,
@@ -348,6 +349,33 @@ async def get_portal_binding(client: str, project: Optional[str] = None) -> str:
         api = _client_factory()
         bindings = await api.portal_bindings()
         return render_portal_binding(bindings, client, project or "")
+    except Exception as exc:  # noqa: BLE001
+        return _error(exc)
+
+
+@server.tool(
+    name="get_context_hub_binding",
+    title="Which AI Context Hub project is this client bound to",
+    annotations=READ_ONLY,
+    description=(
+        "Return the AI Context Hub workspaceId and projectId bound to a "
+        "recorder client (and optionally one project), plus whether the "
+        "Hub token is present on this machine. Use this to join Meeting "
+        "Recorder history with AI Context Hub memory by ID instead of "
+        "guessing from names."
+    ),
+)
+async def get_context_hub_binding(
+    client: str, project: Optional[str] = None
+) -> str:
+    """Args:
+    client: The recorder client name, as list_clients reports it.
+    project: Optional project name to resolve a specific binding.
+    """
+    try:
+        api = _client_factory()
+        bindings = await api.hub_bindings()
+        return render_hub_binding(bindings, client, project or "")
     except Exception as exc:  # noqa: BLE001
         return _error(exc)
 

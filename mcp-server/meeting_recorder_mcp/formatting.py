@@ -722,3 +722,52 @@ def render_portal_binding(bindings: Dict[str, Any], client: str,
             "binding is normal, not broken)")
         lines.append("")
     return "\n".join(lines).rstrip()
+
+
+def render_hub_binding(
+    bindings: Dict[str, Any], client: str, project: str = ""
+) -> str:
+    """Render AI Context Hub binding(s) for a recorder client/project scope."""
+    c = _slug(client)
+    scopes = {
+        k: e for k, e in sorted(bindings.items())
+        if isinstance(e, dict) and (k == c or k.startswith(f"{c}__"))
+    }
+    if project:
+        key = f"{c}__{_slug(project)}"
+        if key in scopes:
+            scopes = {key: scopes[key]}
+        elif c in scopes:
+            scopes = {c: scopes[c]}
+        else:
+            scopes = {}
+
+    if not scopes:
+        where = f"{client} / {project}" if project else client
+        return (
+            f"{where} is NOT BOUND to an AI Context Hub project. This is an "
+            f"empty result, not a failure to read: bind it from Settings by "
+            f"pasting the Context Hub connection block."
+        )
+
+    lines = [
+        f"AI Context Hub binding(s) for {client}"
+        + (f" / {project}" if project else "") + ":",
+        "",
+    ]
+    for key, e in scopes.items():
+        proj = key[len(c) + 2:] if key.startswith(f"{c}__") else "(client-level)"
+        ws_id = e.get("workspaceId") or "(none)"
+        proj_id = e.get("projectId") or "(none)"
+        hub_url = e.get("hubUrl") or "(none)"
+        lines.append(f"- scope: {proj}")
+        lines.append(f"    workspaceId: {ws_id}")
+        lines.append(f"    projectId: {proj_id}")
+        lines.append(f"    hubUrl: {hub_url}")
+        if e.get("broken"):
+            lines.append(
+                f"    WARNING: binding is marked broken ({e.get('broken_reason') or 'token rejected'})."
+            )
+        lines.append(f"    tokenPresent: {bool(e.get('token_present'))}")
+        lines.append("")
+    return "\n".join(lines).rstrip()

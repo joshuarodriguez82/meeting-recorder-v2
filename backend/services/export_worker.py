@@ -318,3 +318,83 @@ class PortalPushWorker:
                         f"unexpected error: {e} — not retrying")
             finally:
                 self._q.task_done()
+
+
+class HubPushWorker:
+    """Single daemon thread pushing processed meeting outcomes to AI Context Hub.
+
+    Mirrors PortalPushWorker: never blocks record -> finalize -> process,
+    coalesces pending pushes per session_id, retries only on HubTransient,
+    and drops on HubBindingBroken / HubPermanent.
+    """
+
+    def __init__(self, do_push: Callable[[str], object]):
+        self._do_push = do_push
+        self._q: "queue.Queue[tuple[str, int]]" = queue.Queue()
+        self._pending: set[str] = set()
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(
+            target=self._run, name="hub-push-worker", daemon=True
+        )
+        self._thread.start()
+
+    def enqueue(self, session_id: str) -> None:
+        """Queue one processed session for Context Hub sync. Never raises."""
+        try:
+            if not (session_id or "").strip():
+                return
+            with self._lock:
+                if session_id in self._pending:
+                    return
+                self._pending.add(session_id)
+            self._q.put((session_id, 0))
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"context hub push enqueue failed: {e}")
+
+    def _run(self) -> None:
+        from services.hub_push_service import (
+            HubBindingBroken,
+            HubPermanent,
+            HubTransient,
+        )
+
+        while True:
+            session_id, attempt = self._q.get()
+            try:
+                if attempt == 0:
+                    with self._lock:
+                        self._pending.discard(session_id)
+                try:
+                    self._do_push(session_id)
+                except HubTransient as e:
+                    if attempt < len(_RETRY_DELAYS_S):
+                        delay = _RETRY_DELAYS_S[attempt]
+                        logger.warning(
+                            f"context hub push {session_id} transient failure "
+                            f"(attempt {attempt + 1}): {e} — retrying in {delay:.0f}s"
+                        )
+                        t = threading.Timer(
+                            delay, self._q.put, args=((session_id, attempt + 1),)
+                        )
+                        t.daemon = True
+                        t.start()
+                    else:
+                        logger.error(
+                            f"context hub push {session_id} failed after "
+                            f"{attempt + 1} attempts: {e} — giving up"
+                        )
+                except HubBindingBroken as e:
+                    logger.error(
+                        f"context hub push {session_id}: binding broken ({e}) — "
+                        f"not retrying; re-bind in Settings"
+                    )
+                except HubPermanent as e:
+                    logger.error(
+                        f"context hub push {session_id}: rejected ({e}) — not retrying"
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.error(
+                        f"context hub push {session_id}: unexpected error: {e} — not retrying"
+                    )
+            finally:
+                self._q.task_done()
