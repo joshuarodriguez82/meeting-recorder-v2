@@ -1,0 +1,149 @@
+"""
+The rules routers/ depends on, checked rather than trusted.
+
+See routers/__init__.py for why each rule exists. In short: the shipped
+app runs server.py as __main__, tests patch names on the `server`
+module, and the release zip only carries the directories zip-bundle.py
+lists.
+"""
+
+import ast
+import os
+import subprocess  # nosec B404 - fixed argv, runs this repo's own module
+import sys
+import textwrap
+from pathlib import Path
+
+from _app_import import import_app
+
+BACKEND = Path(__file__).resolve().parents[1]
+REPO = BACKEND.parent
+ROUTERS = BACKEND / "routers"
+
+
+def _router_modules():
+    return sorted(p for p in ROUTERS.glob("*.py"))
+
+
+def test_no_router_imports_the_server_module():
+    """`import server` in the shipped app loads a second copy of
+    server.py (the running one is __main__)."""
+    offenders = []
+    for path in _router_modules():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            if any(n == "server" or n.startswith("server.") for n in names):
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, (
+        "router modules must reach server.py through routers.srv(), "
+        f"never by importing it: {offenders}")
+
+
+def test_no_router_binds_svc_at_import():
+    """Tests replace server.svc wholesale; a module-level `svc` in a
+    router would keep the old object."""
+    offenders = []
+    for path in _router_modules():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            targets = []
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = (node.targets if isinstance(node, ast.Assign)
+                           else [node.target])
+                names = [t.id for t in targets if isinstance(t, ast.Name)]
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [a.asname or a.name for a in node.names]
+            else:
+                continue
+            if "svc" in names:
+                offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, (
+        f"read svc as srv().svc inside the handler: {offenders}")
+
+
+def test_srv_is_the_module_the_tests_patch():
+    import_app()
+    import routers
+    import server
+    assert routers.srv() is server
+
+
+def test_loading_server_py_as_main_never_imports_it_as_server():
+    """The shipped launch, `python -u server.py`, simulated without
+    starting uvicorn: load the file under another module name and check
+    nothing pulled in a second copy named `server`."""
+    script = textwrap.dedent(f"""
+        import importlib.util, os, sys
+        sys.path.insert(0, {str(BACKEND)!r})
+        sys.path.insert(0, {str(BACKEND / "tests")!r})
+        os.environ.setdefault("MEETING_RECORDER_SKIP_DEP_REPAIR", "1")
+        from _app_import import _stub_optional_modules
+        _stub_optional_modules()
+        spec = importlib.util.spec_from_file_location(
+            "mr_launched_as_main", {str(BACKEND / "server.py")!r})
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["mr_launched_as_main"] = mod
+        spec.loader.exec_module(mod)
+        import routers
+        assert "server" not in sys.modules, "a second copy was imported"
+        assert routers.srv() is mod, "routers bound to the wrong module"
+        print("ok")
+    """)
+    env = dict(os.environ, MEETING_RECORDER_SKIP_DEP_REPAIR="1")
+    proc = subprocess.run(  # nosec B603 - fixed argv, no shell
+        [sys.executable, "-c", script], cwd=str(BACKEND), env=env,
+        capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0 and proc.stdout.strip().endswith("ok"), (
+        proc.stdout[-2000:] + proc.stderr[-4000:])
+
+
+def _zip_bundle_include_dirs():
+    tree = ast.parse((REPO / "zip-bundle.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "INCLUDE_DIRS"
+                        for t in node.targets)):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError("INCLUDE_DIRS not found in zip-bundle.py")
+
+
+def test_every_backend_package_ships_in_the_release_zip():
+    """zip-bundle.py lists backend directories by hand. A package that
+    server.py imports but the list leaves out is missing from the
+    shipped app, which then fails at boot with an ImportError."""
+    not_shipped = {"tests", "__pycache__"}
+    packages = {
+        p.name for p in BACKEND.iterdir()
+        if p.is_dir() and p.name not in not_shipped
+        and not p.name.startswith(".") and any(p.rglob("*.py"))
+    }
+    missing = sorted(packages - _zip_bundle_include_dirs())
+    assert not missing, (
+        f"add these to INCLUDE_DIRS in zip-bundle.py: {missing}")
+
+
+def test_route_table_records_and_replays_in_order():
+    from fastapi import FastAPI
+    from routers import RouteTable
+
+    table = RouteTable()
+
+    @table.get("/a/literal")
+    def _lit():
+        return {}
+
+    @table.post("/a/{x}", status_code=201)
+    def _param(x: str):
+        return {}
+
+    app = FastAPI()
+    table.register(app)
+    rows = [(r.path, sorted(r.methods)) for r in app.routes
+            if r.path.startswith("/a/")]
+    assert rows == [("/a/literal", ["GET"]), ("/a/{x}", ["POST"])]
+    assert [r for r in app.routes if r.path == "/a/{x}"][0].status_code == 201

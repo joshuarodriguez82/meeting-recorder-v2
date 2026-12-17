@@ -24,7 +24,7 @@ OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "backend-bundle.zip"
 VERSION_FILE = "app_version.txt"
 VERSION_SOURCE = ROOT / "src-tauri" / "tauri.conf.json"
 
-INCLUDE_DIRS = ["config", "core", "meeting_recorder", "models", "scripts", "services", "utils"]
+INCLUDE_DIRS = ["config", "core", "meeting_recorder", "models", "routers", "scripts", "services", "utils"]
 # Both requirements files ship in the bundle so the Rust shell can pick the
 # right one for the host platform at first-launch venv bootstrap time.
 INCLUDE_FILES = ["server.py", "requirements-cpu.txt", "requirements-mac.txt",
