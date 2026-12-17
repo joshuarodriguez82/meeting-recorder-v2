@@ -164,3 +164,71 @@ def test_it_refuses_what_a_call_time_snapshot_would_break(
     proc = _move(backend, "tail", r"^/tail$")
     assert proc.returncode != 0 and why in proc.stderr, proc.stderr
     assert (backend / "server.py").read_text() == src
+
+
+# server.py imports a function from one of the backend's own modules and
+# a request model from another; tests patch the function on server.
+APP_IMPORT_SERVER = SERVER.replace(
+    "from pydantic import BaseModel\n",
+    "from pydantic import BaseModel\n\n"
+    "from models.stamp import Stamp\n"
+    "from services.clock import now\n",
+).replace(
+    '@app.get("/tail")\ndef tail():\n    return {}\n',
+    '@app.get("/tail")\ndef tail():\n    return {}\n\n\n'
+    '@app.post("/stamp")\ndef stamp(req: Stamp):\n'
+    '    return {"label": req.label, "t": now()}\n',
+)
+
+
+def test_names_from_app_modules_are_read_through_srv(tmp_path):
+    """A router that re-imports `now` binds the original function, so a
+    test patching server.now would no longer reach the handler. Read it
+    through srv() like a server.py global; the model in the signature is
+    needed at def time and stays a direct import."""
+    assert APP_IMPORT_SERVER.count("/stamp") == 1
+    backend = _backend(tmp_path, APP_IMPORT_SERVER)
+    (backend / "models").mkdir()
+    (backend / "models" / "__init__.py").write_text("")
+    (backend / "models" / "stamp.py").write_text(
+        "from pydantic import BaseModel\n\n\n"
+        "class Stamp(BaseModel):\n    label: str\n")
+    (backend / "services").mkdir()
+    (backend / "services" / "__init__.py").write_text("")
+    (backend / "services" / "clock.py").write_text("def now():\n    return 1\n")
+
+    proc = _move(backend, "stamp", r"^/stamp$")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+    moved = (backend / "routers" / "stamp.py").read_text()
+    assert "from models.stamp import Stamp\n" in moved
+    assert "    now = srv().now\n" in moved
+    assert "from services.clock import now" not in moved
+    out = _run(backend, '''
+        import sys
+        sys.path.insert(0, ".")
+        import server
+        from fastapi.testclient import TestClient
+        c = TestClient(server.app)
+        before = c.post("/stamp", json={"label": "a"}).json()["t"]
+        server.now = lambda: 99   # a test patching server.py after import
+        after = c.post("/stamp", json={"label": "a"}).json()["t"]
+        print(before, after)
+    ''')
+    assert out == "1 99"
+
+
+def test_it_refuses_routes_split_by_another_areas_registration(tmp_path):
+    """An earlier move leaves `_x_routes.register(app)` where its routes
+    were. Matched handlers on both sides of it are not contiguous in
+    app.routes, and moving them to one spot would reorder routes."""
+    src = SERVER.replace(
+        '@app.post("/things")',
+        '_clients_routes.register(app)' + '\n' * 3 + '@app.post("/things")')
+    assert src != SERVER
+    backend = _backend(tmp_path, src)
+    proc = _move(backend, "things", r"^/things(/|$)")
+    assert proc.returncode != 0
+    assert "_clients_routes.register(app)" in proc.stderr, proc.stderr
+    assert not (backend / "routers" / "things.py").exists()
+    assert (backend / "server.py").read_text() == src
