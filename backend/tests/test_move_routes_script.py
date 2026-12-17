@@ -59,6 +59,7 @@ SERVER = textwrap.dedent('''
 
     @app.post("/things")
     def make_thing(req: Thing):
+        # Says what the return line does.
         return {"name": req.name, "made_with": _helper(1)}
 
 
@@ -119,6 +120,11 @@ def test_a_move_keeps_order_behaviour_and_patchability(tmp_path):
     moved = (backend / "routers" / "things.py").read_text()
     assert "# Explains /things" in moved
     assert "    _helper = srv()._helper\n" in moved
+    # With no docstring, the preamble goes above the first statement's
+    # comment, which stays next to the line it describes.
+    assert ("    _helper = srv()._helper\n"
+            "    # Says what the return line does.\n"
+            "    return {") in moved
     assert "class Thing(BaseModel)" in moved
     server_src = (backend / "server.py").read_text()
     assert "def get_thing" not in server_src
