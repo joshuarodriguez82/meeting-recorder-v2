@@ -4158,12 +4158,13 @@ _session_export_routes.register(app)
 
 
 # ── System / filesystem helpers ──────────────────────────────────────
-class OpenFolderRequest(BaseModel):
-    # Keys: "recordings" opens the configured recordings dir, "client"
-    # opens the designated folder for a client, or explicit "path".
-    kind: str = "recordings"
-    client: Optional[str] = None
-    path: Optional[str] = None
+# Moved to routers/system.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.system import (  # noqa: E402,F401
+    OpenFolderRequest,
+    open_folder,
+    routes as _system_routes,
+)
 
 
 def _resolve_within_app_data_dir(raw_path: str) -> Optional[Path]:
@@ -4218,89 +4219,9 @@ def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
     return None
 
 
-@app.post("/system/open-folder")
-async def open_folder(req: OpenFolderRequest):
-    """
-    Opens a folder in Windows Explorer. Uses os.startfile (ShellExecute
-    under the hood) so there's no console flash — unlike the old
-    powershell-spawning shortcut path.
-    """
-    svc.load_settings()
-    target: Optional[str] = None
-    if req.kind == "recordings":
-        target = svc.settings.recordings_dir
-    elif req.kind == "client":
-        if not req.client:
-            raise HTTPException(status_code=400, detail="client required")
-        cfg = svc.client_cfg_svc.get(req.client)
-        if not cfg or not cfg.export_folder:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No designated folder set for '{req.client}'")
-        target = cfg.export_folder
-    elif req.kind == "path":
-        target = req.path
-    if not target:
-        raise HTTPException(status_code=400, detail="path required")
-    p = Path(target)
-    if req.kind == "path":
-        # An arbitrary caller-supplied path used to be opened as-is —
-        # and CREATED if missing, an "open folder" call that wrote to
-        # any location the request named. os.startfile is ShellExecute:
-        # pointed at a file, it runs the handler. The only real caller
-        # (the "show in folder" button for a backend-produced export)
-        # only ever needs paths inside the app's own roots, so contain
-        # to those plus configured client export folders — the same
-        # posture as the audio/screenshot endpoints.
-        resolved = _resolve_within_scan_roots(target)
-        if resolved is None:
-            resolved = _resolve_within_app_data_dir(target)
-        if resolved is None:
-            resolved = _resolve_within_client_export_folders(target)
-        if resolved is None:
-            logger.warning(
-                "open-folder: refusing path outside recordings/archive/"
-                "app-data/client-export roots: %r", target)
-            raise HTTPException(
-                status_code=400,
-                detail="Path is outside the app's folders")
-        if not resolved.exists():
-            # Opening must never create. A missing-but-contained path
-            # means the export it came from is gone — say so.
-            raise HTTPException(status_code=404,
-                                detail="Folder no longer exists")
-        p = resolved
-    elif not p.exists():
-        # recordings/client dirs are app-owned; creating them on first
-        # open is the fresh-install behavior the UI depends on.
-        try:
-            p.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-    try:
-        if os.name == "nt":
-            os.startfile(str(p))  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            # `open` on macOS reveals the folder in Finder. Run as a
-            # detached subprocess so we don't block the request, and
-            # ignore exit codes — `open` returns 1 for "already open"
-            # which isn't an error from the user's POV.
-            subprocess.Popen(["/usr/bin/open", str(p)],
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
-        else:
-            # Linux: best-effort xdg-open, with a webbrowser fallback for
-            # systems where xdg-utils isn't installed.
-            try:
-                subprocess.Popen(["xdg-open", str(p)],
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
-            except FileNotFoundError:
-                import webbrowser
-                webbrowser.open(p.as_uri())
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not open folder: {e}")
-    return {"ok": True, "path": str(p)}
+# Routes from routers/system.py, registered where they used to be
+# so app.routes keeps its order.
+_system_routes.register(app)
 
 
 # Moved to routers/session_processing.py and re-exported, so server.py code
