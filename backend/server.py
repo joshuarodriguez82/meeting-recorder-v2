@@ -4658,29 +4658,16 @@ def _knowledge_embed_fn():
     return embed_texts
 
 
-@app.post("/sessions/{session_id}/export")
-async def export_session(session_id: str):
-    """
-    Manually export a session's artifacts. Routes to the session's
-    client's designated folder if one is set, otherwise falls back to
-    the recordings dir.
-    """
-    svc.load_settings()
-    session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    target = _client_export_folder(session)
+# Moved to routers/session_export.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.session_export import (  # noqa: E402,F401
+    export_session,
+    routes as _session_export_routes,
+)
 
-    def _do():
-        # Text artifacts only — small (KB) and safe to write
-        # synchronously. v2.19+: the raw WAV never goes to a network
-        # folder from any path (the Drive-stall rule).
-        return svc.export_svc.export_all(
-            session, target_dir=target, copy_audio=False)
-
-    paths = await asyncio.to_thread(_do)
-    return {"ok": True, "target_dir": target or svc.settings.recordings_dir,
-            "paths": paths}
+# Routes from routers/session_export.py, registered where they used to be
+# so app.routes keeps its order.
+_session_export_routes.register(app)
 
 
 # ── System / filesystem helpers ──────────────────────────────────────
