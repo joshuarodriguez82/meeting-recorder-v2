@@ -515,7 +515,7 @@ class HubPushService:
         )
         try:
             # URL scheme is allow-listed (https / localhost http) before reaching here.
-            with urllib.request.urlopen(  # noqa: S310  # nosec B310
+            with urllib.request.urlopen(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
                 req, timeout=timeout_s
             ) as resp:
                 text = resp.read().decode("utf-8", "replace")
