@@ -100,9 +100,21 @@ def test_read_crash_tail_returns_last_lines(tmp_path: Path):
     assert lines[0] == "line 400"
 
 
-def test_default_log_dir_matches_settings_convention():
+def test_default_log_dir_matches_settings_convention(monkeypatch):
     """crash.log must land next to backend.log. crash_log duplicates the
     USER_DATA_DIR resolution (it can't import config.settings — dotenv
     isn't in the CI venv), so pin the shape here: the leaf directory is
-    MeetingRecorder on every platform."""
+    MeetingRecorder on every platform. The suite sets the override (see
+    conftest), so clear it to see the default."""
+    monkeypatch.delenv("MEETING_RECORDER_LOG_DIR", raising=False)
     assert crash_log.default_log_dir().name == "MeetingRecorder"
+
+
+def test_log_dir_override_moves_crash_log_with_backend_log(monkeypatch, tmp_path):
+    """The override utils.logger honours must move crash.log too, or a
+    test run (or any caller that relocates backend.log) still writes
+    crash.log into the installed app's directory."""
+    from utils import logger as app_logger
+    monkeypatch.setenv("MEETING_RECORDER_LOG_DIR", str(tmp_path))
+    assert crash_log.default_log_dir() == tmp_path
+    assert crash_log.default_log_dir() == app_logger.default_log_dir()

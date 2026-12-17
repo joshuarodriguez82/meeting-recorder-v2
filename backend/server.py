@@ -460,7 +460,11 @@ from services import shared_state_sync
 from services.shared_state_sync import CLIENT_CONFIGS_FILE
 from services.recording_service import RecordingService
 from services.retention_service import cleanup as run_retention_cleanup, folder_stats
-from services.recovery_service import recover_orphans
+from services.recovery_service import (
+    ACTIVE_CAPTURE_WINDOW_S,
+    STATUS_SKIPPED_ACTIVE,
+    recover_orphans,
+)
 from services.commitments_service import (
     CommitmentsService, extract_commitments_from_session,
 )
@@ -10800,7 +10804,7 @@ async def startup():
     # the orphan `_recording_*.wav` / `_loopback_*.wav` temp files into
     # real sessions so they appear in the Session Browser. Off-loop so a
     # slow merge on a big recording can't block the HTTP server coming up.
-    def _recover_orphans():
+    def _recover_orphans(recheck_skipped: bool = True):
         try:
             if svc.settings is None or svc.session_svc is None:
                 return
@@ -10814,6 +10818,23 @@ async def startup():
                     f"Crash recovery: merged {len(recovered)} orphan "
                     f"recording(s) on startup"
                 )
+            # Temps still being written were skipped as live. That is
+            # either a recording another process is running (it will
+            # finalize them itself) or a crash leftover from a relaunch
+            # within the activity window. One later pass, once that
+            # window has passed, tells the two apart: a live recording
+            # is still fresh and is skipped again, a leftover has gone
+            # quiet and is recovered.
+            skipped = [r for r in results
+                       if r.get("status") == STATUS_SKIPPED_ACTIVE]
+            if skipped and recheck_skipped:
+                timer = _t.Timer(
+                    ACTIVE_CAPTURE_WINDOW_S + 30,
+                    _recover_orphans,
+                    kwargs={"recheck_skipped": False},
+                )
+                timer.daemon = True
+                timer.start()
         except Exception as e:
             logger.exception(f"Crash recovery pass failed: {e}")
 

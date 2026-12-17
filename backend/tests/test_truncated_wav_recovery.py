@@ -20,13 +20,17 @@ These tests pin:
 """
 
 import struct
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 import soundfile as sf
 
-from services.recovery_service import recover_orphans
+from services.recovery_service import (
+    ACTIVE_CAPTURE_WINDOW_S,
+    recover_orphans as _recover_orphans,
+)
 from services.session_service import SessionService
 from utils.audio_utils import (
     _wav_layout,
@@ -34,6 +38,15 @@ from utils.audio_utils import (
     wav_byte_implied_duration,
 )
 from conftest import write_sine_wav
+
+
+def recover_orphans(*args, **kwargs):
+    """Every orphan in this module is a crash leftover whose writer died
+    long ago, so run the sweep as if the live-capture window has passed.
+    These tests cover the merge paths; skipping a temp that is still
+    being written is covered in test_recovery_skips_live_capture.py."""
+    kwargs.setdefault("now", time.time() + ACTIVE_CAPTURE_WINDOW_S + 60)
+    return _recover_orphans(*args, **kwargs)
 
 
 def _statuses(results):
