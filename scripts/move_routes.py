@@ -133,7 +133,10 @@ def names_read(fn: ast.AST, src: str) -> set:
     on the function's own source. A name the function assigns is local,
     not global, so it never gets a preamble line."""
     seg = textwrap.dedent(ast.get_source_segment(src, fn))
-    table = symtable.symtable(seg, "<fn>", "exec").get_children()[0]
+    # Select the function's scope by type: from Python 3.14 (PEP 649) an
+    # `__annotate__` annotation scope can come before it in the list.
+    table = next(c for c in symtable.symtable(seg, "<fn>", "exec").get_children()
+                 if c.get_type() == "function")
     globs = set()
 
     def walk(t):
