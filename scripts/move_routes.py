@@ -311,8 +311,12 @@ def main() -> None:
                 has_doc = (isinstance(body0, ast.Expr)
                            and isinstance(body0.value, ast.Constant)
                            and isinstance(body0.value.value, str))
+                # After the docstring; otherwise above the comment
+                # block that introduces the first statement, so that
+                # comment stays next to the code it describes.
                 anchor = (body0.end_lineno if has_doc
-                          else body0.lineno - 1) - start
+                          else leading_comment_start(
+                              lines, body0.lineno - 1)) - start
                 indent = " " * n.body[0].col_offset
                 insert = "".join(f"{indent}{p} = srv().{p}\n" for p in pre)
                 cl = chunk.splitlines(keepends=True)
