@@ -7884,34 +7884,20 @@ _outlook_web_lock = asyncio.Lock()
 # known mis-hears post-transcription. Seeded with a curated SA / CCaaS /
 # cloud / sales vocabulary; fully user-editable.
 
-class TerminologyUpdateRequest(BaseModel):
-    terms: List[str] = []
-    corrections: Dict[str, str] = {}
+# Moved to routers/terminology.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.terminology import (  # noqa: E402,F401
+    TerminologyUpdateRequest,
+    get_terminology,
+    put_terminology,
+    reset_terminology,
+    routes as _terminology_routes,
+)
 
 
-@app.get("/terminology")
-async def get_terminology():
-    svc.load_settings()
-    if not svc.terminology_svc:
-        return {"terms": [], "corrections": {}}
-    return await asyncio.to_thread(svc.terminology_svc.get_all)
-
-
-@app.put("/terminology")
-async def put_terminology(req: TerminologyUpdateRequest):
-    svc.load_settings()
-    if not svc.terminology_svc:
-        raise HTTPException(status_code=503, detail="Terminology service not initialized")
-    return await asyncio.to_thread(
-        svc.terminology_svc.set_all, req.terms, req.corrections)
-
-
-@app.post("/terminology/reset")
-async def reset_terminology():
-    svc.load_settings()
-    if not svc.terminology_svc:
-        raise HTTPException(status_code=503, detail="Terminology service not initialized")
-    return await asyncio.to_thread(svc.terminology_svc.reset)
+# Routes from routers/terminology.py, registered where they used to be
+# so app.routes keeps its order.
+_terminology_routes.register(app)
 
 
 # ── Diagnostics ─────────────────────────────────────────────────────
