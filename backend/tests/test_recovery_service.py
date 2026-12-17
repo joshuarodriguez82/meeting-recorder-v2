@@ -6,13 +6,27 @@ invariant in the module: when a merge fails, the temp WAVs are LEFT ON
 DISK for manual recovery, never deleted.
 """
 
+import time
 from pathlib import Path
 
 import soundfile as sf
 
-from services.recovery_service import recover_orphans, scan_orphans
+from services.recovery_service import (
+    ACTIVE_CAPTURE_WINDOW_S,
+    recover_orphans as _recover_orphans,
+    scan_orphans,
+)
 from services.session_service import SessionService
 from conftest import write_sine_wav
+
+
+def recover_orphans(*args, **kwargs):
+    """Every orphan in this module is a crash leftover whose writer died
+    long ago, so run the sweep as if the live-capture window has passed.
+    These tests cover the merge paths; skipping a temp that is still
+    being written is covered in test_recovery_skips_live_capture.py."""
+    kwargs.setdefault("now", time.time() + ACTIVE_CAPTURE_WINDOW_S + 60)
+    return _recover_orphans(*args, **kwargs)
 
 
 def _statuses(results):

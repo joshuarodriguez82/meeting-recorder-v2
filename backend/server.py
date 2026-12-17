@@ -460,7 +460,11 @@ from services import shared_state_sync
 from services.shared_state_sync import CLIENT_CONFIGS_FILE
 from services.recording_service import RecordingService
 from services.retention_service import cleanup as run_retention_cleanup, folder_stats
-from services.recovery_service import recover_orphans
+from services.recovery_service import (
+    ACTIVE_CAPTURE_WINDOW_S,
+    STATUS_SKIPPED_ACTIVE,
+    recover_orphans,
+)
 from services.commitments_service import (
     CommitmentsService, extract_commitments_from_session,
 )
@@ -2454,27 +2458,19 @@ def _calendar_source() -> str:
     return raw.strip().lower()
 
 
-@app.get("/calendar/today")
-async def get_calendar_today():
-    """Today's meetings (date-based, doesn't cross midnight).
+# Moved to routers/calendar.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.calendar import (  # noqa: E402,F401
+    calendar_available,
+    calendar_meeting_detail,
+    get_calendar_today,
+    get_calendar_upcoming,
+    routes as _calendar_routes,
+)
 
-    Gated on `calendar_source`: "extension" and "off" skip the local
-    calendar (Outlook COM / EventKit) call entirely — see
-    config/settings.py's calendar_source docstring for why (a stray
-    Outlook COM touch re-triggers a Microsoft sign-in prompt on some
-    tenants). services/calendar_service.py enforces the same gate
-    internally as the catch-all for every caller; this check just keeps
-    this endpoint from making the call at all when it would be a no-op.
-    """
-    try:
-        svc.load_settings()
-        if _calendar_source() in ("extension", "off"):
-            return []
-        meetings = await asyncio.to_thread(get_todays_meetings)
-        return _serialize_meetings(meetings)
-    except Exception as e:
-        logger.exception("Calendar fetch failed")
-        raise HTTPException(status_code=500, detail=str(e))
+# Routes from routers/calendar.py, registered where they used to be
+# so app.routes keeps its order.
+_calendar_routes.register(app)
 
 
 async def _merged_upcoming(hours: int) -> List[dict]:
@@ -2514,150 +2510,6 @@ async def _merged_today() -> List[dict]:
         fetch_local=get_todays_meetings,
         extension_svc=svc.extension_calendar_svc,
     )
-
-
-@app.get("/calendar/upcoming")
-async def get_calendar_upcoming(hours: int = 168, refresh: bool = False):
-    """
-    Meetings from now through N hours ahead.
-    Default 168h (7 days) — bumped from 36h because the narrower window
-    left the panel empty late-Friday and all weekend, which looks broken
-    even though nothing's wrong.
-    Pass refresh=true to bypass the 5-minute cache (triggered by the
-    Refresh button in the UI when the user added a meeting in Outlook
-    and needs it reflected immediately).
-
-    Wrapped in an asyncio timeout so a truly hung Outlook COM call never
-    leaves the frontend with a dead fetch. The cap was 15s, but a user
-    with many shared/resource Exchange calendars sees first-fetch times
-    of ~30s+ — so every cold start timed out to an empty list and the
-    panel looked permanently broken until a manual Refresh. 45s clears
-    the realistic slow case while still bounding a genuine hang. On
-    timeout we still return [] (the background thread keeps going and
-    populates the 5-min cache, so the next call is instant).
-
-    TWO SOURCES since v2.22.2. The local calendar (Outlook COM /
-    EventKit) stays authoritative; events the Chrome extension scraped
-    out of Outlook Web are merged in on top, deduped by normalized
-    subject + a ±5-minute start-time window, local copy always
-    preferred (it carries attendees, body, organizer, resolved join
-    link — the scrape carries none of that). Every returned meeting now
-    carries a `source` field, "outlook" or "extension"; no pre-existing
-    field changed name or meaning. Rationale: a meeting visible only in
-    Outlook Web previously never reached this panel at all, so it could
-    not be used to start a recording (field report 2026-08-11).
-
-    CONCURRENT since field report 2026-08-14: the local fetch and the
-    extension fetch used to run sequentially — a blocked/slow/prompting
-    Outlook (up to the full 45s timeout above) withheld the extension
-    events for the entire wait, even though they were already on disk
-    and instantly available. The two fetches now run concurrently via
-    `asyncio.gather`; the 45s timeout still applies to the local fetch
-    only, and whichever side finishes first no longer waits on the
-    other. `calendar_source` gates which side(s) run at all:
-    "extension" skips the local fetch outright (never touches Outlook
-    COM / EventKit), "off" skips both and returns [].
-
-    SHARED WITH AUTO-RECORD since the extension-source fix: everything
-    described above — gating, concurrency, the 45s local cap, dedup,
-    naive-local timestamps — now lives in services/calendar_feed.py and
-    is reached through `_merged_upcoming`, because AutoRecordService
-    needs the identical answer. It used to read the LOCAL calendar
-    directly, so an extension-only meeting rendered here as perfectly
-    recordable while auto-record could never see it at all. Read
-    calendar_feed's docstring before reintroducing any fetch/merge logic
-    into this handler.
-    """
-    try:
-        if refresh:
-            from services.calendar_service import invalidate_calendar_cache
-            invalidate_calendar_cache()
-        # `_merged_upcoming` calls svc.load_settings() itself —
-        # idempotent + cheap once loaded, and needed because the
-        # extension-calendar store is only constructed inside it.
-        return _serialize_meetings(await _merged_upcoming(hours))
-    except Exception as e:
-        logger.exception("Upcoming calendar fetch failed")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.get("/calendar/available")
-async def calendar_available():
-    """Whether the Record tab has a usable calendar source right now,
-    which source is answering, and — when none is — why not.
-
-    The decision lives in calendar_feed.calendar_availability so it can
-    be tested without importing this module; see its comment for the
-    three-times-reported field bug it fixes (`auto` merges two sources
-    but this endpoint used to probe only one, so the same account read
-    "Connected" on macOS and "Not connected" on Windows).
-
-    Never probes Outlook in "extension"/"off" mode — that is the whole
-    point of those modes, and `is_outlook_available` enforces it again
-    underneath. The extension status is read in every mode because it
-    is a cheap local file read; `calendar_availability` decides whether
-    it counts.
-    """
-    svc.load_settings()
-    source = _calendar_source()
-
-    status = {
-        "updated_at": None, "event_count": 0, "future_event_count": 0,
-        "last_import_path": None, "last_import_raw": None,
-        "last_import_kept": None, "last_import_dropped": None,
-        "last_import_fallback_reason": None, "last_import_at": None,
-    }
-    if svc.extension_calendar_svc:
-        try:
-            status = await asyncio.to_thread(
-                svc.extension_calendar_svc.capture_status)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Extension calendar status unavailable: {e}")
-
-    # Only pay for the COM/EventKit probe in the modes that use it.
-    local_available = False
-    if source in ("auto", "outlook"):
-        local_available = bool(await asyncio.to_thread(is_outlook_available))
-
-    result = calendar_feed.calendar_availability(
-        source,
-        local_available=local_available,
-        extension=status,
-        platform=sys.platform,
-    )
-    # Extension capture detail the Record tab's empty state renders so
-    # an empty or stale capture never looks identical to a genuinely
-    # free calendar (field reports 2026-08-13 / 2026-08-14). Carried in
-    # every mode now, not just "extension": in "auto" the panel shows
-    # extension events too, so it needs the same counts to explain them.
-    result.update({
-        "last_capture_at": status["updated_at"],
-        "future_event_count": status["future_event_count"],
-        "last_import_path": status.get("last_import_path"),
-        "last_import_raw": status.get("last_import_raw"),
-        "last_import_kept": status.get("last_import_kept"),
-        "last_import_dropped": status.get("last_import_dropped"),
-        "last_import_fallback_reason": status.get("last_import_fallback_reason"),
-        "last_import_at": status.get("last_import_at"),
-    })
-    return result
-
-
-@app.get("/calendar/meeting-detail")
-async def calendar_meeting_detail(subject: str, start: str):
-    """Lazy detail for one calendar invite — agenda/body, attendees, and
-    a parsed one-click join link. Fetched on demand (per meeting) so the
-    bulk calendar list stays fast: pulling Outlook bodies for every
-    meeting in the window would blow the 15s COM budget.
-
-    Gated on `calendar_source` like every other entry point here —
-    "extension"/"off" return the empty shape without ever calling into
-    Outlook COM / EventKit."""
-    svc.load_settings()
-    if _calendar_source() in ("extension", "off"):
-        return {"attendees": [], "body": "", "join_url": None}
-    from services.calendar_service import get_meeting_detail
-    return await asyncio.to_thread(get_meeting_detail, subject, start)
 
 
 # ── Recording ────────────────────────────────────────────────────────
@@ -4911,108 +4763,28 @@ def _reconcile_all_clients() -> None:
 
 
 # ── Client configs (per-client designated export folder) ──────────────
-@app.get("/clients/config")
-async def get_client_configs():
-    svc.load_settings()
-    def _do():
-        return {
-            name: {
-                "export_folder": cfg.export_folder,
-                "knowledge_folder": cfg.knowledge_folder,
-                "display_name": cfg.display_name or name,
-            }
-            for name, cfg in svc.client_cfg_svc.get_all().items()
-        }
-    try:
-        return await asyncio.to_thread(_do)
-    except CloudFileNotReadyError as e:
-        # The synced client_configs.json hasn't downloaded to this
-        # device yet. 503 + the actionable message beats silently
-        # returning {} (which read as "you have no clients").
-        raise HTTPException(status_code=503, detail=str(e))
+# Moved to routers/clients.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.clients import (  # noqa: E402,F401
+    ClientConfigDTO,
+    ClientRenameRequest,
+    ProjectRenameRequest,
+    delete_client,
+    delete_project,
+    get_client_configs,
+    get_client_export_status,
+    get_client_knowledge_status,
+    put_client_config,
+    reconcile_client_exports,
+    reindex_client_knowledge,
+    rename_client,
+    rename_project,
+    routes as _clients_routes,
+)
 
-
-class ClientConfigDTO(BaseModel):
-    # Optional + None-default (not "") so the endpoint can tell "field
-    # omitted, leave it alone" apart from "field explicitly cleared".
-    # LMA gap analysis 2026-08-07: the Designated Folder card and the
-    # new Knowledge Folder card each PUT only the one field they own —
-    # if this endpoint rebuilt ClientConfig from just the payload (the
-    # pre-knowledge_folder behavior), saving a Designated Folder would
-    # silently wipe out whatever Knowledge Folder was already saved and
-    # vice versa.
-    export_folder: Optional[str] = None
-    knowledge_folder: Optional[str] = None
-
-
-@app.put("/clients/config/{client_name}")
-async def put_client_config(client_name: str, payload: ClientConfigDTO):
-    svc.load_settings()
-    existing = svc.client_cfg_svc.get(client_name) or ClientConfig()
-
-    folder = existing.export_folder
-    if payload.export_folder is not None:
-        folder = payload.export_folder.strip()
-        # Validate a non-empty folder path so the user catches typos up
-        # front rather than at the next recording when nothing shows up
-        # there. A Designated Folder is an EXPORT target, so creating it
-        # is correct — there's nothing there yet to lose.
-        if folder:
-            p = Path(folder).expanduser()
-            try:
-                p.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Can't create or access '{folder}': {e}",
-                )
-            folder = str(p)
-
-    knowledge_folder = existing.knowledge_folder
-    if payload.knowledge_folder is not None:
-        knowledge_folder = payload.knowledge_folder.strip()
-        # Unlike export_folder, a Knowledge Folder is the user's
-        # EXISTING documents (SOWs, discovery notes, requirements
-        # docs) — mkdir-ing it on a typo would silently create an empty
-        # folder and mask the mistake instead of surfacing it. 400 with
-        # a clear message so the user fixes the path instead.
-        if knowledge_folder:
-            p = Path(knowledge_folder).expanduser()
-            if not p.is_dir():
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Knowledge folder '{knowledge_folder}' doesn't "
-                        f"exist or isn't a directory."
-                    ),
-                )
-            knowledge_folder = str(p)
-
-    def _do():
-        svc.client_cfg_svc.set(
-            client_name,
-            ClientConfig(
-                export_folder=folder,
-                knowledge_folder=knowledge_folder,
-                display_name=existing.display_name,
-            ),
-        )
-        # Backfill. Setting a Designated Folder used to apply only to
-        # meetings recorded AFTER the change, so a user who filed a
-        # back-catalogue found the folder holding a fraction of it
-        # (2026-08-07). Reconciling here mirrors everything already
-        # tagged to this client. Runs on the worker queue, so a slow or
-        # offline Drive mount never blocks the response.
-        return _reconcile_client(client_name)
-    report = await asyncio.to_thread(_do)
-    return {
-        "ok": True,
-        "export_folder": folder,
-        "knowledge_folder": knowledge_folder,
-        "queued": report.get("queued", 0),
-        "mirrored": report.get("mirrored", 0),
-        "exportable": report.get("exportable", 0),
-    }
+# Routes from routers/clients.py, registered where they used to be
+# so app.routes keeps its order.
+_clients_routes.register(app)
 
 
 def _client_cfg_to_dict(cfg) -> Dict[str, Any]:
@@ -5038,21 +4810,12 @@ def _client_cfg_from_dict(data: Dict[str, Any], display_name: str = ""):
     )
 
 
-class ClientRenameRequest(BaseModel):
-    new_name: str
-
-
 class ClientDeleteRequest(BaseModel):
     # False removes only the configuration and leaves every meeting's
     # tag intact, so re-creating the client later restores the
     # association. True clears the tag as well. Neither deletes a
     # recording — see services/client_admin.py.
     untag_sessions: bool = False
-
-
-class ProjectRenameRequest(BaseModel):
-    old_name: str
-    new_name: str
 
 
 def _all_session_tags() -> List[Dict[str, Any]]:
@@ -5089,144 +4852,6 @@ def _retag_sessions(session_ids: List[str], *, client=None, project=None) -> int
     return done
 
 
-@app.post("/clients/{client_name}/rename")
-async def rename_client(client_name: str, req: ClientRenameRequest):
-    """Rename a client, or MERGE it into an existing one.
-
-    Merging is the operation that repairs the real failure this was
-    built for: a client configured twice under a misspelling, with the
-    meetings stranded on the typo. Renaming the config alone would have
-    left them there, so this moves the session tags and the indexed
-    documents too.
-
-    Never deletes a recording.
-    """
-    svc.load_settings()
-    if not svc.client_cfg_svc or not svc.session_svc:
-        raise HTTPException(status_code=503, detail="Client store unavailable")
-
-    configs = svc.client_cfg_svc.get_all() or {}
-    try:
-        plan = client_admin.plan_rename(
-            client_name, req.new_name,
-            existing_clients=list(configs.keys()),
-            sessions=_all_session_tags())
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    if plan.is_noop:
-        return {"ok": True, "merged": False, "sessions_retagged": 0,
-                "documents_rekeyed": 0, "noop": True}
-
-    def _do():
-        source = svc.client_cfg_svc.get(plan.old)
-        target = svc.client_cfg_svc.get(plan.new) if plan.is_merge else None
-        if source is not None:
-            merged = client_admin.merge_config(
-                source=_client_cfg_to_dict(source),
-                target=_client_cfg_to_dict(target) if target else None)
-            svc.client_cfg_svc.set(
-                plan.new, _client_cfg_from_dict(merged, plan.new))
-            svc.client_cfg_svc.delete(plan.old)
-        moved = _retag_sessions(plan.session_ids, client=plan.new)
-        rekeyed = client_admin.rekey_documents(
-            svc.session_svc.recordings_dir, plan.old, plan.new)
-        return moved, rekeyed
-
-    moved, rekeyed = await asyncio.to_thread(_do)
-    if svc.search_svc:
-        await asyncio.to_thread(svc.search_svc.invalidate)
-    logger.info(
-        f"Client {'merge' if plan.is_merge else 'rename'}: "
-        f"{plan.old!r} -> {plan.new!r}, {moved} session(s), "
-        f"{rekeyed} document(s)")
-    return {"ok": True, "merged": plan.is_merge, "sessions_retagged": moved,
-            "documents_rekeyed": rekeyed, "noop": False}
-
-
-@app.delete("/clients/{client_name}")
-async def delete_client(client_name: str, untag_sessions: bool = False):
-    """Remove a client's configuration, and optionally its meetings' tag.
-
-    NEVER deletes a recording, in either mode. A client is a tag and
-    some folder settings; the meetings are the user's data.
-    """
-    svc.load_settings()
-    if not svc.client_cfg_svc or not svc.session_svc:
-        raise HTTPException(status_code=503, detail="Client store unavailable")
-
-    plan = client_admin.plan_delete(
-        client_name, sessions=_all_session_tags(),
-        untag_sessions=untag_sessions)
-
-    def _do():
-        svc.client_cfg_svc.delete(client_name)
-        return _retag_sessions(plan.session_ids, client="")
-
-    untagged = await asyncio.to_thread(_do)
-    if svc.search_svc:
-        await asyncio.to_thread(svc.search_svc.invalidate)
-    logger.info(f"Client deleted: {client_name!r}, {untagged} session(s) untagged")
-    return {"ok": True, "sessions_untagged": untagged,
-            "recordings_deleted": 0}
-
-
-@app.post("/clients/{client_name}/projects/rename")
-async def rename_project(client_name: str, req: ProjectRenameRequest):
-    """Rename a project within one client. Projects have no store of
-    their own — they exist only as tags on sessions — so this is a
-    retag and nothing else."""
-    svc.load_settings()
-    if not svc.session_svc:
-        raise HTTPException(status_code=503, detail="Sessions unavailable")
-    try:
-        ids = client_admin.plan_project_rename(
-            client_name, req.old_name, req.new_name,
-            sessions=_all_session_tags())
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    moved = await asyncio.to_thread(
-        _retag_sessions, ids, None, req.new_name.strip())
-    return {"ok": True, "sessions_retagged": moved}
-
-
-@app.delete("/clients/{client_name}/projects/{project_name}")
-async def delete_project(client_name: str, project_name: str):
-    """Clear a project tag from every session under this client. The
-    meetings stay; only the label goes."""
-    svc.load_settings()
-    if not svc.session_svc:
-        raise HTTPException(status_code=503, detail="Sessions unavailable")
-    ids = client_admin.plan_project_delete(
-        client_name, project_name, sessions=_all_session_tags())
-    cleared = await asyncio.to_thread(_retag_sessions, ids, None, "")
-    return {"ok": True, "sessions_retagged": cleared, "recordings_deleted": 0}
-
-
-@app.get("/clients/{client_name}/export-status")
-async def get_client_export_status(client_name: str):
-    """How much of this client's library has reached its Designated
-    Folder. Powers the "N of M mirrored" readout so a silent export
-    failure can't hide the way it did before 2026-08-07."""
-    svc.load_settings()
-    try:
-        return await asyncio.to_thread(_client_export_report, client_name)
-    except CloudFileNotReadyError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-
-
-@app.post("/clients/{client_name}/reconcile")
-async def reconcile_client_exports(client_name: str):
-    """Queue an export for every meeting of this client whose artifacts
-    are missing from the Designated Folder. Idempotent — the Sync now
-    button. Safe to hammer; a fully-mirrored client queues nothing."""
-    svc.load_settings()
-    try:
-        return await asyncio.to_thread(_reconcile_client, client_name)
-    except CloudFileNotReadyError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-
-
 def _knowledge_embed_fn():
     """Resolve the shared local embedding path (core.embeddings), the
     exact one SearchService/session indexing already uses, so document
@@ -5243,117 +4868,6 @@ def _knowledge_embed_fn():
     if not is_available():
         return None
     return embed_texts
-
-
-@app.post("/clients/{client_name}/knowledge/reindex")
-async def reindex_client_knowledge(client_name: str):
-    """Extract, chunk, and embed every supported document in this
-    client's Knowledge Folder, then drop stale entries for documents
-    that no longer exist. Invalidates the search cache afterward so the
-    new chunks are searchable / citable in Q&A immediately."""
-    svc.load_settings()
-    cfg = svc.client_cfg_svc.get(client_name) if svc.client_cfg_svc else None
-    folder = (cfg.knowledge_folder if cfg else "") or ""
-    if not folder:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"No knowledge folder configured for '{client_name}'. "
-                "Set one from the client's Knowledge Folder card first."
-            ),
-        )
-    if not Path(folder).expanduser().is_dir():
-        raise HTTPException(
-            status_code=400,
-            detail=f"Knowledge folder '{folder}' doesn't exist or isn't a directory.",
-        )
-
-    embed_fn = _knowledge_embed_fn()
-    if embed_fn is None:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Semantic embedding isn't available (sentence-transformers "
-                "not installed) — install it and restart to index documents."
-            ),
-        )
-
-    def _do():
-        recordings_dir = svc.session_svc.recordings_dir
-        report = document_service.index_folder(
-            folder, client_name, embed_fn, recordings_dir)
-        removed = document_service.remove_stale(
-            folder, client_name, recordings_dir)
-        report["removed_stale"] = removed
-        return report
-
-    try:
-        report = await asyncio.to_thread(_do)
-    except Exception as e:
-        logger.exception(f"Knowledge reindex failed for '{client_name}'")
-        raise HTTPException(status_code=500, detail=str(e))
-
-    if svc.search_svc:
-        await asyncio.to_thread(svc.search_svc.invalidate)
-    return report
-
-
-@app.get("/clients/{client_name}/knowledge")
-async def get_client_knowledge_status(client_name: str):
-    """Status without reindexing — configured folder, whether it's
-    currently reachable, and how much of this client's document index
-    is on disk. Cheap: reads doc_index JSON sidecars, no embedding, and
-    never touches a legacy .pkl (see services/document_service.py) —
-    those are ignored here exactly like anywhere else in the app."""
-    svc.load_settings()
-    cfg = svc.client_cfg_svc.get(client_name) if svc.client_cfg_svc else None
-    folder = (cfg.knowledge_folder if cfg else "") or ""
-
-    def _do():
-        indexed_docs = 0
-        total_chunks = 0
-        if svc.session_svc:
-            doc_dir = Path(svc.session_svc.recordings_dir) / "doc_index"
-            if doc_dir.is_dir():
-                import json as _json
-                for f in doc_dir.glob("doc_*.json"):
-                    try:
-                        payload = _json.loads(f.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        continue
-                    if (payload.get("client") or "") != client_name:
-                        continue
-                    indexed_docs += 1
-                    total_chunks += len(payload.get("chunks") or [])
-        present = bool(folder) and Path(folder).expanduser().is_dir()
-        # What is ACTUALLY in the folder, not just what the index knows
-        # about. Without this, "nothing is indexed" and "the folder is
-        # empty" are the same answer — which is how an install ran for
-        # months with 20 clients reporting 0 documents while their
-        # folders were full. See document_service.scan_folder.
-        scan = document_service.scan_folder(folder) if present else {
-            "indexable": 0, "unsupported": 0, "capped": False,
-            "unreadable": True,
-        }
-        indexable = int(scan["indexable"])
-        return {
-            "client": client_name,
-            "knowledge_folder": folder,
-            "folder_present": present,
-            "indexed_documents": indexed_docs,
-            "total_chunks": total_chunks,
-            # Files sitting in the folder right now.
-            "files_indexable": indexable,
-            "files_unsupported": int(scan["unsupported"]),
-            "scan_capped": bool(scan["capped"]),
-            # The number that matters: indexable files the index has
-            # never seen. Indexing only runs when the folder is SET, so
-            # anything added afterwards sits here until someone
-            # reindexes — and nothing used to say so.
-            "unindexed_documents": max(0, indexable - indexed_docs),
-        }
-
-    return await asyncio.to_thread(_do)
 
 
 @app.post("/sessions/{session_id}/export")
@@ -6237,56 +5751,20 @@ async def structured(session_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/engagements/{client}/register")
-async def engagement_register(client: str, project: str = ""):
-    """The engagement-level roll-up: structured records from every
-    session for this client (optionally scoped to a project), deduped
-    with provenance. Computed on demand from session JSONs."""
-    svc.load_settings()
-    if not svc.engagement_svc:
-        raise HTTPException(status_code=400, detail="Service not ready")
-    try:
-        register = await asyncio.to_thread(
-            svc.engagement_svc.build_register, client, project)
-        # Merge the user's manual overlay (status, sponsor, milestone,
-        # notes) into the auto-rolled register. Frontend gets one
-        # cohesive payload — separate object so the auto-rolled fields
-        # stay unambiguously distinct.
-        if svc.engagement_overlay_svc:
-            overlay = await asyncio.to_thread(
-                svc.engagement_overlay_svc.get, client, project)
-            register["overlay"] = overlay.to_dict()
-        return {"ok": True, "register": register}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        logger.exception("Engagement register build failed")
-        raise HTTPException(status_code=500, detail=str(e))
+# Moved to routers/engagements.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.engagements import (  # noqa: E402,F401
+    EngagementOverlayRequest,
+    engagement_export,
+    engagement_known_statuses,
+    engagement_overlay_put,
+    engagement_register,
+    routes as _engagements_routes,
+)
 
-
-class EngagementOverlayRequest(BaseModel):
-    project: str = ""
-    status: str = ""
-    exec_sponsor: str = ""
-    next_milestone: str = ""
-    notes: str = ""
-
-
-@app.put("/engagements/{client}/overlay")
-async def engagement_overlay_put(client: str, req: EngagementOverlayRequest):
-    """Replace the user's manual overlay for an engagement scope.
-    Empty strings clear the corresponding field. Always returns the
-    canonical stored overlay so the UI can sync timestamps."""
-    if not svc.engagement_overlay_svc:
-        raise HTTPException(status_code=503, detail="Overlay service not initialized")
-    try:
-        overlay = await asyncio.to_thread(
-            svc.engagement_overlay_svc.put,
-            client, req.project,
-            req.status, req.exec_sponsor, req.next_milestone, req.notes)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {"ok": True, "overlay": overlay.to_dict()}
+# Routes from routers/engagements.py, registered where they used to be
+# so app.routes keeps its order.
+_engagements_routes.register(app)
 
 
 # ── SA Tools Portal bindings + push ──────────────────────────────────
@@ -6309,49 +5787,6 @@ from routers.hub import (  # noqa: E402,F401  (re-exported)
     routes as _hub_routes,
 )
 _hub_routes.register(app)
-
-
-@app.get("/engagements/known-statuses")
-async def engagement_known_statuses():
-    """Canonical list of engagement status values. Frontend uses
-    this to render the status dropdown — keeps wire format and UI
-    options in sync without baking the enum into the frontend."""
-    return {"statuses": KNOWN_STATUSES}
-
-
-@app.post("/engagements/{client}/export")
-async def engagement_export(client: str, project: str = ""):
-    """Render the engagement register to a stable .xlsx in the client's
-    export folder (falls back to the recordings dir). Overwrites in
-    place; human-entered Status/Notes carry forward across runs."""
-    svc.load_settings()
-    if not svc.engagement_svc:
-        raise HTTPException(status_code=400, detail="Service not ready")
-    try:
-        from services.engagement_export_service import (
-            export_register_workbook,
-        )
-
-        register = await asyncio.to_thread(
-            svc.engagement_svc.build_register, client, project)
-
-        cfg = svc.client_cfg_svc.get(client) if svc.client_cfg_svc else None
-        dest_dir = (
-            cfg.export_folder if cfg and cfg.export_folder
-            else str(svc.session_svc.recordings_dir)
-        )
-        label = register.get("client") or client
-        suffix = f" - {project}" if project else ""
-        filename = f"{label} - Engagement Register{suffix}.xlsx"
-
-        result = await asyncio.to_thread(
-            export_register_workbook, register, dest_dir, filename)
-        return {"ok": True, **result}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        logger.exception("Engagement export failed")
-        raise HTTPException(status_code=500, detail=str(e))
 
 
 class ProcessFullRequest(BaseModel):
@@ -7524,355 +6959,20 @@ async def qa_inline_stream(req: QAInlineRequest):
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
-class PrepBriefRequest(BaseModel):
-    subject: str
-    client: str = ""
-    project: str = ""
-    # Free-text from the user — pasted exec ask, agenda notes, recent
-    # email thread, anything the meeting history wouldn't capture.
-    # Optional; older clients omit it and the brief behaves exactly as
-    # before.
-    user_context: str = ""
+# Moved to routers/prep_brief.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.prep_brief import (  # noqa: E402,F401
+    PrepBriefFromMeetingRequest,
+    PrepBriefRequest,
+    prep_brief,
+    prep_brief_from_meeting,
+    routes as _prep_brief_routes,
+)
 
 
-class PrepBriefFromMeetingRequest(BaseModel):
-    """Body for the click-from-calendar-tile prep-brief flow.
-
-    The frontend resolves client/project from attendee email domains
-    (mirroring the existing useMeeting() auto-tag logic) before calling
-    this endpoint, so we get them as direct fields rather than having
-    to recompute. attendees + scheduled_start_iso are kept so the
-    Claude prompt can name the meeting and the people in the room
-    explicitly — that nudges the brief toward person-specific
-    context."""
-    subject: str
-    attendees: list[str] = []
-    scheduled_start_iso: str = ""
-    scheduled_end_iso: str = ""
-    client: str = ""
-    project: str = ""
-    # The invite body/agenda, when the user opened the meeting's
-    # detail. Optional — older callers / meetings without a body just
-    # omit it and the brief behaves exactly as before.
-    body: str = ""
-    # Free-text from the user — see PrepBriefRequest. Allows the SA to
-    # feed authoritative context the calendar invite and meeting history
-    # can't capture.
-    user_context: str = ""
-
-
-@app.post("/prep-brief/from-meeting")
-async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
-    """Generate a meeting-specific prep brief for a calendar entry.
-
-    Context comes from two independent sources, budgeted separately
-    (see services/prep_brief_context.py): the most recent sessions in
-    scope, and semantically-retrieved excerpts from this client's
-    Knowledge Folder. Documents never come out of the session budget —
-    recent calls stay the spine of the brief.
-
-    Returns:
-        {
-          "markdown": str,            # The brief itself (markdown body)
-          "referenced_sessions": [    # Sessions Claude COULD cite —
-            {"session_id", "display_name", "started_at"},  # frontend
-            ...                       # uses these to render
-          ],                          # click-to-jump on the [id]
-          "referenced_documents": [   # Knowledge-Folder documents
-            {"doc_name", "doc_path",  # Claude COULD cite, as
-             "chunk_count",           # [DOC: <doc_name>]. Empty list
-             "similarity"},           # when the client has no
-            ...                       # Knowledge Folder — which reads
-          ],                          # identically to the old shape.
-          "related_count": int,       # citations.
-          "document_count": int,      # distinct documents referenced.
-          "identified_client": str,   # echoed back so the modal can
-          "identified_project": str,  # show the resolved scope.
-          "last_meeting_at": str|null # ISO of the most recent prior
-        }                             # session in scope (header info).
-    """
-    svc.load_settings()
-    if not svc.summarizer:
-        raise HTTPException(status_code=400,
-                            detail="AI provider not configured")
-
-    sessions = svc.session_svc.list_sessions()
-    related = []
-    for s in sessions:
-        if not s.get("has_summary") and not s.get("has_transcript"):
-            continue
-        if req.client and (s.get("client") or "") != req.client:
-            continue
-        if req.project and (s.get("project") or "") != req.project:
-            continue
-        related.append(s)
-
-    # Sort by started_at desc so the brief sees the most recent context
-    # first — the LLM prioritises the head of its context. Cap at
-    # MAX_CONTEXT_SESSIONS (8) to keep this half of the prompt under
-    # 6-8 KB, comfortably inside any provider's context limit. Document
-    # retrieval below has its own separate budget and never eats into
-    # this one.
-    related.sort(key=lambda s: s.get("started_at") or "", reverse=True)
-    related = related[:_PREP_MAX_SESSIONS]
-
-    if not related:
-        # No client-scoped material AND no project-scoped material —
-        # fall back to the most recent processed sessions across the
-        # entire corpus. Less precise but still gives the user
-        # something actionable rather than a blank brief.
-        related = [s for s in sessions
-                   if s.get("has_summary")][:_PREP_MAX_FALLBACK_SESSIONS]
-
-    # Knowledge-Folder retrieval. Gated on a resolved client: documents
-    # carry a client and nothing else, so without one there is no way to
-    # keep another account's SOW out of this brief — an unscoped pull
-    # would be actively harmful, not merely noisy. Retrieval-only; this
-    # never indexes or touches the source folder. Off-thread because
-    # SearchService is CPU-bound numpy plus a sentence-transformers
-    # encode. Returns [] on every failure path, so a missing folder,
-    # empty index, disconnected Drive or absent embedding model all
-    # land on "brief exactly as it was before".
-    doc_hits = await asyncio.to_thread(
-        _prep_retrieve_documents,
-        svc.search_svc,
-        req.client,
-        req.subject,
-        req.project,
-        req.body or "",
-        req.user_context,
-    )
-
-    if not related and not doc_hits:
-        return {
-            "markdown": (
-                "_No prior meetings with summaries are available yet. "
-                "Process a few sessions and the brief will have material "
-                "to work from._"
-            ),
-            "referenced_sessions": [],
-            "referenced_documents": [],
-            "related_count": 0,
-            "document_count": 0,
-            "identified_client": req.client,
-            "identified_project": req.project,
-            "last_meeting_at": None,
-        }
-
-    # Build the prior_notes blob with session_id headers Claude can
-    # cite back. The frontend's [id] regex matcher pulls these out
-    # later for click-to-jump rendering.
-    parts = []
-    for s in related:
-        sid = s.get("session_id") or ""
-        date = (s.get("started_at") or "")[:10]
-        title = s.get("display_name") or "Untitled meeting"
-        block = [f"### [{sid}] {title}  ({date})"]
-        if s.get("summary"):
-            block.append(f"**Summary:**\n{s['summary']}")
-        if s.get("action_items"):
-            block.append(f"**Action Items:**\n{s['action_items']}")
-        if s.get("decisions"):
-            block.append(f"**Decisions:**\n{s['decisions']}")
-        parts.append("\n\n".join(block))
-
-    # Open commitments for this scope — the brief's "Open commitments"
-    # section pulls directly from the tracker rather than relying on
-    # Claude to re-derive them from action_items markdown. Cleaner +
-    # more accurate, since each entry already has a verbatim quote
-    # and resolved due date that survived the original extraction.
-    if svc.commitments_svc:
-        try:
-            open_commits = await asyncio.to_thread(
-                svc.commitments_svc.list_all,
-                req.client or None,
-                req.project or None,
-                ["active"],   # awaiting + overdue
-                None,
-                None,
-            )
-        except Exception as e:
-            logger.warning(f"Open-commitments lookup failed: {e}")
-            open_commits = []
-    else:
-        open_commits = []
-
-    if open_commits:
-        commit_lines = []
-        for c in open_commits[:20]:  # safety cap
-            sid = c.get("session_id") or ""
-            owner = c.get("owner", "") or "Unknown"
-            desc = c.get("description", "") or ""
-            due = c.get("due_date_iso") or "no deadline"
-            overdue = " (OVERDUE)" if c.get("is_overdue") else ""
-            commit_lines.append(
-                f"- [{sid}] {owner}: {desc} (due {due}){overdue}"
-            )
-        parts.append(
-            "### Open commitments still outstanding\n"
-            + "\n".join(commit_lines)
-        )
-
-    hub_svc = getattr(svc, "hub_push_svc", None)
-    if hub_svc and (req.client or "").strip():
-        hub_ctx = await asyncio.to_thread(
-            hub_svc.pull_project_context,
-            req.client,
-            req.project or "",
-            query=req.subject or "",
-        )
-        if hub_ctx:
-            parts.append(
-                "### Project context from AI Context Hub\n" + hub_ctx
-            )
-
-    prior_notes = "\n\n---\n\n".join(parts)
-    if not prior_notes:
-        # Reachable only on the new "documents but no sessions" path —
-        # a client whose Knowledge Folder is indexed but who has no
-        # processed meetings yet. Say so explicitly rather than handing
-        # the model an empty section it might hallucinate into.
-        prior_notes = "(No prior meetings with this client yet.)"
-
-    # Friendly time string for the prompt — Claude does better with
-    # natural-language dates than ISO timestamps.
-    when_blob = req.scheduled_start_iso or "(time not specified)"
-    if req.scheduled_start_iso:
-        try:
-            dt = datetime.fromisoformat(req.scheduled_start_iso)
-            when_blob = dt.strftime("%A %b %d at %I:%M %p")
-        except ValueError:
-            pass
-
-    try:
-        markdown = await svc.summarizer.meeting_prep_brief_from_calendar(
-            upcoming_subject=req.subject,
-            upcoming_attendees=req.attendees,
-            upcoming_when=when_blob,
-            identified_client=req.client,
-            identified_project=req.project,
-            prior_notes=prior_notes,
-            agenda=req.body or "",
-            user_context=req.user_context,
-            # "" when nothing was retrieved — the summarizer then emits
-            # the exact prompt it emitted before documents existed.
-            document_notes=_prep_format_documents(doc_hits),
-            # A brief is written NOW about a meeting in the FUTURE, so
-            # today is the anchor a relative reference in the prior
-            # notes or the agenda resolves against.
-            today_iso=datetime.now().date().isoformat(),
-        )
-    except Exception as e:
-        logger.exception("Calendar prep brief failed")
-        raise HTTPException(status_code=500, detail=str(e))
-
-    ref_docs = _prep_referenced_documents(doc_hits)
-    return {
-        "markdown": markdown,
-        "referenced_sessions": [
-            {
-                "session_id": s.get("session_id"),
-                "display_name": s.get("display_name") or "Untitled meeting",
-                "started_at": s.get("started_at"),
-            }
-            for s in related
-        ],
-        # Document equivalent of referenced_sessions, so the UI can show
-        # which Knowledge-Folder files the brief was allowed to draw on
-        # and render `[DOC: <name>]` citations as document chips rather
-        # than as broken session links. Empty list when the client has
-        # no indexed folder.
-        "referenced_documents": ref_docs,
-        "related_count": len(related),
-        "document_count": len(ref_docs),
-        "identified_client": req.client,
-        "identified_project": req.project,
-        "last_meeting_at": (related[0].get("started_at") if related else None),
-    }
-
-
-@app.post("/prep-brief")
-async def prep_brief(req: PrepBriefRequest):
-    """Manual prep brief (Prep Brief tab): subject + optional
-    client/project scope.
-
-    Same two-source context as /prep-brief/from-meeting — recent
-    in-scope sessions plus retrieved Knowledge-Folder excerpts — with a
-    thinner query, since this entry point has no invite body and no
-    attendees to work from (see services/prep_brief_context.py)."""
-    svc.load_settings()
-    if not svc.summarizer:
-        raise HTTPException(status_code=400, detail="Anthropic API key required")
-    sessions = svc.session_svc.list_sessions()
-    # Filter: when client+project are both set we AND them (project always
-    # belongs to a client). When only one is set, filter by that alone.
-    related = []
-    for s in sessions:
-        if req.client and s.get("client") != req.client:
-            continue
-        if req.project and s.get("project") != req.project:
-            continue
-        if req.client or req.project:
-            related.append(s)
-    if not related:
-        # Fallback: use the 8 most recent processed sessions
-        related = [s for s in sessions
-                   if s.get("has_summary")][:_PREP_MAX_SESSIONS]
-
-    # Knowledge-Folder retrieval, keyed on the client exactly as in
-    # /prep-brief/from-meeting. Deliberately NOT run for the unscoped
-    # fallback: with no client there is nothing to filter documents by,
-    # and pulling another account's SOW into this brief would be worse
-    # than no documents at all. Never raises — [] on every failure.
-    doc_hits = await asyncio.to_thread(
-        _prep_retrieve_documents,
-        svc.search_svc,
-        req.client,
-        req.subject,
-        req.project,
-        "",                 # no invite body on this entry point
-        req.user_context,
-    )
-
-    if not related and not doc_hits:
-        return {"brief": "No prior meetings with summaries found to brief from.",
-                "related_count": 0,
-                "referenced_documents": [],
-                "document_count": 0}
-
-    # Build context blob
-    parts = []
-    for s in related[:_PREP_MAX_SESSIONS]:
-        block = [f"### {s.get('display_name', 'Meeting')} "
-                 f"({(s.get('started_at') or '')[:10]})"]
-        if s.get("summary"):
-            block.append(f"**Summary:**\n{s['summary']}")
-        if s.get("action_items"):
-            block.append(f"**Action Items:**\n{s['action_items']}")
-        if s.get("decisions"):
-            block.append(f"**Decisions:**\n{s['decisions']}")
-        parts.append("\n\n".join(block))
-    prior_notes = "\n\n---\n\n".join(parts)
-    if not prior_notes:
-        prior_notes = "(No prior meetings with this client yet.)"
-
-    ref_docs = _prep_referenced_documents(doc_hits)
-    try:
-        brief = await svc.summarizer.meeting_prep_brief(
-            prior_notes, req.subject, user_context=req.user_context,
-            # "" when nothing was retrieved — the summarizer then emits
-            # the exact prompt it emitted before documents existed.
-            document_notes=_prep_format_documents(doc_hits),
-            # See the from-meeting endpoint: today anchors any relative
-            # date the prior notes carry.
-            today_iso=datetime.now().date().isoformat())
-        return {"brief": brief,
-                "related_count": len(related),
-                "referenced_documents": ref_docs,
-                "document_count": len(ref_docs)}
-    except Exception as e:
-        logger.exception("Prep brief failed")
-        raise HTTPException(status_code=500, detail=str(e))
+# Routes from routers/prep_brief.py, registered where they used to be
+# so app.routes keeps its order.
+_prep_brief_routes.register(app)
 
 
 # ── Retention ────────────────────────────────────────────────────────
@@ -8137,95 +7237,27 @@ def _mode_dict(m) -> dict:
     }
 
 
-class CoPilotPromptUpsertRequest(BaseModel):
-    prompt: str
+# Moved to routers/copilot.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.copilot import (  # noqa: E402,F401
+    CoPilotActiveModeRequest,
+    CoPilotPromptUpsertRequest,
+    delete_copilot_meeting_type,
+    delete_copilot_mode,
+    get_copilot_meeting_types,
+    get_copilot_modes,
+    put_copilot_meeting_type,
+    put_copilot_mode,
+    reset_copilot_meeting_type,
+    reset_copilot_mode,
+    set_copilot_active,
+    routes as _copilot_routes,
+)
 
 
-@app.get("/copilot/modes")
-async def get_copilot_modes():
-    svc.load_settings()
-    if not svc.copilot_mode_svc:
-        return []
-    return await asyncio.to_thread(
-        lambda: [_mode_dict(m) for m in svc.copilot_mode_svc.list_all()])
-
-
-@app.put("/copilot/modes/{name}")
-async def put_copilot_mode(name: str, req: CoPilotPromptUpsertRequest):
-    svc.load_settings()
-    if not svc.copilot_mode_svc:
-        raise HTTPException(status_code=503, detail="Mode service not initialized")
-    try:
-        m = await asyncio.to_thread(svc.copilot_mode_svc.upsert, name, req.prompt)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return _mode_dict(m)
-
-
-@app.delete("/copilot/modes/{name}")
-async def delete_copilot_mode(name: str):
-    svc.load_settings()
-    if not svc.copilot_mode_svc:
-        raise HTTPException(status_code=503, detail="Mode service not initialized")
-    await asyncio.to_thread(svc.copilot_mode_svc.delete, name)
-    return {"ok": True}
-
-
-@app.post("/copilot/modes/{name}/reset")
-async def reset_copilot_mode(name: str):
-    svc.load_settings()
-    if not svc.copilot_mode_svc:
-        raise HTTPException(status_code=503, detail="Mode service not initialized")
-    m = await asyncio.to_thread(svc.copilot_mode_svc.reset, name)
-    if not m:
-        raise HTTPException(
-            status_code=400,
-            detail=f"'{name}' isn't a default mode — nothing to reset to.")
-    return _mode_dict(m)
-
-
-@app.get("/copilot/meeting-types")
-async def get_copilot_meeting_types():
-    svc.load_settings()
-    if not svc.copilot_meeting_type_svc:
-        return []
-    return await asyncio.to_thread(
-        lambda: [_mode_dict(m) for m in svc.copilot_meeting_type_svc.list_all()])
-
-
-@app.put("/copilot/meeting-types/{name}")
-async def put_copilot_meeting_type(name: str, req: CoPilotPromptUpsertRequest):
-    svc.load_settings()
-    if not svc.copilot_meeting_type_svc:
-        raise HTTPException(status_code=503, detail="Meeting-type service not initialized")
-    try:
-        m = await asyncio.to_thread(
-            svc.copilot_meeting_type_svc.upsert, name, req.prompt)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return _mode_dict(m)
-
-
-@app.delete("/copilot/meeting-types/{name}")
-async def delete_copilot_meeting_type(name: str):
-    svc.load_settings()
-    if not svc.copilot_meeting_type_svc:
-        raise HTTPException(status_code=503, detail="Meeting-type service not initialized")
-    await asyncio.to_thread(svc.copilot_meeting_type_svc.delete, name)
-    return {"ok": True}
-
-
-@app.post("/copilot/meeting-types/{name}/reset")
-async def reset_copilot_meeting_type(name: str):
-    svc.load_settings()
-    if not svc.copilot_meeting_type_svc:
-        raise HTTPException(status_code=503, detail="Meeting-type service not initialized")
-    m = await asyncio.to_thread(svc.copilot_meeting_type_svc.reset, name)
-    if not m:
-        raise HTTPException(
-            status_code=400,
-            detail=f"'{name}' isn't a default meeting type — nothing to reset to.")
-    return _mode_dict(m)
+# Routes from routers/copilot.py, registered where they used to be
+# so app.routes keeps its order.
+_copilot_routes.register(app)
 
 
 # ── Lightweight setter for the active mode/type ──────────────────────
@@ -8233,82 +7265,6 @@ async def reset_copilot_meeting_type(name: str):
 # rebuilding RecordingService (which the full POST /settings does),
 # so the panel dropdown can change them mid-recording without orphaning
 # capture threads.
-
-class CoPilotActiveModeRequest(BaseModel):
-    mode: Optional[str] = None
-    meeting_type: Optional[str] = None
-
-
-@app.post("/settings/copilot-active")
-async def set_copilot_active(req: CoPilotActiveModeRequest):
-    """Update the active co-pilot mode + meeting type. Either field
-    optional — pass only the one you're changing. Persists to
-    config.env so the choice survives restarts."""
-    # Local import — `dataclasses` isn't imported at module level.
-    # The sibling `/settings/live-copilot` endpoint imports it the
-    # same way (line 2155). v2.9.0 shipped without this import here,
-    # producing a NameError on every mid-recording mode/type change.
-    import dataclasses
-    s = svc.load_settings()
-    new_mode = (req.mode or s.live_copilot_mode or "SA").strip()
-    new_type = (req.meeting_type or s.live_copilot_meeting_type or "General").strip()
-    Settings.save_to_env(
-        anthropic_api_key=s.anthropic_api_key,
-        hf_token=s.hf_token,
-        whisper_model=s.whisper_model,
-        whisper_language=s.whisper_language,
-        max_speakers=s.max_speakers,
-        recordings_dir=s.recordings_dir,
-        email_to=s.email_to,
-        claude_model=s.claude_model,
-        notify_minutes_before=s.notify_minutes_before,
-        auto_process_after_stop=s.auto_process_after_stop,
-        launch_on_startup=s.launch_on_startup,
-        auto_follow_up_email=s.auto_follow_up_email,
-        retention_enabled=s.retention_enabled,
-        auto_index_knowledge=s.auto_index_knowledge,
-        auto_index_interval_minutes=s.auto_index_interval_minutes,
-        retention_processed_days=s.retention_processed_days,
-        retention_unprocessed_days=s.retention_unprocessed_days,
-        ai_provider=s.ai_provider,
-        openai_api_key=s.openai_api_key,
-        openai_base_url=s.openai_base_url,
-        live_transcription_enabled=s.live_transcription_enabled,
-        auto_screenshot_interval_minutes=s.auto_screenshot_interval_minutes,
-        silence_warn_min=s.silence_warn_min,
-        silence_stop_min=s.silence_stop_min,
-        overrun_warn_min=s.overrun_warn_min,
-        overrun_stop_min=s.overrun_stop_min,
-        hard_cap_hours=s.hard_cap_hours,
-        auto_record_enabled=s.auto_record_enabled,
-        live_copilot_enabled=s.live_copilot_enabled,
-        live_ai_provider=s.live_ai_provider,
-        live_claude_model=s.live_claude_model,
-        live_openai_api_key=s.live_openai_api_key,
-        live_openai_base_url=s.live_openai_base_url,
-        live_anthropic_api_key=s.live_anthropic_api_key,
-        live_copilot_mode=new_mode,
-        live_copilot_meeting_type=new_type,
-        live_copilot_wide_interval_sec=s.live_copilot_wide_interval_sec,
-        live_copilot_hot_interval_sec=s.live_copilot_hot_interval_sec,
-        copilot_custom_context=s.copilot_custom_context,
-        today_view_enabled=s.today_view_enabled,
-        auto_prep_brief_enabled=s.auto_prep_brief_enabled,
-        auto_prep_brief_lead_min=s.auto_prep_brief_lead_min,
-        cloud_mirror_dir=s.cloud_mirror_dir,
-        session_archive_dir=s.session_archive_dir,
-        live_vad_enabled=s.live_vad_enabled,
-        live_speaker_split_enabled=s.live_speaker_split_enabled,
-        diarization_device=s.diarization_device,
-        audio_mix_format_lookup_enabled=s.audio_mix_format_lookup_enabled,
-        echo_cancellation_enabled=s.echo_cancellation_enabled,
-        session_index_enabled=s.session_index_enabled,
-        channel_attribution_enabled=s.channel_attribution_enabled,
-        calendar_source=s.calendar_source,
-    )
-    svc.settings = dataclasses.replace(
-        s, live_copilot_mode=new_mode, live_copilot_meeting_type=new_type)
-    return {"mode": new_mode, "meeting_type": new_type}
 
 
 # ── Daily Briefing (Today view) ─────────────────────────────────────
@@ -8330,8 +7286,17 @@ class BriefingImportRequest(BaseModel):
     date: Optional[str] = None  # YYYY-MM-DD; defaults to today
 
 
-class BriefingActionUpdateRequest(BaseModel):
-    done: bool
+# Moved to routers/briefing.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.briefing import (  # noqa: E402,F401
+    BriefingActionUpdateRequest,
+    get_briefing_by_date,
+    get_today_briefing,
+    patch_briefing_action,
+    signin_to_outlook_web,
+    sync_briefing_from_outlook_web,
+    routes as _briefing_routes,
+)
 
 
 @app.post("/briefing/import")
@@ -8863,191 +7828,26 @@ async def calendar_capture_diagnostics():
     return {"available": bool(diag), "diag": diag or {}}
 
 
-@app.get("/extension/info")
-async def extension_info():
-    """Bundled vs. last-seen Chrome extension version, for the Settings
-    Chrome Extension card. Never 500s: a dev checkout without a
-    zip-bundle build (bundled_version None) and a store that has never
-    seen a POST are both legitimate, reportable states, not errors."""
-    svc.load_settings()
-    bundled = bundled_extension_version()
-    last_seen_version = None
-    last_seen_at = None
-    if svc.extension_calendar_svc:
-        try:
-            status = await asyncio.to_thread(
-                svc.extension_calendar_svc.capture_status)
-            last_seen_version = status.get("last_seen_version")
-            last_seen_at = status.get("last_seen_version_at")
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"Extension status unavailable: {e}")
-    return {
-        "bundled_version": bundled,
-        "last_seen_version": last_seen_version,
-        "last_seen_at": last_seen_at,
-        "status": extension_version_status(bundled, last_seen_version, last_seen_at),
-        "install_path": str(extension_export_dir()),
-    }
+# Moved to routers/integrations.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.integrations import (  # noqa: E402,F401
+    extension_info,
+    install_extension_files,
+    mcp_client_install,
+    mcp_clients,
+    mcp_install,
+    mcp_status,
+    routes as _integrations_routes,
+)
+
+# Routes from routers/integrations.py, registered where they used to be
+# so app.routes keeps its order.
+_integrations_routes.register(app)
 
 
-@app.post("/extension/install")
-async def install_extension_files():
-    """Write/refresh the bundled extension into its stable install
-    folder (see extension_bundle_service.export_dir — NEVER changes
-    between releases). A failure partway through never leaves a
-    half-written folder presented as success; see export_extension_
-    files's atomically-ish swap."""
-    try:
-        written = await asyncio.to_thread(export_extension_files)
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-    except Exception as e:  # noqa: BLE001
-        logger.exception("Extension export failed")
-        raise HTTPException(status_code=500, detail=f"Export failed: {e}")
-    return {
-        "ok": True,
-        "path": str(extension_export_dir()),
-        "files": written,
-        "file_count": len(written),
-    }
-
-
-@app.get("/integrations/mcp/status")
-async def mcp_status():
-    """Can this machine launch the MCP server, and with which two paths?
-
-    The Settings "AI assistant access" card renders entirely from this.
-    Every field is answerable without the user knowing anything about
-    their install, which is the point: before v2.72 the card asked them
-    to paste `/absolute/path/to/mcp-server/.venv/bin/python`, a file
-    that does not exist on a machine that installed the app instead of
-    cloning the repo.
-
-    Never 500s. `bundled: false` (this build carries no mcp-server/) is
-    a state to report, not an error.
-    """
-    return await asyncio.to_thread(mcp_bundle_service.status)
-
-
-@app.post("/integrations/mcp/install")
-async def mcp_install():
-    """Install the MCP SDK into the app's own venv, on demand.
-
-    On demand rather than at first launch deliberately — see
-    mcp_bundle_service's module docstring: the bootstrap install is the
-    one place where a resolution failure bricks the app before it
-    starts, and this repo has shipped that bug. Here the worst case is
-    a card that says pip failed, on a working app.
-
-    A pip failure is reported as ok=false WITH pip's own output rather
-    than raised as a 500: the reason (offline, blocked index, conflict)
-    is in those lines and nowhere else.
-    """
-    result = await asyncio.to_thread(mcp_bundle_service.install_sdk)
-    return {**result, "status": mcp_bundle_service.status()}
-
-
-@app.get("/integrations/mcp/clients")
-async def mcp_clients():
-    """Per-client setup state for the Settings card.
-
-    Each AI tool keeps its own config in its own file. v2.72's card
-    showed a Claude Code command and a Claude Desktop JSON block side by
-    side without saying so, and a user who ran the command found Desktop
-    still blind — `claude mcp add` writes ~/.claude.json, Desktop reads
-    claude_desktop_config.json. This endpoint reports each client
-    separately so the card can never imply that setting up one sets up
-    another.
-
-    `state` per client: manual (we don't write for it), absent, current,
-    stale (configured, but pointing at paths that have moved), or
-    unreadable.
-    """
-    status = await asyncio.to_thread(mcp_bundle_service.status)
-    python, launcher = status.get("python") or "", status.get("launcher") or ""
-    if not launcher:
-        # Nothing to write yet — the MCP server isn't set up on this
-        # machine. Say that rather than reporting every client "absent",
-        # which reads as "press the button" for a button that can't work.
-        return {"ready": False, "clients": []}
-    clients = [
-        await asyncio.to_thread(mcp_client_setup.client_status, cid, python, launcher)
-        for cid in ("claude-desktop", "cursor", "claude-code", "vscode")
-    ]
-    return {"ready": True, "clients": clients}
-
-
-@app.post("/integrations/mcp/clients/{client_id}")
-async def mcp_client_install(client_id: str):
-    """Write our entry into one client's MCP config.
-
-    Merges rather than replaces, backs the file up first, writes
-    atomically, and refuses outright on a config it cannot parse — see
-    mcp_client_setup's module docstring. Returns ok=false with a
-    readable reason rather than raising, because every realistic failure
-    here is something the user has to act on.
-    """
-    status = await asyncio.to_thread(mcp_bundle_service.status)
-    if not status.get("ready"):
-        raise HTTPException(
-            status_code=409,
-            detail="Turn on AI assistant access first — there is no server "
-                   "to point the client at yet.")
-    result = await asyncio.to_thread(
-        mcp_client_setup.install, client_id,
-        status.get("python") or "", status.get("launcher") or "")
-    return result
-
-
-@app.get("/briefing/today")
-async def get_today_briefing():
-    svc.load_settings()
-    if not svc.daily_briefing_svc:
-        raise HTTPException(status_code=503, detail="Briefing service not initialized")
-    try:
-        data = await asyncio.to_thread(svc.daily_briefing_svc.get, None)
-    except BriefingUnreadableError as e:
-        # Present-but-unreadable must NOT look like "no briefing today".
-        # Returning {} here made the Today tab fall back to its
-        # first-run import screen, so a transient read failure looked
-        # exactly like the day's briefing had been lost.
-        raise HTTPException(
-            status_code=503,
-            detail=f"Today's briefing is temporarily unreadable: {e}")
-    return data or {}
-
-
-@app.get("/briefing/{date}")
-async def get_briefing_by_date(date: str):
-    svc.load_settings()
-    if not svc.daily_briefing_svc:
-        raise HTTPException(status_code=503, detail="Briefing service not initialized")
-    try:
-        data = await asyncio.to_thread(svc.daily_briefing_svc.get, date)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except BriefingUnreadableError as e:
-        raise HTTPException(
-            status_code=503,
-            detail=f"Briefing for {date} is temporarily unreadable: {e}")
-    return data or {}
-
-
-@app.patch("/briefing/{date}/actions/{action_id}")
-async def patch_briefing_action(date: str, action_id: str,
-                                 req: BriefingActionUpdateRequest):
-    svc.load_settings()
-    if not svc.daily_briefing_svc:
-        raise HTTPException(status_code=503, detail="Briefing service not initialized")
-    try:
-        updated = await asyncio.to_thread(
-            svc.daily_briefing_svc.set_action_status,
-            date, action_id, bool(req.done))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    if updated is None:
-        raise HTTPException(status_code=404, detail=f"No briefing for {date}")
-    return updated
+# Routes from routers/briefing.py, registered where they used to be
+# so app.routes keeps its order.
+_briefing_routes.register(app)
 
 
 # ── Outlook Web sync — drives the user's installed Chrome to scrape
@@ -9076,125 +7876,6 @@ async def patch_briefing_action(date: str, action_id: str,
 # trigger a sync while the sign-in window is open against the same
 # profile dir (Chrome would refuse the lock).
 _outlook_web_lock = asyncio.Lock()
-
-
-@app.post("/briefing/signin")
-async def signin_to_outlook_web():
-    """Open the headed Chrome window pointing at OWA's day view so the
-    user can sign in (or re-MFA). Blocks until the user closes the
-    window. Returns {"ok": true} on clean close."""
-    svc.load_settings()
-    if not svc.daily_briefing_svc:
-        raise HTTPException(status_code=503,
-                            detail="Briefing service not initialized")
-    if _outlook_web_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="Another sign-in or sync is already running.")
-    # v2.15.0+: profile lives in USER_DATA_DIR (LOCAL-only) instead of
-    # recordings_dir (often cloud-synced). Cloud-synced profile caused
-    # cookie-handoff failures between the headed sign-in and the
-    # subsequent headless scrape — see profile_dir_for() docstring.
-    from config.settings import USER_DATA_DIR
-    async with _outlook_web_lock:
-        try:
-            await open_signin_window(USER_DATA_DIR)
-        except OutlookScraperUnavailable as e:
-            raise HTTPException(status_code=503, detail=str(e))
-        except OutlookScraperError as e:
-            raise HTTPException(status_code=502, detail=str(e))
-    return {"ok": True}
-
-
-@app.post("/briefing/sync")
-async def sync_briefing_from_outlook_web():
-    """Scrape OWA's day view via the persistent profile, parse the
-    resulting text with the same LLM pipeline manual Import uses, and
-    store as today's briefing. Returns the stored DailyBriefing JSON
-    (same shape as /briefing/import).
-
-    Status codes:
-      200 → success, returns DailyBriefing
-      423 LOCKED → session expired; UI prompts sign-in
-      503 → Playwright / Chrome not available on this machine
-      502 → scrape ran but extraction or LLM-parse failed
-    """
-    svc.load_settings()
-    if not svc.daily_briefing_svc:
-        raise HTTPException(status_code=503,
-                            detail="Briefing service not initialized")
-    summ = svc.summarizer or svc.live_summarizer
-    if summ is None:
-        raise HTTPException(
-            status_code=400,
-            detail=("No AI provider configured. Set an API key + model in "
-                    "Settings before syncing the briefing."))
-    if _outlook_web_lock.locked():
-        raise HTTPException(
-            status_code=409,
-            detail="Another sign-in or sync is already running.")
-
-    # v2.15.0+: profile is LOCAL-only at USER_DATA_DIR/web-session/.
-    # See profile_dir_for() for why; v2.14.0's recordings_dir-based
-    # path broke on cloud-synced volumes.
-    from config.settings import USER_DATA_DIR
-    async with _outlook_web_lock:
-        try:
-            owa_text = await scrape_today_briefing_text(USER_DATA_DIR)
-        except OutlookAuthExpired as e:
-            # 423 Locked is the cleanest semantic for "auth state
-            # expired, you must re-sign-in before this can succeed."
-            raise HTTPException(status_code=423, detail=str(e))
-        except OutlookScraperUnavailable as e:
-            raise HTTPException(status_code=503, detail=str(e))
-        except OutlookScraperError as e:
-            raise HTTPException(status_code=502, detail=str(e))
-        # Teams Activity scrape runs against the SAME profile right
-        # after OWA. ALL Teams failures (including auth-expired) are
-        # non-fatal — the brief still publishes OWA-only. v2.15.0
-        # propagated Teams' OutlookAuthExpired as a 423, assuming
-        # stale cookies for Teams meant stale cookies for OWA. That
-        # was wrong: Teams Web has its own OAuth dance on top of M365
-        # SSO (the v2/?clientType=desktop URL bounces through
-        # login.microsoftonline.com on first visit even when OWA's
-        # already authenticated, and may also hit "Stay signed in?"
-        # interstitials). The fix in v2.15.1 catches that here AND
-        # extends open_signin_window to also visit Teams so the
-        # one-time interactive dance gets handled during sign-in,
-        # not silently during sync.
-        try:
-            teams_text = await scrape_today_teams_text(USER_DATA_DIR)
-        except OutlookAuthExpired as e:
-            # Distinct log level so users tailing backend.log can see
-            # "Teams needs sign-in" before they're confused about
-            # why Teams section is missing.
-            logger.warning(
-                f"Teams needs an interactive sign-in (OWA was fine); "
-                f"OWA-only brief. Click Sign in to Microsoft once and "
-                f"complete Teams' auth dance in the second tab. {e}")
-            teams_text = ""
-        except OutlookScraperUnavailable:
-            logger.warning("Teams scrape unavailable; OWA-only brief.")
-            teams_text = ""
-        except OutlookScraperError as e:
-            logger.warning(f"Teams scrape failed; OWA-only brief: {e}")
-            teams_text = ""
-
-    blob = format_for_briefing_parser(owa_text, teams_text=teams_text)
-    try:
-        parsed = await summ.parse_daily_briefing(blob)
-    except RuntimeError as e:
-        raise HTTPException(status_code=502,
-                            detail=f"LLM parse failed: {e}")
-
-    # Mark the source so the UI can show "Synced from Outlook"
-    # provenance distinct from manual paste imports.
-    if isinstance(parsed, dict):
-        parsed["source"] = "outlook-web-sync"
-
-    stored = await asyncio.to_thread(
-        svc.daily_briefing_svc.save_parsed, parsed, blob, None)
-    return stored
 
 
 # ── Domain terminology glossary ─────────────────────────────────────
@@ -9437,157 +8118,20 @@ def _gather_diagnostics() -> dict:
     }
 
 
-@app.get("/diagnostics")
-async def get_diagnostics():
-    svc.load_settings()
-    return await asyncio.to_thread(_gather_diagnostics)
+# Moved to routers/diagnostics.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.diagnostics import (  # noqa: E402,F401
+    LLMTestRequest,
+    diagnose_llm_connection,
+    diagnostics_export,
+    diagnostics_export_preview,
+    get_diagnostics,
+    routes as _diagnostics_routes,
+)
 
-
-@app.get("/diagnostics/export/preview")
-async def diagnostics_export_preview():
-    """What an export WOULD contain, without writing one.
-
-    The Settings card renders this before the user clicks, so nobody
-    ever finds out what they shared after they have already shared it.
-    """
-    return {
-        "members": diagnostics_bundle.preview_members(),
-        "descriptions": diagnostics_bundle.MEMBER_DESCRIPTIONS,
-        "excluded": diagnostics_bundle.EXCLUDED_STATEMENT,
-    }
-
-
-@app.post("/diagnostics/export")
-async def diagnostics_export():
-    """Write a single support zip and report exactly what went into it.
-
-    Replaces the five hand-written ``.bat`` scripts it used to take to
-    get this same material off a user's machine. Everything in it is
-    counts, versions, enums and log tails; the settings snapshot is
-    allow-list redacted (see utils/diagnostics_bundle.py).
-    """
-    svc.load_settings()
-    try:
-        result = await asyncio.to_thread(
-            diagnostics_bundle.build_diagnostics_zip,
-            settings=svc.settings,
-        )
-    except Exception as e:
-        logger.exception(f"Diagnostics export failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail=f"Could not build the diagnostics zip: {e}")
-    logger.info(
-        f"Diagnostics export written: {result['filename']} "
-        f"({result['bytes']} bytes, {len(result['members'])} members)")
-    return result
-
-
-class LLMTestRequest(BaseModel):
-    # "main" (default) → svc.summarizer; "live" → svc.live_summarizer.
-    # The Live Co-Pilot Settings card uses scope="live" to probe its
-    # own provider config without touching the main summarizer.
-    scope: Optional[str] = "main"
-
-
-@app.post("/diagnostics/llm-test")
-async def diagnose_llm_connection(req: Optional[LLMTestRequest] = None):
-    """Fire a tiny chat completion against the configured AI provider so
-    the UI can give the user actionable "is my key / base URL / model
-    actually reachable" feedback BEFORE the next summary fails.
-
-    Common failure modes this surfaces directly:
-      - Wrong base_url (Ollama 11434 not running, Gemini compat URL
-        misspelled, etc.) → connection-refused / 404 / DNS error.
-      - Bad API key → 401/403 from the provider.
-      - Wrong model id → 404 from the provider with a clear message.
-      - Provider reachable but returning unexpected payloads → caught
-        and surfaced as "responded but didn't return a chat
-        completion."
-
-    ``scope`` in the request body picks which summarizer to test —
-    "main" (default) uses ``svc.summarizer``, "live" uses
-    ``svc.live_summarizer`` so the Live Co-Pilot card can verify its
-    own provider config in isolation from the main path.
-
-    Doesn't touch settings — purely a read against whatever's currently
-    configured. ~1 token in/out so it's nearly free against any
-    rate-limited backend. ~10s timeout so a stuck endpoint can't hang
-    the diagnostics page indefinitely."""
-    s = svc.load_settings()
-    use_live = ((req and req.scope) or "main").lower() == "live"
-    if use_live:
-        summarizer = svc.live_summarizer or svc.summarizer
-        provider_name = (s.live_ai_provider or s.ai_provider or "anthropic")
-        model_name = (s.live_claude_model or s.claude_model or "")
-    else:
-        summarizer = svc.summarizer
-        provider_name = s.ai_provider or "anthropic"
-        model_name = s.claude_model or ""
-    if not summarizer:
-        return {
-            "ok": False,
-            "provider": provider_name,
-            "model": model_name,
-            "scope": "live" if use_live else "main",
-            "latency_ms": 0,
-            "error": (
-                "Live summarizer not initialized — save Settings (with the "
-                "Live Co-Pilot override enabled), then try again."
-                if use_live else
-                "Summarizer not initialized — set up an AI provider in "
-                "Settings, save, then try again."
-            ),
-        }
-    import time as _t
-    t0 = _t.monotonic()
-    try:
-        # Single-message chat completion. The summarizer wrapper handles
-        # both Anthropic and OpenAI-compat surfaces, so this exercises
-        # the same code path summary/extract uses without needing two
-        # bespoke probes.
-        reply = await asyncio.wait_for(
-            summarizer._chat(
-                "Reply with the single word OK.",
-                max_tokens=8,
-            ),
-            timeout=10.0,
-        )
-        latency_ms = int((_t.monotonic() - t0) * 1000)
-        return {
-            "ok": True,
-            "provider": provider_name,
-            "model": model_name,
-            "scope": "live" if use_live else "main",
-            "latency_ms": latency_ms,
-            "reply": (reply or "").strip()[:80],
-        }
-    except asyncio.TimeoutError:
-        return {
-            "ok": False,
-            "provider": provider_name,
-            "model": model_name,
-            "scope": "live" if use_live else "main",
-            "latency_ms": int((_t.monotonic() - t0) * 1000),
-            "error": (
-                "Provider didn't respond within 10s. The endpoint may "
-                "be unreachable, the model may be cold-loading (Ollama), "
-                "or the URL may be wrong."
-            ),
-        }
-    except Exception as e:
-        # Anthropic/OpenAI client exceptions stringify into useful
-        # diagnostics ("401 Unauthorized", "404 model not found",
-        # "Connection refused"). Surface the raw message verbatim — it's
-        # what an operator would want to see.
-        return {
-            "ok": False,
-            "provider": provider_name,
-            "model": model_name,
-            "scope": "live" if use_live else "main",
-            "latency_ms": int((_t.monotonic() - t0) * 1000),
-            "error": f"{type(e).__name__}: {e}",
-        }
+# Routes from routers/diagnostics.py, registered where they used to be
+# so app.routes keeps its order.
+_diagnostics_routes.register(app)
 
 
 # ── Backend-driven watchdog tick ────────────────────────────────────
@@ -10263,7 +8807,7 @@ async def startup():
     # the orphan `_recording_*.wav` / `_loopback_*.wav` temp files into
     # real sessions so they appear in the Session Browser. Off-loop so a
     # slow merge on a big recording can't block the HTTP server coming up.
-    def _recover_orphans():
+    def _recover_orphans(recheck_skipped: bool = True):
         try:
             if svc.settings is None or svc.session_svc is None:
                 return
@@ -10277,6 +8821,23 @@ async def startup():
                     f"Crash recovery: merged {len(recovered)} orphan "
                     f"recording(s) on startup"
                 )
+            # Temps still being written were skipped as live. That is
+            # either a recording another process is running (it will
+            # finalize them itself) or a crash leftover from a relaunch
+            # within the activity window. One later pass, once that
+            # window has passed, tells the two apart: a live recording
+            # is still fresh and is skipped again, a leftover has gone
+            # quiet and is recovered.
+            skipped = [r for r in results
+                       if r.get("status") == STATUS_SKIPPED_ACTIVE]
+            if skipped and recheck_skipped:
+                timer = _t.Timer(
+                    ACTIVE_CAPTURE_WINDOW_S + 30,
+                    _recover_orphans,
+                    kwargs={"recheck_skipped": False},
+                )
+                timer.daemon = True
+                timer.start()
         except Exception as e:
             logger.exception(f"Crash recovery pass failed: {e}")
 

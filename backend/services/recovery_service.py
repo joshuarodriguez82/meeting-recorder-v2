@@ -34,6 +34,7 @@ import datetime
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -105,12 +106,48 @@ def scan_orphans(
     return list(orphans_by_sid.values())
 
 
+#: A capture temp written to within this many seconds belongs to a
+#: recording that is still running, in this process or another one, and
+#: recovery must leave it alone. Capture writes every audio block as it
+#: arrives (silence included), so a live temp's mtime is never more than
+#: a fraction of a second old; a crash leftover stops changing the moment
+#: its writer dies. Two minutes is far beyond any write gap and still
+#: short enough that the startup re-check (server.py) picks a real
+#: leftover up soon after a quick crash-and-relaunch.
+ACTIVE_CAPTURE_WINDOW_S = 120.0
+
+#: Status recover_orphans() reports for a temp it skipped as live.
+STATUS_SKIPPED_ACTIVE = "skipped_active"
+
+
+def _seconds_since_write(paths: List[str], now: float) -> Optional[float]:
+    """Seconds since the most recent write to any of ``paths``.
+
+    None when none of them can be stat'ed. A modification time in the
+    future (clock change) counts as zero: it is not evidence of a dead
+    writer."""
+    newest: Optional[float] = None
+    for path in paths:
+        if not path:
+            continue
+        try:
+            mtime = Path(path).stat().st_mtime
+        except OSError:
+            continue
+        newest = mtime if newest is None else max(newest, mtime)
+    if newest is None:
+        return None
+    return max(0.0, now - newest)
+
+
 def recover_orphans(
     recordings_dir: str,
     session_svc: SessionService,
     target_sr: int = 16000,
     *,
     capture_dir: Optional[str] = None,
+    active_window_s: float = ACTIVE_CAPTURE_WINDOW_S,
+    now: Optional[float] = None,
 ) -> List[Dict[str, str]]:
     """
     Merge orphan temp WAVs into real sessions and write a stub JSON so each
@@ -135,6 +172,31 @@ def recover_orphans(
         handled_sids.add(sid)
         mic = orphan["mic"]
         lb = orphan["loopback"] or None
+
+        # A temp that is still being written is a live recording, not an
+        # orphan. Another backend on the same machine (a second app
+        # instance, or a test run that starts the server) shares this
+        # capture dir; merging and unlinking a live temp leaves the real
+        # recorder writing into a deleted file, and its stop then finds
+        # nothing to save. Checked before every branch below, because
+        # each of them can unlink the temps. The in-progress session
+        # WAV is included so a finalize that is still writing its output
+        # is not treated as abandoned either.
+        idle_s = _seconds_since_write(
+            [mic, lb or "", str(recs_path / f"session_{sid}.wav")],
+            time.time() if now is None else now,
+        )
+        if idle_s is not None and idle_s < active_window_s:
+            logger.info(
+                f"Capture temps for session {sid} were written "
+                f"{idle_s:.0f}s ago — a recording is still running; "
+                f"leaving them for a later recovery pass"
+            )
+            results.append({
+                "session_id": sid,
+                "status": STATUS_SKIPPED_ACTIVE,
+            })
+            continue
 
         if orphan.get("already_finalized"):
             # Session is whole; just purge leftover temps.

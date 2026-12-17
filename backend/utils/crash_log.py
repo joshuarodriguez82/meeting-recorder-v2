@@ -83,7 +83,14 @@ def default_log_dir() -> Path:
     Keep the two in sync — Windows LOCALAPPDATA (never APPDATA: OneDrive
     Known Folder Move redirects Roaming), macOS Application Support,
     Linux XDG_CONFIG_HOME.
+
+    ``MEETING_RECORDER_LOG_DIR`` overrides all of it, the same override
+    ``utils.logger.default_log_dir`` honours, so a test run can keep
+    crash.log out of the installed app's log directory.
     """
+    override = os.environ.get("MEETING_RECORDER_LOG_DIR")
+    if override:
+        return Path(override)
     if os.name == "nt":
         base = (os.getenv("LOCALAPPDATA")
                 or os.getenv("APPDATA")
