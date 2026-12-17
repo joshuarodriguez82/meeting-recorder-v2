@@ -147,3 +147,34 @@ def test_route_table_records_and_replays_in_order():
             if r.path.startswith("/a/")]
     assert rows == [("/a/literal", ["GET"]), ("/a/{x}", ["POST"])]
     assert [r for r in app.routes if r.path == "/a/{x}"][0].status_code == 201
+
+
+def test_router_modules_keep_no_state_of_their_own():
+    """A router module holds imports, classes, functions and its one
+    `routes = RouteTable()`, nothing else. Any other module-level name
+    is a place to cache server.py state past the call that read it,
+    which hides later monkeypatches and diverges from the live module.
+    The Co-Pilot tests stay green with a runner frozen that way, so
+    this is checked here instead."""
+    offenders = []
+    for path in _router_modules():
+        if path.name == "__init__.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom, ast.ClassDef,
+                                 ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+                    and isinstance(node.value.value, str)):
+                continue  # docstring
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == "routes"
+                    and isinstance(node.value, ast.Call)
+                    and getattr(node.value.func, "id", "") == "RouteTable"):
+                continue
+            offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, (
+        "router modules may only define imports, classes, functions and "
+        f"`routes = RouteTable()`: {offenders}")
