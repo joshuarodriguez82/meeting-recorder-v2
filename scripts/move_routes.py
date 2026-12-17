@@ -18,12 +18,16 @@ What it does, in order:
    (request and response models). The matched routes must be contiguous
    in ``app.routes`` order, so registering them at one spot keeps the
    route order. If another route sits between them, the script stops and
-   names it: widen or narrow the regex.
+   names it: widen or narrow the regex. A call that registers routes
+   between them (an earlier area's ``register(app)``) stops it too.
 2. Writes routers/<area>.py: the same imports server.py uses for the
    names the moved code needs, the models, then the handlers on a
    ``RouteTable``. Each handler gets a preamble that reads the server.py
    names it uses through ``srv()`` at call time (``svc = srv().svc``);
-   see routers/__init__.py for why. Comment lines directly above a
+   see routers/__init__.py for why. That includes names server.py
+   imports from the backend's own modules, so a test that patches
+   ``server.<name>`` still reaches the handler; names a signature,
+   decorator or moved class needs at definition time are imported. Comment lines directly above a
    moved definition move with it.
 3. Rewrites server.py: removes the moved code, re-exports every moved
    name at the spot of the first moved definition (so server.py code
@@ -54,6 +58,11 @@ from pathlib import Path
 
 ROUTE_METHODS = {"get", "post", "put", "patch", "delete", "websocket"}
 
+#: Calls that add routes to the app without a decorator.
+REGISTERING_CALLS = {"register", "include_router", "add_api_route",
+                     "add_api_websocket_route", "add_route",
+                     "add_websocket_route", "mount"}
+
 
 def fail(msg: str) -> None:
     sys.exit(f"move_routes: {msg}")
@@ -73,15 +82,30 @@ def route_path(fn: ast.AST):
     return None
 
 
-def module_bindings(tree: ast.Module):
-    """name -> kind ('def', 'class', 'var', 'import') for server.py."""
+def is_app_module(module: str, backend: Path) -> bool:
+    """True when ``module`` is one of the backend's own modules or
+    packages (services, core, utils, config, models, ...), judged by
+    what is on disk rather than a fixed list."""
+    root = module.split(".")[0]
+    return (backend / root).is_dir() or (backend / f"{root}.py").is_file()
+
+
+def module_bindings(tree: ast.Module, backend: Path):
+    """name -> kind for server.py's top-level names: 'def', 'class',
+    'var', 'app_import' (imported from the backend's own modules) or
+    'import' (stdlib and third-party)."""
     out = {}
     for n in tree.body:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             out[n.name] = "def"
         elif isinstance(n, ast.ClassDef):
             out[n.name] = "class"
-        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+        elif isinstance(n, ast.ImportFrom):
+            kind = ("app_import" if n.level == 0 and n.module
+                    and is_app_module(n.module, backend) else "import")
+            for a in n.names:
+                out[a.asname or a.name] = kind
+        elif isinstance(n, ast.Import):
             for a in n.names:
                 out[(a.asname or a.name).split(".")[0]] = "import"
         else:
@@ -199,7 +223,7 @@ def main() -> None:
     src = server_py.read_text(encoding="utf-8")
     tree = ast.parse(src)
     lines = src.splitlines(keepends=True)
-    bindings = module_bindings(tree)
+    bindings = module_bindings(tree, backend)
     rx = re.compile(args.pattern)
 
     routes = [n for n in tree.body if route_path(n) is not None]
@@ -211,6 +235,21 @@ def main() -> None:
     if between:
         fail("the matched routes are not contiguous; these sit between "
              f"them: {between}")
+    # Routes registered by a call rather than a decorator also take a
+    # place in app.routes: an earlier area's `_x_routes.register(app)`,
+    # or app.include_router / add_api_route. One of those between the
+    # matched handlers splits them too, and registering the set at one
+    # spot would reorder routes across it.
+    first, last = def_start(moved[0]), moved[-1].end_lineno
+    registrations = [
+        ast.unparse(n.value) for n in tree.body
+        if first < n.lineno < last and isinstance(n, ast.Expr)
+        and isinstance(n.value, ast.Call)
+        and isinstance(n.value.func, ast.Attribute)
+        and n.value.func.attr in REGISTERING_CALLS]
+    if registrations:
+        fail("the matched routes are not contiguous; these register "
+             f"routes between them: {registrations}")
 
     rebound = {name for x in ast.walk(tree) if isinstance(x, ast.Global)
                for name in x.names}
@@ -255,9 +294,14 @@ def main() -> None:
             fail(f"{fn.name} uses a global statement; move it by hand")
         body_names = {g for g in globs if not hasattr(builtins, g)}
         sig = signature_names(fn)
+        # A name server.py imports from the backend's own modules is
+        # read through srv() too, like server.py's own globals: tests
+        # patch server.<name> for those (calendar sources, extension
+        # export), and a direct import in the router would bypass the
+        # patch. Stdlib and third-party names are imported directly.
         from_server = sorted(
             g for g in body_names
-            if bindings.get(g) in ("def", "class", "var")
+            if bindings.get(g) in ("def", "class", "var", "app_import")
             and g not in moved_names)
         stale = sorted(set(from_server) & rebound)
         if stale:
@@ -270,12 +314,16 @@ def main() -> None:
             fail(f"{fn.name}'s signature or decorator names server.py "
                  f"globals {sig_server}; move or import those first")
         preambles[fn.name] = from_server
-        needed_imports |= {g for g in body_names | sig
+        # Signature and decorator names are evaluated at def time, so
+        # they are imported whatever their origin.
+        needed_imports |= {g for g in body_names
                            if bindings.get(g) == "import"}
+        needed_imports |= {g for g in sig
+                           if bindings.get(g) in ("import", "app_import")}
     for c in moved_classes:
         needed_imports |= {x.id for x in ast.walk(c)
                            if isinstance(x, ast.Name)
-                           and bindings.get(x.id) == "import"}
+                           and bindings.get(x.id) in ("import", "app_import")}
         bad = sorted({x.id for x in ast.walk(c) if isinstance(x, ast.Name)
                       and bindings.get(x.id) in ("def", "var")})
         if bad:
