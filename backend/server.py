@@ -497,6 +497,11 @@ app = FastAPI(title="Meeting Recorder Backend",
               version=diagnostics_bundle.app_version()
               or diagnostics_bundle.UNKNOWN_VERSION)
 
+# Routers reach this module through routers.srv(), never `import
+# server`: in the shipped app this module is __main__. See routers/__init__.py.
+import routers as _routers  # noqa: E402
+_routers.bind(sys.modules[__name__])
+
 # Only the Tauri WebView (and the Next dev server during `npm run dev`)
 # are legitimate browsers for this API. The old `allow_origins=["*"]`
 # meant any webpage the user visited could read responses from
@@ -9710,81 +9715,13 @@ async def _retention_loop():
 
 
 # ── Templates ────────────────────────────────────────────────────────
-class TemplateDTO(BaseModel):
-    name: str
-    prompt: str
-    is_default: bool = False
-    # Only populated for defaults; null for user-created templates.
-    default_prompt: Optional[str] = None
-
-
-@app.get("/templates")
-async def get_templates():
-    """
-    Full template list with prompts. The frontend Record view + Session
-    Detail use only the `name` field for the dropdown; the Settings page
-    Templates editor renders the full entry.
-    """
-    svc.load_settings()
-    def _do():
-        return [
-            {
-                "name": t.name,
-                "prompt": t.prompt,
-                "is_default": t.is_default,
-                "default_prompt": t.default_prompt,
-            }
-            for t in svc.template_svc.list_all()
-        ]
-    return await asyncio.to_thread(_do)
-
-
-class TemplateUpsertRequest(BaseModel):
-    prompt: str
-
-
-@app.put("/templates/{name}")
-async def put_template(name: str, req: TemplateUpsertRequest):
-    svc.load_settings()
-    def _do():
-        return svc.template_svc.upsert(name, req.prompt)
-    try:
-        t = await asyncio.to_thread(_do)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return {
-        "name": t.name,
-        "prompt": t.prompt,
-        "is_default": t.is_default,
-        "default_prompt": t.default_prompt,
-    }
-
-
-@app.delete("/templates/{name}")
-async def delete_template(name: str):
-    svc.load_settings()
-    await asyncio.to_thread(svc.template_svc.delete, name)
-    return {"ok": True}
-
-
-@app.post("/templates/{name}/reset")
-async def reset_template(name: str):
-    """Restore a default template's prompt to its shipped text."""
-    svc.load_settings()
-    def _do():
-        return svc.template_svc.reset(name)
-    t = await asyncio.to_thread(_do)
-    if not t:
-        raise HTTPException(
-            status_code=400,
-            detail=f"'{name}' isn't a default template — nothing to reset to.",
-        )
-    return {
-        "name": t.name,
-        "prompt": t.prompt,
-        "is_default": t.is_default,
-        "default_prompt": t.default_prompt,
-    }
+# Routes live in routers/templates.py. Registered here, where they used
+# to be, so app.routes keeps its order (see routers/__init__.py).
+from routers.templates import (  # noqa: E402,F401  (re-exported)
+    TemplateDTO, TemplateUpsertRequest, delete_template, get_templates,
+    put_template, reset_template, routes as _templates_routes,
+)
+_templates_routes.register(app)
 
 
 # ── Co-Pilot mode + meeting-type library ─────────────────────────────
