@@ -6715,14 +6715,15 @@ async def reject_owner_suggestion(req: OwnerSuggestionReject):
 
 # ── Item status overlays (follow-up done, decision lifecycle) ────────
 
-class ItemStatusUpdate(BaseModel):
-    """Patch a single follow-up or decision's status. The frontend hashes
-    the parsed item text with the same normalization as
-    item_status_service.compute_item_hash and sends the digest back."""
-    type: str  # "follow_up" | "decision"
-    item_hash: str
-    done: Optional[bool] = None         # follow_up only
-    status: Optional[str] = None        # decision only
+# Moved to routers/item_status.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.item_status import (  # noqa: E402,F401
+    ItemStatusUpdate,
+    get_item_status,
+    list_all_item_status,
+    patch_item_status,
+    routes as _item_status_routes,
+)
 
 
 @app.get("/insights/summary")
@@ -6771,63 +6772,9 @@ async def insights_summary(
         since_dt, until_dt, client)
 
 
-@app.get("/item-status")
-async def list_all_item_status():
-    """Return every session's overrides in one shot, keyed by
-    session_id. The cross-session FollowUps / Decisions views call this
-    once on mount so they can render check-state without per-row
-    requests."""
-    svc.load_settings()
-    if not svc.item_status_svc:
-        return {"sessions": {}}
-    data = await asyncio.to_thread(svc.item_status_svc.list_all)
-    return {"sessions": data}
-
-
-@app.get("/sessions/{session_id}/item-status")
-async def get_item_status(session_id: str):
-    svc.load_settings()
-    if not svc.item_status_svc:
-        return {"follow_ups": {}, "decisions": {}}
-    return await asyncio.to_thread(svc.item_status_svc.get, session_id)
-
-
-@app.patch("/sessions/{session_id}/item-status")
-async def patch_item_status(session_id: str, req: ItemStatusUpdate):
-    svc.load_settings()
-    if not svc.item_status_svc:
-        raise HTTPException(status_code=500,
-                            detail="Item-status service unavailable")
-    if req.type == "follow_up":
-        if req.done is None:
-            raise HTTPException(status_code=400,
-                                detail="follow_up update requires `done`")
-        try:
-            doc = await asyncio.to_thread(
-                svc.item_status_svc.set_follow_up,
-                session_id, req.item_hash, req.done,
-            )
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        return doc
-    if req.type == "decision":
-        if not req.status:
-            raise HTTPException(status_code=400,
-                                detail="decision update requires `status`")
-        if req.status not in VALID_DECISION_STATUSES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"status must be one of {sorted(VALID_DECISION_STATUSES)}")
-        try:
-            doc = await asyncio.to_thread(
-                svc.item_status_svc.set_decision,
-                session_id, req.item_hash, req.status,
-            )
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-        return doc
-    raise HTTPException(
-        status_code=400, detail="type must be follow_up or decision")
+# Routes from routers/item_status.py, registered where they used to be
+# so app.routes keeps its order.
+_item_status_routes.register(app)
 
 
 # ── Cross-meeting Q&A ────────────────────────────────────────────────
