@@ -5832,29 +5832,16 @@ def _emit_calendar_import_event(
 # updating is "click Install/Update, click Reload in Chrome" instead of
 # a file hunt.
 
-@app.get("/calendar/capture-diagnostics")
-async def calendar_capture_diagnostics():
-    """The last capture's own counters, for the Record tab.
+# Moved to routers/calendar_diagnostics.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.calendar_diagnostics import (  # noqa: E402,F401
+    calendar_capture_diagnostics,
+    routes as _calendar_diagnostics_routes,
+)
 
-    These numbers have existed since v2.47.0 and were reachable ONLY by
-    generating a diagnostics zip and sending it to someone who could
-    read it. That is why every round of "the join link still is not
-    there" cost a file transfer and a day: the app knew how many panes
-    it opened and how many join-shaped URLs it found in them, and had
-    no way to say so.
-
-    {} means no capture has reported since the field existed — which is
-    NOT "a capture ran and found nothing". The two render differently.
-    """
-    if not svc.extension_calendar_svc:
-        return {"available": False, "diag": {}}
-    try:
-        diag = await asyncio.to_thread(
-            svc.extension_calendar_svc.last_capture_diag)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"capture diagnostics unavailable: {e}")
-        return {"available": False, "diag": {}}
-    return {"available": bool(diag), "diag": diag or {}}
+# Routes from routers/calendar_diagnostics.py, registered where they used to be
+# so app.routes keeps its order.
+_calendar_diagnostics_routes.register(app)
 
 
 # Moved to routers/integrations.py and re-exported, so server.py code
