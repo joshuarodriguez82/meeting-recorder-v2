@@ -29,7 +29,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
@@ -116,19 +116,42 @@ class SpeakerProfileService:
         self,
         embedding: np.ndarray,
         threshold: float = DEFAULT_MATCH_THRESHOLD,
+        margin: float = 0.0,
+        allow: Optional[Callable[[SpeakerProfile], bool]] = None,
     ) -> Optional[Tuple[SpeakerProfile, float]]:
-        """Best-similarity profile above threshold, or None."""
+        """Best-similarity profile above threshold, or None.
+
+        ``allow`` restricts the candidates (the live path passes the
+        meeting's invite). ``margin`` requires the best to beat the
+        runner-up among those candidates by at least that much, whatever
+        the runner-up scored: with many saved voices, two similar ones
+        both clearing the bar is how one person got the other's name.
+        The defaults keep the post-stop behaviour unchanged."""
         if not self._profiles:
             return None
         best: Optional[Tuple[SpeakerProfile, float]] = None
+        runner_up = -1.0
         with self._lock:
             for p in self._profiles:
+                if allow is not None and not allow(p):
+                    continue
                 stored = np.asarray(p.embedding, dtype=np.float32)
                 if stored.shape != embedding.shape:
                     continue  # different model dimensionality — skip
                 sim = float(np.dot(embedding, stored))
-                if sim >= threshold and (best is None or sim > best[1]):
+                if best is None or sim > best[1]:
+                    if best is not None:
+                        runner_up = max(runner_up, best[1])
                     best = (p, sim)
+                else:
+                    runner_up = max(runner_up, sim)
+        if best is None or best[1] < threshold:
+            return None
+        if margin > 0.0 and best[1] - runner_up < margin:
+            logger.info(
+                f"Profile match withheld: best {best[1]:.3f} beats the "
+                f"runner-up {runner_up:.3f} by less than {margin}")
+            return None
         return best
 
     # ── Mutations ────────────────────────────────────────────────────

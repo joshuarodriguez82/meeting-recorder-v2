@@ -32,8 +32,7 @@
     "start": 0.0,
     "end": 3.0,
     "text": "far end sentence number 0 goes here",
-    "speaker": "them",
-    "speaker_label": "Speaker 1"
+    "speaker": "them"
   },
   {
     "id": 6,
@@ -41,15 +40,14 @@
     "end": 3.0,
     "text": "far end sentence number 1 goes here",
     "speaker": "them",
-    "speaker_label": "Speaker 2"
+    "speaker_label": "Speaker 1"
   },
   {
     "id": 7,
     "start": 0.0,
     "end": 3.0,
     "text": "far end sentence number 2 goes here",
-    "speaker": "them",
-    "speaker_label": "Speaker 1"
+    "speaker": "them"
   },
   {
     "type": "retract",
@@ -114,11 +112,6 @@
     "speaker_label": "Speaker 2"
   },
   {
-    "type": "relabel",
-    "from": "Speaker 2",
-    "to": "Speaker 1"
-  },
-  {
     "id": 15,
     "start": 0.0,
     "end": 3.0,
@@ -132,7 +125,7 @@
     "end": 3.0,
     "text": "far end sentence number 11 goes here",
     "speaker": "them",
-    "speaker_label": "Speaker 1"
+    "speaker_label": "Speaker 2"
   },
   {
     "id": 17,
@@ -147,6 +140,123 @@
     "start": 0.0,
     "end": 3.0,
     "text": "far end sentence number 13 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 2"
+  },
+  {
+    "id": 19,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 14 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 20,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 15 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 2"
+  },
+  {
+    "id": 21,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 16 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 22,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 17 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 2"
+  },
+  {
+    "id": 23,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 18 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 24,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 19 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 2"
+  },
+  {
+    "id": 25,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 20 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "type": "relabel",
+    "from": "Speaker 2",
+    "to": "Speaker 1"
+  },
+  {
+    "id": 26,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 21 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 27,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 22 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 28,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 23 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 29,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 24 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 30,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 25 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 31,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 26 goes here",
+    "speaker": "them",
+    "speaker_label": "Speaker 1"
+  },
+  {
+    "id": 32,
+    "start": 0.0,
+    "end": 3.0,
+    "text": "far end sentence number 27 goes here",
     "speaker": "them",
     "speaker_label": "Speaker 1"
   }

@@ -110,8 +110,15 @@ SESSION_READ_FALLBACK = "session.read_fallback"
 #: 2 MB log; a count in events.jsonl is what a diagnostics bundle — and
 #: any future health report — can actually be read for.
 CAPTURE_DEGRADED = "capture.degraded"
+#: How the live speaker tracker labelled one recording, emitted at stop:
+#: clips seen, speakers created, candidates that never came back,
+#: clips left unlabelled as ambiguous, mixed, too short or past the
+#: cap, names attached, merges, and the cap in force. A "the live view
+#: showed too many people" report is answerable from these counts.
+LIVE_SPEAKERS = "live_speakers.summary"
 
 ALL_EVENTS = (
+    LIVE_SPEAKERS,
     BACKEND_START,
     BACKEND_STOP,
     BACKEND_PRIOR_CRASH,
