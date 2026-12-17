@@ -21,7 +21,7 @@
 #
 # Platforms:
 #   - windows-latest   → NSIS .exe + MSI, native x64 only.
-#   - macos-14         → universal-apple-darwin .dmg. ONE artifact runs
+#   - macos-15         → universal-apple-darwin .dmg. ONE artifact runs
 #                        on both Apple Silicon and Intel Macs because
 #                        Tauri compiles + lipos both Rust targets into
 #                        a fat binary inside the .app.
@@ -190,7 +190,11 @@ jobs:
           # ship a ditto-zipped .app instead. Apple recommends ditto for
           # un-notarized distribution anyway because it preserves the
           # bundle's extended attributes and (future) code signature.
-          - platform: macos-14
+          #
+          # macos-15, not macos-14: from 2026-12-16 GitHub refuses the
+          # macos-14 label ("The configuration 'macos-14-arm64-us-default'
+          # is not supported") and cancels the job before a runner starts.
+          - platform: macos-15
             label: macos-universal
             tauri-args: '--target universal-apple-darwin --bundles app'
             rust-targets: 'aarch64-apple-darwin x86_64-apple-darwin'

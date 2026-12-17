@@ -156,7 +156,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-latest, macos-14, windows-latest]
+        # macos-15: GitHub stopped offering macos-14 on 2026-12-16 (the
+        # job was cancelled with no runner). The required check in the
+        # main ruleset is named after this label, so renaming it here
+        # means renaming it there too.
+        platform: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
