@@ -8555,29 +8555,18 @@ async def _auto_prep_brief_loop():
             logger.warning(f"[auto-brief] loop tick failed: {e}")
 
 
-@app.get("/prep-brief/auto")
-async def get_auto_prep_briefs():
-    svc.load_settings()
-    if not svc.prep_brief_cache_svc:
-        return []
-    return await asyncio.to_thread(svc.prep_brief_cache_svc.list_today)
+# Moved to routers/prep_brief_auto.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.prep_brief_auto import (  # noqa: E402,F401
+    get_auto_prep_briefs,
+    get_pending_auto_prep_briefs,
+    mark_auto_prep_brief_notified,
+    routes as _prep_brief_auto_routes,
+)
 
-
-@app.get("/prep-brief/auto/pending")
-async def get_pending_auto_prep_briefs():
-    svc.load_settings()
-    if not svc.prep_brief_cache_svc:
-        return []
-    return await asyncio.to_thread(svc.prep_brief_cache_svc.pending_notifications)
-
-
-@app.post("/prep-brief/auto/{key}/notified")
-async def mark_auto_prep_brief_notified(key: str):
-    svc.load_settings()
-    if not svc.prep_brief_cache_svc:
-        raise HTTPException(status_code=503, detail="Prep-brief cache not initialized")
-    await asyncio.to_thread(svc.prep_brief_cache_svc.mark_notified, key)
-    return {"ok": True}
+# Routes from routers/prep_brief_auto.py, registered where they used to be
+# so app.routes keeps its order.
+_prep_brief_auto_routes.register(app)
 
 
 # ── Parent-PID deadman switch ───────────────────────────────────────
