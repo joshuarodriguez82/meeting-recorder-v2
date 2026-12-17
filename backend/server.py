@@ -384,11 +384,9 @@ except Exception:
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config.settings import Settings, USER_DATA_DIR
 from core.model_status import ModelStatus, describe_unavailable, wait_for_models
@@ -602,29 +600,16 @@ def _request_presents_token(request: Request) -> bool:
     return bool(query_token) and _secrets.compare_digest(query_token, _AUTH_TOKEN)
 
 
-@app.middleware("http")
-async def require_backend_token(request: Request, call_next):
-    # Note MCP traffic before the auth decision — an unauthorized call
-    # still proves an assistant reached us, which is exactly what the
-    # Settings card needs to distinguish "never connected" from
-    # "connected but rejected". Never raises; see ClientActivity.record.
-    mcp_bundle_service.activity.record(request.headers.get("user-agent"))
-    if _AUTH_DISABLED or request.method == "OPTIONS" \
-            or request.url.path in _AUTH_EXEMPT_PATHS \
-            or (_AUTH_TOKEN and _request_presents_token(request)):
-        return await call_next(request)
-    # RFC 7807 body, matching every other error path in this file.
-    return JSONResponse(
-        status_code=401,
-        media_type="application/problem+json",
-        content={
-            "type": "tag:meeting-recorder/errors/unauthorized",
-            "title": "Unauthorized",
-            "status": 401,
-            "detail": "Missing or invalid backend auth token.",
-            "instance": str(request.url.path),
-        },
-    )
+# Moved to routers/auth.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.auth import (  # noqa: E402,F401
+    require_backend_token,
+    routes as _auth_routes,
+)
+
+# Middleware from routers/auth.py, registered where it used to be so
+# the middleware stack keeps its order relative to CORSMiddleware.
+_auth_routes.register(app)
 
 
 # ── RFC 7807 Problem Details ────────────────────────────────────────
@@ -688,57 +673,17 @@ def _problem_response(
         content=body, status_code=status, media_type=PROBLEM_CONTENT_TYPE)
 
 
-@app.exception_handler(StarletteHTTPException)
-async def _problem_http_exception_handler(
-    request: Request, exc: StarletteHTTPException,
-):
-    """Convert FastAPI/Starlette HTTPException → RFC 7807. Existing
-    `raise HTTPException(status_code=…, detail=…)` calls keep working
-    unchanged; they just produce richer responses."""
-    detail = exc.detail if isinstance(exc.detail, str) else ""
-    return _problem_response(
-        request,
-        status=exc.status_code,
-        title=_status_phrase(exc.status_code),
-        detail=detail,
-    )
+# Moved to routers/problems.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.problems import (  # noqa: E402,F401
+    _problem_http_exception_handler,
+    _problem_unhandled_handler,
+    _problem_validation_handler,
+    routes as _problems_routes,
+)
 
-
-@app.exception_handler(RequestValidationError)
-async def _problem_validation_handler(
-    request: Request, exc: RequestValidationError,
-):
-    """Pydantic validation errors get the field-level detail attached
-    as an `errors` extension so the frontend can highlight the offending
-    field rather than just say "422"."""
-    return _problem_response(
-        request,
-        status=422,
-        title="Request validation failed",
-        detail="One or more fields failed validation; see `errors`.",
-        problem_type="tag:meeting-recorder/errors/validation",
-        errors=exc.errors(),
-    )
-
-
-@app.exception_handler(Exception)
-async def _problem_unhandled_handler(request: Request, exc: Exception):
-    """Catch-all for uncaught exceptions. Logs the full traceback then
-    returns a structured 500 with the exception class name as an
-    extension — useful for hardware errors ("Microphone in use by
-    another app"), library bugs, and anything else that bypassed an
-    explicit raise."""
-    logger.exception(
-        f"Unhandled {exc.__class__.__name__} during "
-        f"{request.method} {request.url.path}")
-    return _problem_response(
-        request,
-        status=500,
-        title="Internal server error",
-        detail=str(exc) or exc.__class__.__name__,
-        problem_type="tag:meeting-recorder/errors/unhandled",
-        exception_class=exc.__class__.__name__,
-    )
+# Exception handlers from routers/problems.py.
+_problems_routes.register(app)
 
 
 # ── Lazy service container ──────────────────────────────────────────

@@ -34,6 +34,12 @@ those routes used to be registered. ``register`` replays the exact
   golden cannot see them. CI installs FastAPI unpinned while the shipped
   app pins an older release (constraints-*.txt), so the two would differ.
 
+The same table records ``@routes.middleware("http")`` and
+``@routes.exception_handler(Exc)`` and replays them with the app's own
+decorators, in declaration order, so the middleware stack keeps its
+order relative to ``app.add_middleware`` calls around the ``register``
+call.
+
 Moved handlers are re-exported from server.py so ``server.<handler>``
 keeps working for callers and tests.
 """
@@ -61,13 +67,15 @@ def srv() -> ModuleType:
 
 
 class RouteTable:
-    """Records ``@routes.get(...)``-style declarations and replays them on
-    the app, in declaration order, with the same arguments."""
+    """Records ``@routes.get(...)``-style declarations, plus
+    ``@routes.middleware(...)`` and ``@routes.exception_handler(...)``,
+    and replays them on the app, in declaration order, with the same
+    arguments."""
 
     _METHODS = ("get", "post", "put", "patch", "delete", "websocket")
 
     def __init__(self) -> None:
-        self._entries: List[Tuple[str, str, dict, Callable[..., Any]]] = []
+        self._entries: List[Tuple[str, Any, dict, Callable[..., Any]]] = []
         self._registered = False
 
     def _decorator(self, method: str, path: str, kwargs: dict):
@@ -94,9 +102,20 @@ class RouteTable:
     def websocket(self, path: str, **kwargs: Any):
         return self._decorator("websocket", path, kwargs)
 
+    def middleware(self, middleware_type: str):
+        """Replayed as ``app.middleware(middleware_type)``."""
+        return self._decorator("middleware", middleware_type, {})
+
+    def exception_handler(self, exc_class_or_status_code: Any):
+        """Replayed as ``app.exception_handler(exc_class_or_status_code)``."""
+        return self._decorator(
+            "exception_handler", exc_class_or_status_code, {})
+
     @property
     def paths(self) -> List[Tuple[str, str]]:
-        return [(m, p) for m, p, _, _ in self._entries]
+        """The (method, path) of every recorded route; middleware and
+        exception handlers are not routes and are left out."""
+        return [(m, p) for m, p, _, _ in self._entries if m in self._METHODS]
 
     def register(self, app: Any) -> None:
         """Add every recorded route to ``app``. Once only: a second call

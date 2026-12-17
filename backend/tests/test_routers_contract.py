@@ -178,3 +178,29 @@ def test_router_modules_keep_no_state_of_their_own():
     assert not offenders, (
         "router modules may only define imports, classes, functions and "
         f"`routes = RouteTable()`: {offenders}")
+
+
+def test_route_table_replays_middleware_and_exception_handlers():
+    from fastapi import FastAPI
+    from routers import RouteTable
+
+    table = RouteTable()
+
+    @table.middleware("http")
+    async def _mw(request, call_next):
+        return await call_next(request)
+
+    @table.exception_handler(KeyError)
+    async def _on_key_error(request, exc):
+        return None
+
+    @table.get("/only-route")
+    def _route():
+        return {}
+
+    app = FastAPI()
+    table.register(app)
+    assert [m.cls.__name__ for m in app.user_middleware] == ["BaseHTTPMiddleware"]
+    assert app.exception_handlers[KeyError] is _on_key_error
+    # paths lists routes only: middleware and handlers are not routes.
+    assert table.paths == [("get", "/only-route")]
