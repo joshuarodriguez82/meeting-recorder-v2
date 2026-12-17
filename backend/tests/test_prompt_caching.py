@@ -184,9 +184,10 @@ def test_the_cache_warming_call_is_not_inside_the_gather():
 
     # Read the source rather than importing server: this assertion is
     # about the shape of the call, and importing pulls the whole audio
-    # stack in for no benefit.
-    src = (Path(__file__).resolve().parent.parent / "server.py").read_text(
-        encoding="utf-8")
+    # stack in for no benefit. process_full lives in its router module
+    # since the server.py router split.
+    src = (Path(__file__).resolve().parent.parent / "routers"
+           / "full_processing.py").read_text(encoding="utf-8")
     start = src.index("async def process_full(")
     body = src[start:start + 14000]
     # The warming call is wrapped in try/except to keep the best-effort
