@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-import subprocess
+import subprocess  # nosec B404 - fixed-argv pip invocation only
 import sys
 import threading
 from fastapi import HTTPException
@@ -99,12 +99,12 @@ async def gpu_install(req: GpuInstallRequest):
         _run_pip_install(args)
         if post and _gpu_task_state["phase"] == "complete":
             try:
-                subprocess.run(
+                subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
                     [sys.executable, "-m", "pip", *post],
                     capture_output=True, timeout=60,
                     creationflags=0x08000000 if os.name == "nt" else 0,
                 )
-            except Exception:
+            except Exception:  # nosec B110 - best-effort post-install step; failure must not crash the worker thread
                 pass
     threading.Thread(target=_do, daemon=True).start()
     return {"ok": True, "backend": backend_id}
