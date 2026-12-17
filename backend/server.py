@@ -2202,20 +2202,18 @@ def _current_gpu_backend() -> str:
         return "unknown"
 
 
-@app.get("/gpu/status")
-async def gpu_status():
-    def _status():
-        return {
-            "current": _current_gpu_backend(),
-            "detected": _detect_gpu_hardware(),
-            "task": dict(_gpu_task_state),
-            "python_exe": sys.executable,
-        }
-    return await asyncio.to_thread(_status)
+# Moved to routers/gpu.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.gpu import (  # noqa: E402,F401
+    GpuInstallRequest,
+    gpu_install,
+    gpu_status,
+    routes as _gpu_routes,
+)
 
-
-class GpuInstallRequest(BaseModel):
-    backend: str  # "cpu" | "cuda" | "directml"
+# Routes from routers/gpu.py, registered where they used to be
+# so app.routes keeps its order.
+_gpu_routes.register(app)
 
 
 def _run_pip_install(args: list[str]) -> None:
@@ -2261,82 +2259,6 @@ def _run_pip_install(args: list[str]) -> None:
         logger.exception("GPU swap failed")
     finally:
         _gpu_task_state["running"] = False
-
-
-@app.post("/gpu/install")
-async def gpu_install(req: GpuInstallRequest):
-    if _gpu_task_state["running"]:
-        raise HTTPException(status_code=409, detail="A GPU install is already running")
-
-    backend_id = req.backend.lower().strip()
-    if backend_id == "cpu":
-        args = [
-            "--index-url", "https://download.pytorch.org/whl/cpu",
-            "--force-reinstall", "--no-deps",
-            "torch==2.6.0", "torchaudio==2.6.0",
-        ]
-        # Also remove torch-directml if present
-        post = ["uninstall", "-y", "torch-directml"]
-    elif backend_id == "cuda":
-        # Apple dropped NVIDIA driver support in 2018 and PyTorch ships
-        # zero CUDA wheels for macOS. If we let pip run it would churn for
-        # ~30s and fail with "no matching distribution" — confusing the
-        # user. Reject up front with the right answer instead.
-        if sys.platform == "darwin":
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "CUDA isn't available on macOS. NVIDIA drivers haven't "
-                    "shipped on Mac since 2018, and PyTorch publishes no "
-                    "CUDA wheels for macOS. On Apple Silicon, MPS (Metal "
-                    "Performance Shaders) is already active by default — "
-                    "no install needed. On Intel Macs, stay on CPU."
-                ),
-            )
-        args = [
-            # cu124 is the 12.x flavor PyTorch ships for torch 2.6.0;
-            # cu121 was dropped from the index for this release. Bumped
-            # from torch 2.2.2 because PyTorch only added Python 3.13
-            # wheels starting at torch 2.5.0, and our bundled runtime
-            # is Python 3.13.
-            "--index-url", "https://download.pytorch.org/whl/cu124",
-            "--force-reinstall", "--no-deps",
-            "torch==2.6.0", "torchaudio==2.6.0",
-        ]
-        post = ["uninstall", "-y", "torch-directml"]
-    elif backend_id == "directml":
-        # DirectML is disabled at the API level until torch-directml ships
-        # wheels for Python 3.13. Reject with a clear explanation instead of
-        # letting pip fail with a cryptic "no matching distribution" error.
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "DirectML isn't available on this build yet. torch-directml "
-                "only publishes wheels for Python 3.10; the app runs on "
-                "Python 3.13. Stay on CPU — on non-NVIDIA laptops the "
-                "speed difference isn't large. This will re-enable when "
-                "Microsoft releases a newer torch-directml wheel."
-            ),
-        )
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unknown backend '{req.backend}'. Use cpu or cuda.",
-        )
-
-    def _do():
-        _run_pip_install(args)
-        if post and _gpu_task_state["phase"] == "complete":
-            try:
-                subprocess.run(
-                    [sys.executable, "-m", "pip", *post],
-                    capture_output=True, timeout=60,
-                    creationflags=0x08000000 if os.name == "nt" else 0,
-                )
-            except Exception:
-                pass
-    threading.Thread(target=_do, daemon=True).start()
-    return {"ok": True, "backend": backend_id}
 
 
 # ── Audio devices ────────────────────────────────────────────────────
