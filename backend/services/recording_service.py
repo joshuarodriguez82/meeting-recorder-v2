@@ -130,6 +130,14 @@ from utils.audio_utils import (
 
 TARGET_SR = 16000
 
+# A saved voice's name goes on a live speaker only when it beats the
+# runner-up saved voice by this much (SpeakerProfileService.find_match's
+# margin). Two similar saved voices both clearing the naming bar is how
+# one person was shown under another's name. 0.08 is a starting point
+# with no field data behind it yet: the per-recording live_speakers
+# event and the INFO lines it logs are what will tune it.
+LIVE_NAME_MARGIN = 0.08
+
 # Mic duck gate (live transcription only). When far-end audio (loopback)
 # is louder than DUCK_LEVEL_THRESHOLD, the user's mic is almost
 # certainly picking up speaker bleed — at typical desktop speaker
@@ -357,6 +365,9 @@ class RecordingService:
         # see the current TranscriptionEngine even if it loads after
         # recording starts (fresh installs, no models warmed yet).
         self._live_transcriber: Optional[LiveTranscriber] = None
+        # Display names from the current meeting's invite, set once the
+        # session has its attendees (set_live_roster). None: no invite.
+        self._live_roster: Optional[List[str]] = None
         # Rolling RMS of the most recent system-audio chunks. Used by
         # the mic duck gate (see _on_audio_chunk) — when far-end audio
         # is loud (other meeting participants talking), the user's mic
@@ -421,6 +432,37 @@ class RecordingService:
         """Exposed so the SSE endpoint in server.py can subscribe to
         the active recording's segment stream."""
         return self._live_transcriber
+
+    def set_live_roster(self, attendees: Optional[List[str]],
+                        organizer: str = "") -> None:
+        """Hand the meeting's invite to the live speaker tracker. Called
+        once the session has its attendees, which the start route sets
+        AFTER start_recording returns.
+
+        Two effects, both only when the invite lists attendees (the
+        extension calendar source gives only an organiser, and one
+        known name is not a head-count):
+          * the live speaker cap becomes the invite's head-count. That
+            is the far end plus one spare seat for someone not invited,
+            since the user is on the invite but not on the far-end
+            stream;
+          * saved voices may lend their names only to people on it."""
+        from core.speaker_roster import head_count, roster_names
+
+        count = head_count(attendees, organizer)
+        if count <= 0:
+            self._live_roster = None
+            return
+        self._live_roster = roster_names(attendees, organizer)
+        live = self._live_transcriber
+        tracker = live.speaker_tracker if live is not None else None
+        setter = getattr(tracker, "set_max_speakers", None)
+        if setter is not None:
+            try:
+                setter(count)
+            except Exception as e:
+                logger.debug(f"Live speaker cap not applied: {e}")
+        logger.info(f"Live speakers: invite lists {count} people")
 
     def screenshot_dir(self) -> Optional[Path]:
         """Per-session screenshot folder, created on demand. None when
@@ -544,8 +586,20 @@ class RecordingService:
                 # The LOWER of the two live naming bars: a single clip is
                 # held to PROFILE_NAME_THRESHOLD by the tracker itself, a
                 # speaker's averaged voice to CENTROID_NAME_THRESHOLD.
+                # Only voices of people on the invite, when the invite
+                # lists them, and only a clear winner among those: a
+                # saved colleague who is not on this call can no longer
+                # lend their name to someone who is.
+                roster = list(self._live_roster or [])
+                allow = None
+                if roster:
+                    from core.speaker_roster import roster_has_name
+
+                    def allow(p, _r=roster):
+                        return roster_has_name(p.display_name, _r)
                 match = profile_service.find_match(
-                    embedding, threshold=CENTROID_NAME_THRESHOLD)
+                    embedding, threshold=CENTROID_NAME_THRESHOLD,
+                    margin=LIVE_NAME_MARGIN, allow=allow)
                 if match is None:
                     return None
                 profile, similarity = match
@@ -696,11 +750,18 @@ class RecordingService:
                             "skipping LiveTranscriber spawn.")
                 self._live_transcriber = None
             else:
+                # A fresh tracker for every recording, so the Settings
+                # toggle takes effect on the next recording instead of
+                # the next app start, and no roster or cap carries over.
+                self._live_roster = None
+                tracker = self._build_live_speaker_tracker()
                 if self._live_transcriber is None:
                     self._live_transcriber = LiveTranscriber(
                         engine_provider=lambda: self._transcription,
-                        speaker_tracker=self._build_live_speaker_tracker(),
+                        speaker_tracker=tracker,
                     )
+                else:
+                    self._live_transcriber.set_speaker_tracker(tracker)
                 # In conference room mode the mic is capturing multiple
                 # in-room people, not "you" specifically — pass the room
                 # label so live segments render with a neutral badge
@@ -828,6 +889,17 @@ class RecordingService:
                 own.live_transcriber.stop()
             except Exception as e:
                 logger.warning(f"[stop] live transcriber raised: {e}")
+            # One line per recording on how the live speaker tracker
+            # decided: the evidence a "too many speakers" report needs,
+            # in counts only (events.jsonl carries no names).
+            tracker = own.live_transcriber.speaker_tracker
+            stats_fn = getattr(tracker, "stats", None)
+            if stats_fn is not None and session is not None:
+                try:
+                    events.emit(events.LIVE_SPEAKERS, session.session_id,
+                                **stats_fn())
+                except Exception as e:
+                    logger.debug(f"[stop] live speaker stats not logged: {e}")
             logger.info(
                 f"[stop] live_transcriber.stop done in {_t.monotonic()-t:.1f}s")
 

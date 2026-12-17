@@ -225,6 +225,55 @@ def roster_names(
     return out
 
 
+def head_count(
+    attendees: Optional[Sequence[str]] = None,
+    organizer: str = "",
+) -> int:
+    """How many distinct people the invite lists, organiser included.
+
+    Counts EVERY entry, including the addresses `roster_names` cannot
+    turn into a name (``jdoe@acme.example``): those are still people on
+    the call. Zero means the invite gave no attendee list at all (the
+    extension calendar source, which carries only the organiser), and
+    callers must read that as "unknown", not as "one person"."""
+    if not attendees:
+        return 0
+    seen = set()
+    for entry in [organizer or "", *attendees]:
+        key = (entry if isinstance(entry, str) else "").strip().casefold()
+        if key:
+            seen.add(key)
+    return len(seen)
+
+
+_BRACKETED_RE = re.compile(r"[\[(][^\])]*[\])]")
+_NAME_TOKEN_RE = re.compile(r"[^\W\d_]+(?:[-'][^\W\d_]+)*", re.UNICODE)
+
+
+def _name_tokens(name: str) -> frozenset:
+    """Casefolded name words, order-free, without ``[EMEA]``-style tags,
+    so "Doe, Jane [EMEA]" and "Jane Doe" compare equal."""
+    plain = _BRACKETED_RE.sub(" ", name or "")
+    return frozenset(t.casefold() for t in _NAME_TOKEN_RE.findall(plain))
+
+
+def roster_has_name(name: str, roster: Sequence[str]) -> bool:
+    """Whether a saved voice's name belongs to someone on the invite.
+
+    A multi-word name matches a roster entry that contains all of its
+    words, in any order. A one-word name ("Jane") matches only when
+    exactly one roster entry contains it: two Janes on the invite means
+    the voice cannot be placed, the same rule the prompt applies to
+    shared first names."""
+    words = _name_tokens(name)
+    if not words:
+        return False
+    hits = [r for r in roster if words <= _name_tokens(r)]
+    if len(words) == 1:
+        return len(hits) == 1
+    return bool(hits)
+
+
 # ── The prompt fragment ─────────────────────────────────────────────
 
 ROSTER_HEADER = (

@@ -28,9 +28,14 @@ Design goals, in order:
      and CREATING are separate decisions with separate bars now.
   3. Bounded drift. A live meeting has no post-hoc correction pass, so
      we cap the number of distinct speakers this tracker will invent
-     (MAX_LIVE_SPEAKERS) — past the cap, new voices get folded into
-     whichever existing centroid is closest rather than growing
-     unboundedly.
+     (MAX_LIVE_SPEAKERS, or the invite's head-count when it is known).
+     Past the cap a new voice is left unlabelled rather than given the
+     label of someone it clearly is not.
+  4. Say "unknown" rather than guess. Every clip the tracker is not
+     confident about (ambiguous similarity, a mixed-speaker chunk, a
+     new voice still on probation) comes back as None, which the
+     transcript shows as plain "Them". A wrong label on someone's words
+     is worse than no label.
 
 Not in scope here: WHERE embeddings come from, or how utterance
 boundaries are found. Those are the caller's job — in production, each
@@ -144,12 +149,51 @@ STICKY_MARGIN = 0.05
 # Below this bar we fall back to "Speaker N" and never guess a name.
 PROFILE_NAME_THRESHOLD = 0.88
 
-# Distinct live speakers this tracker will invent before it starts
-# folding new voices into the nearest existing centroid instead of
-# creating "Speaker 11", "Speaker 12", ... Bounds worst-case drift on a
-# long, noisy call (echoes, brief crosstalk, a dog barking near someone's
-# mic) from fragmenting into an ever-growing speaker list.
-MAX_LIVE_SPEAKERS = 10
+# Distinct live speakers this tracker will invent when the invite does
+# not say how many people are on the call. Past the cap a clearly new
+# voice is left unlabelled ("Them") rather than folded into someone it
+# is clearly not. Bounds worst-case drift on a long, noisy call (echoes,
+# brief crosstalk, a dog barking near someone's mic).
+#
+# 6, was 10: ten far-end voices is a webinar, not a meeting, and every
+# slot above the real head-count is a slot a phantom speaker can take.
+# When the invite IS known, set_max_speakers() replaces this with the
+# attendee count (see RecordingService.set_live_roster).
+MAX_LIVE_SPEAKERS = 6
+
+# ── New-speaker probation ────────────────────────────────────────────
+#
+# One clip used to be enough to create a person: a single >= 2.5 s clip
+# scoring under NEW_SPEAKER_THRESHOLD against everyone minted "Speaker
+# N" for the rest of the call. System audio has been through the meeting
+# app's codec, noise suppression and gain control, and one bad clip (a
+# laugh, crosstalk, a video played over screen share) lands under 0.40
+# easily. Each of those became a permanent phantom.
+#
+# A clearly new voice is now a CANDIDATE first. It becomes "Speaker N"
+# only when a second clearly-new clip matches the candidate at the
+# ordinary MATCH bar, within PROBATION_CLIPS embedded clips. Until then
+# its clips are left unlabelled. A real new participant talks more than
+# once; a one-off artefact does not.
+PROBATION_CLIPS = 12
+# Candidates held at once. A fourth replaces the oldest.
+MAX_CANDIDATES = 3
+
+# ── Mixed-speaker chunks ─────────────────────────────────────────────
+#
+# A live chunk ends only after 0.4 s of silence (live_transcriber's
+# VAD_TRAILING_SILENCE_S) or at the 8 s ceiling, so a quick
+# back-and-forth puts two people in one chunk. Its single embedding is a
+# blend of both voices: it matches neither well, and used to create a
+# speaker who does not exist and drag whichever centroid learned from it
+# toward the other person.
+#
+# Chunks at least this long are embedded as two halves. Halves that
+# disagree (below NEW_SPEAKER_THRESHOLD, i.e. "clearly different
+# voices") mark the chunk as mixed: it is left unlabelled and nothing
+# learns from it. Halves that agree are averaged, which is also a
+# steadier embedding than one pass over the whole chunk.
+PURITY_CHECK_SECONDS = 4.0
 
 # Two tracked voices whose CENTROIDS are this similar are one person, and
 # are merged. Field report (2026-09): one far-end speaker alternating
@@ -251,6 +295,48 @@ class LiveSpeakerTracker:
         # (from_label, to_label) renames since the last drain — the
         # transcriber rewrites what's on screen from these.
         self._relabels: List[Tuple[str, str]] = []
+        # The cap set at construction, restored by reset() so one
+        # meeting's attendee count never carries into the next.
+        self._default_max_speakers = self._max_speakers
+        # New-speaker candidates on probation: [embedding, seconds, age
+        # in embedded clips]. See PROBATION_CLIPS.
+        self._candidates: List[list] = []
+        self._stats = self._fresh_stats()
+
+    @staticmethod
+    def _fresh_stats() -> dict:
+        return {
+            "clips": 0,
+            "matched": 0,
+            "created": 0,
+            "candidates": 0,
+            "candidates_expired": 0,
+            "ambiguous": 0,
+            "short_new": 0,
+            "at_cap": 0,
+            "mixed": 0,
+            "named": 0,
+            "merged": 0,
+        }
+
+    def stats(self) -> dict:
+        """Counts of every decision since the last reset, plus the cap
+        in force and the speakers tracked. Numbers only: this goes to
+        events.jsonl, which never carries names."""
+        out = dict(self._stats)
+        out["speakers"] = len(self._centroids)
+        out["max_speakers"] = self._max_speakers
+        return out
+
+    def set_max_speakers(self, n: int) -> None:
+        """Cap the live speakers for THIS meeting, normally from the
+        invite's head-count. Lowering the cap never deletes a speaker
+        already shown; it only stops new ones being created."""
+        try:
+            self._max_speakers = max(1, int(n))
+        except (TypeError, ValueError):
+            return
+        logger.info(f"Live speakers: cap set to {self._max_speakers}")
 
     def drain_relabels(self) -> List[Tuple[str, str]]:
         """Label renames decided since the last call, oldest first.
@@ -277,14 +363,19 @@ class LiveSpeakerTracker:
         self._last_label = None
         self._next_number = 1
         self._relabels = []
+        self._max_speakers = self._default_max_speakers
+        self._candidates = []
+        self._stats = self._fresh_stats()
 
-    def assign(self, pcm: np.ndarray, samplerate: int) -> str:
-        """Return a speaker label for one utterance of loopback audio.
+    def assign(self, pcm: np.ndarray, samplerate: int) -> Optional[str]:
+        """Return a speaker label for one utterance of loopback audio,
+        or None when the tracker is not confident who it is. None means
+        "show it as Them": an honest unknown instead of a confident
+        wrong name.
 
         Never raises — any embedding failure degrades to reusing the
-        previous label (or a fresh generic one if there isn't a
-        previous label yet), so a flaky embed call can never break the
-        live transcript.
+        previous label (or None if there isn't one yet), so a flaky
+        embed call can never break the live transcript.
         """
         duration_s = (len(pcm) / float(samplerate)) if (
             pcm is not None and samplerate) else 0.0
@@ -293,20 +384,30 @@ class LiveSpeakerTracker:
             # Too short to trust an embedding on — never even call
             # embed_fn. Stick with whoever was talking a moment ago
             # rather than risk inventing a new speaker off a one-word
-            # backchannel ("yeah", "mm-hmm"). If this is the very first
-            # utterance of the meeting and it's already this short,
-            # hand back a placeholder WITHOUT creating a centroid, so
-            # the first genuinely embeddable utterance still gets to
-            # create "Speaker 1" from a trustworthy sample instead of
-            # this unreliable one.
-            return self._last_label or "Speaker 1"
+            # backchannel ("yeah", "mm-hmm"). With nobody heard yet
+            # there is nobody to stick with: unlabelled, and no
+            # centroid is created from this unreliable sample.
+            return self._last_label
 
-        embedding = self._safe_embed(pcm, samplerate)
+        if duration_s >= PURITY_CHECK_SECONDS:
+            embedding, mixed = self._embed_halves(pcm, samplerate)
+            if mixed:
+                # Two voices in one chunk. Neither label is right for
+                # all of it, and learning from the blend would pull a
+                # centroid toward the other person. See
+                # PURITY_CHECK_SECONDS.
+                self._stats["mixed"] += 1
+                self._age_candidates()
+                self._last_label = None
+                return None
+        else:
+            embedding = self._safe_embed(pcm, samplerate)
         if embedding is None:
             # embed_fn failed or returned a degenerate/near-zero vector
-            # — fall back to the previous label, or mint the very first
-            # generic one if this is the first utterance of the meeting.
-            return self._last_label or self._new_label()
+            # — fall back to the previous label, if any.
+            return self._last_label
+        self._stats["clips"] += 1
+        self._age_candidates()
 
         # ── Known-profile naming: two gates, both required ────────────
         #
@@ -344,13 +445,21 @@ class LiveSpeakerTracker:
                     # never reach this lookup — to be matched against
                     # the generic centroids, so one known voice
                     # alternated between its name and "Speaker N".
-                    self._bind_name(name, embedding)
-                    self._last_label = name
-                    return name
-                logger.debug(
-                    f"Live profile match '{name}' at {sim:.3f} is below the "
-                    f"live naming bar ({self._profile_name_threshold}); "
-                    f"falling back to a generic Speaker label.")
+                    if self._bind_name(name, embedding):
+                        logger.info(
+                            f"Live speaker named from one clip at {sim:.3f} "
+                            f"({duration_s:.1f}s)")
+                        self._stats["named"] += 1
+                        self._last_label = name
+                        return name
+                    logger.info(
+                        "Live speaker name withheld: no room under the "
+                        f"cap of {self._max_speakers}")
+                else:
+                    logger.debug(
+                        f"Live profile match '{name}' at {sim:.3f} is below "
+                        f"the live naming bar ({self._profile_name_threshold}); "
+                        f"falling back to a generic Speaker label.")
 
         label = self._match_or_create(embedding, duration_s)
         self._last_label = label
@@ -390,12 +499,14 @@ class LiveSpeakerTracker:
         if self._last_label == old:
             self._last_label = new
 
-    def _bind_name(self, name: str, embedding: np.ndarray) -> None:
-        """Give a confidently named voice a centroid under its name."""
+    def _bind_name(self, name: str, embedding: np.ndarray) -> bool:
+        """Give a confidently named voice a centroid under its name.
+        False when that would need a new centroid past the cap: a name
+        is held to the same head-count as a number."""
         if name in self._labels:
             self._update_centroid(self._labels.index(name), embedding)
             self._consolidate()
-            return
+            return True
         sims = [float(np.dot(embedding, c)) for c in self._centroids]
         best = max(range(len(sims)), key=sims.__getitem__, default=-1)
         if (best >= 0 and sims[best] >= self._match_threshold
@@ -405,12 +516,52 @@ class LiveSpeakerTracker:
             self._labels[best] = name
             self._update_centroid(best, embedding)
             self._consolidate()
-            return
+            return True
+        if len(self._centroids) >= self._max_speakers:
+            return False
         self._centroids.append(embedding)
         self._labels.append(name)
         self._counts.append(1)
         self._seconds.append(0.0)
         self._consolidate()
+        return True
+
+    def _embed_halves(
+        self, pcm: np.ndarray, samplerate: int,
+    ) -> Tuple[Optional[np.ndarray], bool]:
+        """(embedding, mixed) for a long chunk. The embedding is the
+        normalised mean of the two halves; mixed is True when the halves
+        sound like two different people. Falls back to one embedding of
+        the whole chunk when either half fails to embed."""
+        mid = len(pcm) // 2
+        first = self._safe_embed(pcm[:mid], samplerate)
+        second = self._safe_embed(pcm[mid:], samplerate)
+        if first is None or second is None:
+            return self._safe_embed(pcm, samplerate), False
+        agreement = float(np.dot(first, second))
+        if agreement < self._new_speaker_threshold:
+            logger.info(
+                f"Live chunk unlabelled: halves disagree ({agreement:.3f} < "
+                f"{self._new_speaker_threshold}), two voices in one chunk")
+            return None, True
+        mean = first + second
+        norm = float(np.linalg.norm(mean))
+        if norm < 1e-8:
+            return None, False
+        return mean / norm, False
+
+    def _age_candidates(self) -> None:
+        kept = []
+        for cand in self._candidates:
+            cand[2] += 1
+            if cand[2] > PROBATION_CLIPS:
+                self._stats["candidates_expired"] += 1
+                logger.info(
+                    "Live speaker candidate expired: never heard again "
+                    f"within {PROBATION_CLIPS} clips")
+            else:
+                kept.append(cand)
+        self._candidates = kept
 
     def _consolidate(self) -> None:
         """Merge centroids that have converged on one voice. The older
@@ -445,6 +596,7 @@ class LiveSpeakerTracker:
                         f"Live speakers merged: {self._labels[drop]} → "
                         f"{self._labels[keep]} (centroid similarity "
                         f"{sim:.3f} ≥ {self._consolidate_threshold})")
+                    self._stats["merged"] += 1
                     self._rename(self._labels[drop], self._labels[keep])
                     del self._centroids[drop]
                     del self._labels[drop]
@@ -497,58 +649,86 @@ class LiveSpeakerTracker:
             label = self._labels[best_idx]
             self._update_centroid(best_idx, embedding)
             self._seconds[best_idx] += duration_s
+            self._stats["matched"] += 1
             self._name_from_centroid(best_idx)
             # Learning may have pulled this centroid onto another one
             # that is the same person; if so the label may have changed.
             self._consolidate()
             return label if label in self._labels else self._resolve(label)
 
-        at_cap = len(self._centroids) >= self._max_speakers
         # "Clearly different" means below the (much lower) create bar
         # against EVERY existing centroid. best_idx < 0 means there are
         # no centroids at all yet, which is trivially "clearly
         # different" — the first real speaker of the meeting.
         clearly_different = (best_idx < 0) or (
             best_sim < self._new_speaker_threshold)
-        long_enough = duration_s >= self._min_new_speaker_seconds
 
-        if not at_cap and clearly_different and long_enough:
+        if not clearly_different:
+            # The ambiguous band (between the create and match bars):
+            # the exact band that produced speakers 2-9 in the
+            # 2026-08-11 field report. This used to hand out the
+            # nearest speaker's label, which is how one person's words
+            # appeared under another's name. Unlabelled now: nothing is
+            # created, nothing learns, and the screen says "Them"
+            # instead of asserting someone it may not be.
+            self._stats["ambiguous"] += 1
+            logger.info(
+                f"Live clip unlabelled: ambiguous (best {best_sim:.3f} "
+                f"between {self._new_speaker_threshold} and "
+                f"{self._match_threshold}, {duration_s:.1f}s)")
+            return None
+
+        if duration_s < self._min_new_speaker_seconds:
+            # Clearly nobody we know, but too short to found anyone on.
+            self._stats["short_new"] += 1
+            return None
+
+        if len(self._centroids) >= self._max_speakers:
+            # Every seat the invite accounts for is taken. A clearly
+            # different voice is not one of those people, so it is not
+            # given one of their labels either.
+            self._stats["at_cap"] += 1
+            logger.info(
+                f"Live clip unlabelled: new voice at the cap of "
+                f"{self._max_speakers} speakers")
+            return None
+
+        return self._probation(embedding, duration_s, best_sim)
+
+    def _probation(
+        self, embedding: np.ndarray, duration_s: float, best_sim: float,
+    ) -> Optional[str]:
+        """A clearly new voice. Promote the candidate it confirms, or
+        hold it as a candidate. See PROBATION_CLIPS."""
+        cand_sims = [float(np.dot(embedding, c[0])) for c in self._candidates]
+        best_c = max(range(len(cand_sims)), key=cand_sims.__getitem__,
+                     default=-1)
+        if best_c >= 0 and cand_sims[best_c] >= self._match_threshold:
+            cand = self._candidates.pop(best_c)
+            mean = cand[0] + embedding
+            norm = float(np.linalg.norm(mean))
+            centroid = mean / norm if norm > 1e-8 else embedding
             label = self._new_label()
             self._next_number += 1
-            self._centroids.append(embedding)
+            self._centroids.append(centroid)
             self._labels.append(label)
-            self._counts.append(1)
-            self._seconds.append(duration_s)
-            logger.debug(
-                f"Live speaker created: {label} (best existing similarity "
-                f"{best_sim:.3f} < {self._new_speaker_threshold}, "
-                f"{duration_s:.1f}s clip)")
+            self._counts.append(2)
+            self._seconds.append(cand[1] + duration_s)
+            self._stats["created"] += 1
+            logger.info(
+                f"Live speaker created: {label} (second clip confirms the "
+                f"candidate at {cand_sims[best_c]:.3f}; best existing "
+                f"{best_sim:.3f} < {self._new_speaker_threshold}; "
+                f"{len(self._centroids)}/{self._max_speakers} speakers)")
             return label
-
-        if best_idx >= 0:
-            # Everything that ISN'T a confident create folds into the
-            # closest existing voice:
-            #   * ambiguous similarity (between the two thresholds) —
-            #     the exact band that produced speakers 2-9 in the field
-            #     report;
-            #   * a clip too short to justify a new identity;
-            #   * at the max-speaker cap.
-            #
-            # Deliberately does NOT update the centroid. This sample was
-            # good enough to LABEL from but not good enough to LEARN
-            # from — folding it into the running mean would drag that
-            # centroid toward a voice we're not confident belongs to it,
-            # and a contaminated centroid then mis-sorts every later
-            # utterance. Labels stay cheap to hand out; centroids stay
-            # expensive to change.
-            return self._labels[best_idx]
-
-        # No centroids exist and we weren't allowed to create one (clip
-        # too short, or a degenerate max_speakers<1 config). Hand back a
-        # placeholder WITHOUT tracking it, so the first clip that IS
-        # long enough still gets to create "Speaker 1" from a
-        # trustworthy sample.
-        return "Speaker 1"
+        self._candidates.append([embedding, duration_s, 0])
+        if len(self._candidates) > MAX_CANDIDATES:
+            self._candidates.pop(0)
+        self._stats["candidates"] += 1
+        logger.info(
+            f"Live speaker candidate held (best existing {best_sim:.3f}, "
+            f"{duration_s:.1f}s); needs a second matching clip")
+        return None
 
     def _name_from_centroid(self, idx: int) -> None:
         """Give a generic live speaker a saved profile's name once there
@@ -581,6 +761,7 @@ class LiveSpeakerTracker:
         logger.info(f"Live speaker {label} recognised as a saved voice "
                     f"(centroid similarity {sim:.3f}, "
                     f"{self._seconds[idx]:.0f}s of speech)")
+        self._stats["named"] += 1
         self._rename(label, name)
         self._labels[idx] = name
         if self._labels.count(name) > 1:

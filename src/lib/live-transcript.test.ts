@@ -49,10 +49,20 @@ describe("replaying the captured stream", () => {
   });
 
   it("puts one far-end voice under one label", () => {
+    // A voice's first clip arrives before the tracker has confirmed it
+    // (live speaker probation) and carries no label: it shows as "Them".
     const labels = new Set(
-      shown.filter((s) => s.speaker === "them").map((s) => s.speaker_label),
+      shown
+        .filter((s) => s.speaker === "them" && s.speaker_label !== undefined)
+        .map((s) => s.speaker_label),
     );
     expect([...labels]).toEqual(["Speaker 1"]);
+  });
+
+  it("shows an unconfirmed far-end clip without a label", () => {
+    expect(
+      shown.some((s) => s.speaker === "them" && s.speaker_label === undefined),
+    ).toBe(true);
   });
 
   it("never renders a correction as a line", () => {
