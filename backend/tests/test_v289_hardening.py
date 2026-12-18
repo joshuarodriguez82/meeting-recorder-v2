@@ -162,7 +162,7 @@ def test_frame_hub_context_wraps_with_delimiters_and_warning():
     assert "</context_hub_data>" in ctx
 
 
-def test_prep_brief_route_frames_hub_context(monkeypatch):
+def test_prep_brief_route_frames_hub_context(tmp_path, monkeypatch):
     """Route-level guard: routers/prep_brief.py must pass pulled Hub
     context through frame_hub_context before handing prior_notes to the
     summarizer."""
@@ -211,7 +211,7 @@ def test_prep_brief_route_frames_hub_context(monkeypatch):
 
     fake_svc = SimpleNamespace(
         load_settings=lambda: None,
-        settings=SimpleNamespace(is_configured=True, recordings_dir="/tmp"),
+        settings=SimpleNamespace(is_configured=True, recordings_dir=str(tmp_path)),
         session_svc=_FakeSessionSvc(),
         summarizer=_FakeSummarizer(),
         search_svc=None,

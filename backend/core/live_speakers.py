@@ -160,6 +160,9 @@ PROFILE_NAME_THRESHOLD = 0.88
 # When the invite IS known, set_max_speakers() replaces this with the
 # attendee count (see RecordingService.set_live_roster).
 MAX_LIVE_SPEAKERS = 6
+# Upper bound for invite-derived caps (set_live_roster) so large all-hands
+# invites stay bounded while 10-person meetings keep every speaker seat.
+MAX_ROSTER_SPEAKERS = 10
 
 # ── New-speaker probation ────────────────────────────────────────────
 #

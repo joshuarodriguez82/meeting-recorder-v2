@@ -448,6 +448,7 @@ class RecordingService:
             since the user is on the invite but not on the far-end
             stream;
           * saved voices may lend their names only to people on it."""
+        from core.live_speakers import MAX_ROSTER_SPEAKERS
         from core.speaker_roster import head_count, roster_names
 
         count = head_count(attendees, organizer)
@@ -455,7 +456,7 @@ class RecordingService:
             self._live_roster = None
             return
         self._live_roster = roster_names(attendees, organizer)
-        capped = min(count, 10)
+        capped = min(count, MAX_ROSTER_SPEAKERS)
         live = self._live_transcriber
         tracker = live.speaker_tracker if live is not None else None
         setter = getattr(tracker, "set_max_speakers", None)
