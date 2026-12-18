@@ -1330,25 +1330,17 @@ def _fetch_openrouter_free() -> list:
     return out
 
 
-@app.get("/models/free")
-async def get_free_models(provider: str = "openrouter"):
-    """Live free-model roster for the OpenRouter provider preset.
-    Returns {models:[{value,label}]}; empty list on any failure (the UI
-    keeps its bundled fallback list)."""
-    if provider != "openrouter":
-        return {"models": []}
-    now = time.time()
-    if (now - _FREE_MODELS_CACHE["at"]) < _FREE_MODELS_TTL and _FREE_MODELS_CACHE["models"]:
-        return {"models": _FREE_MODELS_CACHE["models"]}
-    try:
-        models = await asyncio.to_thread(_fetch_openrouter_free)
-    except Exception as e:
-        logger.warning(f"OpenRouter free-model fetch failed ({e}); UI uses fallback")
-        return {"models": _FREE_MODELS_CACHE["models"]}
-    if models:
-        _FREE_MODELS_CACHE["at"] = now
-        _FREE_MODELS_CACHE["models"] = models
-    return {"models": models}
+# Moved to routers/models.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.models import (  # noqa: E402,F401
+    get_free_models,
+    get_provider_available_models,
+    routes as _models_routes,
+)
+
+# Routes from routers/models.py, registered where they used to be
+# so app.routes keeps its order.
+_models_routes.register(app)
 
 
 # ── Live provider-model discovery ────────────────────────────────────
@@ -1510,95 +1502,6 @@ def _fetch_ollama_local_models(base_url: str) -> list[dict]:
         out.append({"value": name, "label": label})
     out.sort(key=lambda x: x["value"])
     return out
-
-
-@app.get("/providers/available-models")
-async def get_provider_available_models(
-    provider: Optional[str] = None,
-    base_url: Optional[str] = None,
-    scope: Optional[str] = None,
-):
-    """Live model roster for the configured (or query-overridden) AI
-    provider. The UI calls this on Settings open; the hardcoded
-    GEMINI_MODELS / GROQ_MODELS / OLLAMA_MODELS lists are kept as
-    fallbacks for offline / bad-key cases.
-
-    ``scope=live`` reads ``live_*`` settings keys instead of the main
-    ones so the Live Co-Pilot section can populate its own model
-    dropdown without forcing the user to type model IDs by hand.
-    Default scope is "main" — preserves existing call shape.
-
-    Query params let the UI test a candidate provider+url BEFORE saving
-    — same shape as the test-connection endpoint. When omitted, reads
-    the currently-saved settings."""
-    s = svc.load_settings()
-    # Scope routes BOTH the provider/url defaults and the API key
-    # selection. The live config has its own anthropic + openai_compat
-    # keys (live_anthropic_api_key, live_openai_api_key) so users can
-    # point the tick model at a separate provider/account from the
-    # main summarizer without leaking the main key.
-    use_live = (scope or "").lower() == "live"
-    if use_live:
-        default_provider = (s.live_ai_provider or s.ai_provider or "anthropic")
-        default_base = s.live_openai_base_url or s.openai_base_url or ""
-        anthropic_key = s.live_anthropic_api_key or s.anthropic_api_key
-        openai_key = s.live_openai_api_key or s.openai_api_key
-    else:
-        default_provider = s.ai_provider or "anthropic"
-        default_base = s.openai_base_url or ""
-        anthropic_key = s.anthropic_api_key
-        openai_key = s.openai_api_key
-    prov = (provider or default_provider or "anthropic").lower()
-    base = (base_url or default_base or "").strip()
-    # Cache key gains the scope so the main + live sections don't
-    # poison each other's caches (they may legitimately have different
-    # results when keys differ between accounts).
-    cache_key = (prov, base, "live" if use_live else "main")
-    now = time.time()
-    cached = _PROVIDER_MODELS_CACHE.get(cache_key)
-    if cached and (now - cached["at"]) < _PROVIDER_MODELS_TTL:
-        return {"models": cached["models"], "source": "cache",
-                "provider": prov, "age_seconds": int(now - cached["at"])}
-
-    models: list[dict] = []
-    err: Optional[str] = None
-    try:
-        if prov == "anthropic":
-            models = await asyncio.to_thread(
-                _fetch_anthropic_models, anthropic_key)
-        elif prov == "openai":
-            base_lower = base.lower()
-            if "generativelanguage.googleapis" in base_lower:
-                # Use Gemini's NATIVE endpoint (richer metadata) even
-                # though the user's base_url points at /v1beta/openai/.
-                # We have the key either way.
-                models = await asyncio.to_thread(
-                    _fetch_gemini_models, openai_key)
-            elif ("ollama" in base_lower or
-                  ":11434" in base_lower or
-                  "localhost:11434" in base_lower):
-                models = await asyncio.to_thread(
-                    _fetch_ollama_local_models, base)
-            else:
-                models = await asyncio.to_thread(
-                    _fetch_openai_compat_models, base, openai_key)
-        else:
-            err = f"Unknown provider: {prov!r}"
-    except Exception as e:
-        # Network failure, bad key, 4xx/5xx — surface the error message
-        # but DON'T raise. UI catches the empty list + error string and
-        # falls back to its hardcoded roster.
-        err = f"{type(e).__name__}: {e}"
-        logger.info(f"available-models fetch failed for {prov} {base!r}: {err}")
-
-    if models:
-        _PROVIDER_MODELS_CACHE[cache_key] = {"at": now, "models": models}
-    return {
-        "models": models,
-        "source": "live" if models else "empty",
-        "provider": prov,
-        "error": err,
-    }
 
 
 # ── Settings ─────────────────────────────────────────────────────────
@@ -4103,12 +4006,13 @@ _session_export_routes.register(app)
 
 
 # ── System / filesystem helpers ──────────────────────────────────────
-class OpenFolderRequest(BaseModel):
-    # Keys: "recordings" opens the configured recordings dir, "client"
-    # opens the designated folder for a client, or explicit "path".
-    kind: str = "recordings"
-    client: Optional[str] = None
-    path: Optional[str] = None
+# Moved to routers/system.py and re-exported, so server.py code
+# and callers that name these keep working (see routers/__init__.py).
+from routers.system import (  # noqa: E402,F401
+    OpenFolderRequest,
+    open_folder,
+    routes as _system_routes,
+)
 
 
 def _resolve_within_app_data_dir(raw_path: str) -> Optional[Path]:
@@ -4163,89 +4067,9 @@ def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
     return None
 
 
-@app.post("/system/open-folder")
-async def open_folder(req: OpenFolderRequest):
-    """
-    Opens a folder in Windows Explorer. Uses os.startfile (ShellExecute
-    under the hood) so there's no console flash — unlike the old
-    powershell-spawning shortcut path.
-    """
-    svc.load_settings()
-    target: Optional[str] = None
-    if req.kind == "recordings":
-        target = svc.settings.recordings_dir
-    elif req.kind == "client":
-        if not req.client:
-            raise HTTPException(status_code=400, detail="client required")
-        cfg = svc.client_cfg_svc.get(req.client)
-        if not cfg or not cfg.export_folder:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No designated folder set for '{req.client}'")
-        target = cfg.export_folder
-    elif req.kind == "path":
-        target = req.path
-    if not target:
-        raise HTTPException(status_code=400, detail="path required")
-    p = Path(target)
-    if req.kind == "path":
-        # An arbitrary caller-supplied path used to be opened as-is —
-        # and CREATED if missing, an "open folder" call that wrote to
-        # any location the request named. os.startfile is ShellExecute:
-        # pointed at a file, it runs the handler. The only real caller
-        # (the "show in folder" button for a backend-produced export)
-        # only ever needs paths inside the app's own roots, so contain
-        # to those plus configured client export folders — the same
-        # posture as the audio/screenshot endpoints.
-        resolved = _resolve_within_scan_roots(target)
-        if resolved is None:
-            resolved = _resolve_within_app_data_dir(target)
-        if resolved is None:
-            resolved = _resolve_within_client_export_folders(target)
-        if resolved is None:
-            logger.warning(
-                "open-folder: refusing path outside recordings/archive/"
-                "app-data/client-export roots: %r", target)
-            raise HTTPException(
-                status_code=400,
-                detail="Path is outside the app's folders")
-        if not resolved.exists():
-            # Opening must never create. A missing-but-contained path
-            # means the export it came from is gone — say so.
-            raise HTTPException(status_code=404,
-                                detail="Folder no longer exists")
-        p = resolved
-    elif not p.exists():
-        # recordings/client dirs are app-owned; creating them on first
-        # open is the fresh-install behavior the UI depends on.
-        try:
-            p.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-    try:
-        if os.name == "nt":
-            os.startfile(str(p))  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            # `open` on macOS reveals the folder in Finder. Run as a
-            # detached subprocess so we don't block the request, and
-            # ignore exit codes — `open` returns 1 for "already open"
-            # which isn't an error from the user's POV.
-            subprocess.Popen(["/usr/bin/open", str(p)],
-                             stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL)
-        else:
-            # Linux: best-effort xdg-open, with a webbrowser fallback for
-            # systems where xdg-utils isn't installed.
-            try:
-                subprocess.Popen(["xdg-open", str(p)],
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
-            except FileNotFoundError:
-                import webbrowser
-                webbrowser.open(p.as_uri())
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not open folder: {e}")
-    return {"ok": True, "path": str(p)}
+# Routes from routers/system.py, registered where they used to be
+# so app.routes keeps its order.
+_system_routes.register(app)
 
 
 # Moved to routers/session_processing.py and re-exported, so server.py code
