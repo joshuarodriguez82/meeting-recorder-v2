@@ -205,8 +205,10 @@ def extract_speaker_centroids(
         # Centroid = unweighted mean of per-turn embeddings, L2-normalized
         # so cosine == dot product downstream.
         centroid = np.mean(np.stack(embeddings), axis=0)
+        if not np.all(np.isfinite(centroid)):
+            continue
         norm = float(np.linalg.norm(centroid))
-        if norm < 1e-8:
+        if not np.isfinite(norm) or norm < 1e-8:
             continue  # degenerate — would produce NaN comparisons
         centroids[speaker] = (centroid / norm).astype(np.float32)
 
@@ -241,6 +243,8 @@ def _embed_turns(classifier, read_span, turns_by_speaker,
                 try:
                     with torch.no_grad():
                         emb = classifier.encode_batch(segment).squeeze().cpu().numpy()
+                    if not np.all(np.isfinite(emb)):
+                        continue
                     embeddings.append(emb)
                 except Exception as e:
                     # ECAPA can choke on very specific waveform edge cases
@@ -297,8 +301,19 @@ def extract_turn_embeddings(
 
     out = _embed_turns(classifier, _read_span, turns_by_speaker,
                        min_total_seconds)
-    return {s: [(e / max(float(np.linalg.norm(e)), 1e-8)).astype(np.float32)
-                for e in embs] for s, embs in out.items()}
+    normalized: Dict[str, List[np.ndarray]] = {}
+    for s, embs in out.items():
+        clean = []
+        for e in embs:
+            if not np.all(np.isfinite(e)):
+                continue
+            n = float(np.linalg.norm(e))
+            if not np.isfinite(n) or n < 1e-8:
+                continue
+            clean.append((e / n).astype(np.float32))
+        if clean:
+            normalized[s] = clean
+    return normalized
 
 
 def embed_utterance(
@@ -335,16 +350,19 @@ def embed_utterance(
         logger.debug(f"Could not load ECAPA encoder for live embed: {e}")
         return None
     try:
-        tensor = torch.from_numpy(
-            np.ascontiguousarray(pcm, dtype=np.float32)
-        ).unsqueeze(0)
+        arr = np.asarray(pcm, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        tensor = torch.from_numpy(np.ascontiguousarray(arr)).unsqueeze(0)
         with torch.no_grad():
             emb = classifier.encode_batch(tensor).squeeze().cpu().numpy()
     except Exception as e:
         logger.debug(f"Live utterance embed failed: {e}")
         return None
+    if not np.all(np.isfinite(emb)):
+        return None
     norm = float(np.linalg.norm(emb))
-    if norm < 1e-8:
+    if not np.isfinite(norm) or norm < 1e-8:
         return None
     return (emb / norm).astype(np.float32)
 

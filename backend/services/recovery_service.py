@@ -148,6 +148,7 @@ def recover_orphans(
     capture_dir: Optional[str] = None,
     active_window_s: float = ACTIVE_CAPTURE_WINDOW_S,
     now: Optional[float] = None,
+    active_session_ids: Optional[set] = None,
 ) -> List[Dict[str, str]]:
     """
     Merge orphan temp WAVs into real sessions and write a stub JSON so each
@@ -162,16 +163,30 @@ def recover_orphans(
     if not recs_path.exists():
         return results
 
+    now_ts = time.time() if now is None else now
+    active_sids = set(active_session_ids or ())
+
     # Every session_id this pass touches — used below to find sessions
     # left marked "finalizing" that scan_orphans() didn't even see (no
     # temp file survived), so they don't get missed by the orphan loop.
-    handled_sids: set = set()
+    handled_sids: set = set(active_sids)
 
     for orphan in scan_orphans(recordings_dir, capture_dir=capture_dir):
         sid = orphan["session_id"]
         handled_sids.add(sid)
         mic = orphan["mic"]
         lb = orphan["loopback"] or None
+
+        if sid in active_sids:
+            logger.info(
+                f"Session {sid} is actively recording in this process — "
+                f"leaving capture temps untouched"
+            )
+            results.append({
+                "session_id": sid,
+                "status": STATUS_SKIPPED_ACTIVE,
+            })
+            continue
 
         # A temp that is still being written is a live recording, not an
         # orphan. Another backend on the same machine (a second app
@@ -184,7 +199,7 @@ def recover_orphans(
         # is not treated as abandoned either.
         idle_s = _seconds_since_write(
             [mic, lb or "", str(recs_path / f"session_{sid}.wav")],
-            time.time() if now is None else now,
+            now_ts,
         )
         if idle_s is not None and idle_s < active_window_s:
             logger.info(
@@ -429,6 +444,9 @@ def recover_orphans(
         if not parent.exists():
             continue
         for leftover in parent.glob("_lb16k_*.tmp.wav"):
+            idle_s = _seconds_since_write([str(leftover)], now_ts)
+            if idle_s is not None and idle_s < active_window_s:
+                continue
             _safe_unlink(str(leftover))
 
     # One structured line for the whole sweep, plus one per session that

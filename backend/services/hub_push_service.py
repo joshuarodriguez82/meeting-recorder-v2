@@ -8,10 +8,11 @@ Modeled on `services/portal_push_service.py` so nothing runs on the
     `method: "tools/call"`), using a Hub Personal Access Token
     (`Authorization: Bearer <token>`). The Hub's `/api/*` endpoints
     require Cognito JWTs; `/mcp` is the sanctioned PAT endpoint.
-  - Content: pushes ONLY Meeting Recorder's structured extraction
+  - Content: pushes Meeting Recorder's structured extraction
     (`record_session` with `kind="meeting"`, `create_task` for open
-    action items, `save_memory` for decisions). Raw transcripts never
-    leave the machine.
+    action items, `save_memory` for decisions). Structured summaries can
+    include names and quoted points from the meeting; raw transcripts and
+    audio files never leave the machine.
   - Credentials: the token lives in the OS keychain (`config/secrets.py`)
     under `context_hub_token::{scope}`. It never enters
     `context_hub_bindings.json`, logs, or exception strings.
@@ -29,6 +30,7 @@ Modeled on `services/portal_push_service.py` so nothing runs on the
 from __future__ import annotations
 
 import datetime
+import hashlib
 import itertools
 import json
 import re
@@ -36,6 +38,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -78,14 +81,49 @@ def scope_key(client_key: str, project_key: str = "") -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", raw)
 
 
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP 3xx redirects so Authorization headers are never
+    forwarded to a different host or downgraded to plaintext HTTP."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
+def _open_url(req: urllib.request.Request, timeout: float):
+    # URL scheme and host are allow-listed (https / loopback http) and
+    # redirects are disabled so Authorization never leaves the target host.
+    return _NO_REDIRECT_OPENER.open(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        req, timeout=timeout
+    )
+
+
+def _item_fingerprint(*parts: str) -> str:
+    raw = "\x1f".join((p or "").strip().lower() for p in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _base_url_error(url: str) -> Optional[str]:
     if not url:
         return "no URL"
-    if not (
-        url.startswith("https://")
-        or url.startswith("http://127.0.0.1")
-        or url.startswith("http://localhost")
-    ):
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return "is not a valid URL"
+    if parsed.scheme not in ("https", "http"):
+        return "URL must be https:// (or http://localhost for local dev)"
+    if not parsed.hostname:
+        return "URL must include a hostname"
+    if parsed.username is not None or parsed.password is not None:
+        return "URL must not include credentials"
+    if parsed.query or parsed.fragment:
+        return "URL must not include query parameters or fragments"
+    if parsed.scheme == "http" and parsed.hostname.lower() not in _LOCAL_HTTP_HOSTS:
         return "URL must be https:// (or http://localhost for local dev)"
     return None
 
@@ -252,16 +290,28 @@ class HubPushService:
         self._get_hub_url = get_hub_url or (lambda: "")
         self._ctx_cache: Dict[str, Tuple[float, float, str]] = {}
         self._ctx_lock = threading.Lock()
+        self._session_locks: Dict[str, threading.Lock] = {}
+        self._session_locks_guard = threading.Lock()
         self._rpc_ids = itertools.count(1)
+
+    def _session_lock(self, key: str) -> threading.Lock:
+        with self._session_locks_guard:
+            lock = self._session_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._session_locks[key] = lock
+            return lock
 
     # ── persistence ──────────────────────────────────────────────────
 
-    def _read(self) -> Dict[str, Any]:
+    def _read(self, *, raise_on_error: bool = False) -> Dict[str, Any]:
         try:
             return json.loads(self._path.read_text(encoding="utf-8")) or {}
         except FileNotFoundError:
             return {}
         except (json.JSONDecodeError, OSError) as e:
+            if raise_on_error:
+                raise
             logger.warning(
                 f"context hub bindings unreadable ({e}); treating as none"
             )
@@ -269,13 +319,22 @@ class HubPushService:
 
     def _write(self, data: Dict[str, Any]) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
-        fd = tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=self._dir, delete=False, suffix=".tmp"
-        )
-        with fd as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            tmp = Path(f.name)
-        tmp.replace(self._path)
+        tmp: Optional[Path] = None
+        try:
+            fd = tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=self._dir, delete=False, suffix=".tmp"
+            )
+            with fd as f:
+                tmp = Path(f.name)
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            tmp.replace(self._path)
+        except Exception:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
     # ── bindings ─────────────────────────────────────────────────────
 
@@ -333,10 +392,19 @@ class HubPushService:
                 "the OS keychain rejected the Context Hub token; binding was not created"
             )
         with self._lock:
-            data = self._read()
+            data = self._read(raise_on_error=True)
             existing = data.get(scope) or {}
-            existing_pushed = list(existing.get("pushed_sessions") or [])
-            existing_steps = dict(existing.get("pushed_steps") or {})
+            same_target = (
+                (existing.get("hubUrl") or "").strip().rstrip("/") == hub_url
+                and (existing.get("workspaceId") or "").strip() == workspace_id.strip()
+                and (existing.get("projectId") or "").strip() == project_id.strip()
+            )
+            existing_pushed = (
+                list(existing.get("pushed_sessions") or []) if same_target else []
+            )
+            existing_steps = (
+                dict(existing.get("pushed_steps") or {}) if same_target else {}
+            )
             data[scope] = {
                 "client": client_key.strip().lower(),
                 "project": (project_key or "").strip().lower(),
@@ -345,7 +413,7 @@ class HubPushService:
                 "projectId": project_id.strip(),
                 "workspaceName": (workspace_name or "").strip(),
                 "projectName": (project_name or "").strip(),
-                "workspaceKind": wk or "personal",
+                "workspaceKind": wk or ("unknown" if allow_shared else "personal"),
                 "allowShared": bool(allow_shared),
                 "boundAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "enabled": True,
@@ -365,7 +433,7 @@ class HubPushService:
         scope = scope_key(client_key, project_key)
         secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), "")
         with self._lock:
-            data = self._read()
+            data = self._read(raise_on_error=True)
             existed = scope in data
             data.pop(scope, None)
             self._write(data)
@@ -514,10 +582,7 @@ class HubPushService:
             },
         )
         try:
-            # URL scheme is allow-listed (https / localhost http) before reaching here.
-            with urllib.request.urlopen(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-                req, timeout=timeout_s
-            ) as resp:
+            with _open_url(req, timeout=timeout_s) as resp:
                 text = resp.read().decode("utf-8", "replace")
                 status = resp.status
         except urllib.error.HTTPError as e:
@@ -531,7 +596,7 @@ class HubPushService:
                 f"Context Hub unreachable: {self._redact(str(e), token)}"
             )
 
-        detail = self._redact(text.strip()[:300], token)
+        detail = self._redact(text.strip(), token)[:300]
         if status in (401, 403):
             if scope:
                 self._record_result(
@@ -541,16 +606,26 @@ class HubPushService:
                     note=f"{status} — Context Hub token rejected; re-bind in Settings. {detail}",
                 )
             raise HubBindingBroken(f"Context Hub token rejected ({status})")
-        if status in (400, 404, 422):
+        if 300 <= status < 400:
             if scope:
-                self._record_result(scope, ok=False, note=f"{status} — {detail}")
-            raise HubPermanent(f"Context Hub rejected {tool_name} ({status}): {detail}")
-        if status == 429 or status >= 500:
+                self._record_result(
+                    scope,
+                    ok=False,
+                    note=f"{status} — redirect refused (check Hub URL)",
+                )
+            raise HubPermanent(
+                f"Context Hub returned redirect ({status}); refusing to forward credentials"
+            )
+        if status in (408, 429) or status >= 500:
             if scope:
                 self._record_result(
                     scope, ok=False, note=f"{status} — transient; will retry"
                 )
             raise HubTransient(f"Context Hub returned {status}: {detail}")
+        if status < 200 or status >= 300:
+            if scope:
+                self._record_result(scope, ok=False, note=f"{status} — {detail}")
+            raise HubPermanent(f"Context Hub rejected {tool_name} ({status}): {detail}")
 
         try:
             parsed = json.loads(text)
@@ -567,7 +642,7 @@ class HubPushService:
             str(c.get("text") or "") for c in content if isinstance(c, dict)
         ).strip()
         if result.get("isError"):
-            safe = self._redact(reply_text[:300], token)
+            safe = self._redact(reply_text, token)[:300]
             if scope:
                 self._record_result(scope, ok=False, note=f"tool error — {safe}")
             raise HubPermanent(f"Context Hub tool {tool_name} failed: {safe}")
@@ -613,9 +688,16 @@ class HubPushService:
 
     def push_session(self, session: Any, *, force: bool = False) -> Dict[str, Any]:
         """Push one processed session's structured outcomes to Context Hub."""
+        sid = (getattr(session, "session_id", "") or "").strip()
+        lock_key = sid or f"__anon__:{id(session)}"
+        with self._session_lock(lock_key):
+            return self._push_session_locked(session, sid=sid, force=force)
+
+    def _push_session_locked(
+        self, session: Any, *, sid: str, force: bool
+    ) -> Dict[str, Any]:
         client = (getattr(session, "client", "") or "").strip().lower()
         project = (getattr(session, "project", "") or "").strip().lower()
-        sid = (getattr(session, "session_id", "") or "").strip()
 
         scope, binding = self._resolve_scope(client, project)
         if not scope or not binding or not binding.get("enabled"):
@@ -646,8 +728,10 @@ class HubPushService:
                 "no Context Hub token on this device — paste the connection block once to push from it"
             )
 
-        ws_id = binding["workspaceId"]
-        proj_id = binding["projectId"]
+        ws_id = (binding.get("workspaceId") or "").strip()
+        proj_id = (binding.get("projectId") or "").strip()
+        if not ws_id or not proj_id:
+            raise HubPermanent("Context Hub binding is missing workspaceId or projectId")
 
         raw_progress = (
             {} if force else dict((binding.get("pushed_steps") or {}).get(sid) or {})
@@ -675,9 +759,12 @@ class HubPushService:
             and (getattr(item, "text", "") or "").strip()
         ][:_MAX_TASKS_PER_SESSION]
         for idx, item in enumerate(open_items):
-            if idx in progress["tasks"]:
-                continue
             title = (getattr(item, "text", "") or "").strip()
+            owner = (getattr(item, "owner", "") or "").strip()
+            due = (getattr(item, "due", None) or "").strip()
+            fp = _item_fingerprint(title, owner, due)
+            if fp in progress["tasks"] or idx in progress["tasks"]:
+                continue
             task_args: Dict[str, Any] = {
                 "workspace_id": ws_id,
                 "project_id": proj_id,
@@ -685,7 +772,6 @@ class HubPushService:
                 "status": "up_next",
                 "tags": ["meeting-action"],
             }
-            owner = (getattr(item, "owner", "") or "").strip()
             desc_parts = []
             if owner:
                 desc_parts.append(f"Owner: {owner}")
@@ -693,11 +779,10 @@ class HubPushService:
                 desc_parts.append(f"Source session: {sid}")
             if desc_parts:
                 task_args["description"] = "\n".join(desc_parts)
-            due = (getattr(item, "due", None) or "").strip()
             if due and _ISO_DATE_RE.match(due):
                 task_args["due_date"] = due
             self._call_mcp_tool(hub_url, token, "create_task", task_args, scope=scope)
-            progress["tasks"].append(idx)
+            progress["tasks"].append(fp)
             tasks_created += 1
             self._save_step_progress(scope, sid, progress)
 
@@ -708,11 +793,12 @@ class HubPushService:
             or (getattr(dec, "decided", "") or "").strip()
         ][:_MAX_MEMORIES_PER_SESSION]
         for idx, dec in enumerate(valid_decs):
-            if idx in progress["memories"]:
-                continue
             title = (getattr(dec, "title", "") or "").strip()
             decided = (getattr(dec, "decided", "") or "").strip()
             rationale = (getattr(dec, "rationale", "") or "").strip()
+            fp = _item_fingerprint(title, decided)
+            if fp in progress["memories"] or idx in progress["memories"]:
+                continue
             body_parts = [p for p in (decided, f"Rationale: {rationale}" if rationale else "") if p]
             body = "\n".join(body_parts) or title
             mem_args: Dict[str, Any] = {
@@ -724,7 +810,7 @@ class HubPushService:
                 "tags": ["meeting-decision"],
             }
             self._call_mcp_tool(hub_url, token, "save_memory", mem_args, scope=scope)
-            progress["memories"].append(idx)
+            progress["memories"].append(fp)
             memories_created += 1
             self._save_step_progress(scope, sid, progress)
 
@@ -732,6 +818,8 @@ class HubPushService:
             f"ok: session={sid} tasks={tasks_created} memories={memories_created}"
         )
         self._record_result(scope, ok=True, note=note, session_id=sid or None)
+        with self._ctx_lock:
+            self._ctx_cache.pop(scope, None)
         logger.info(f"context hub push {scope}: {note}")
         return {
             "skipped": False,
@@ -775,11 +863,16 @@ class HubPushService:
         with self._ctx_lock:
             cached = self._ctx_cache.get(cache_key)
             if cached and (now - cached[0]) < cached[1]:
-                return cached[2]
+                raw_cached = cached[2]
+                return raw_cached[:max_chars].strip() if max_chars > 0 else raw_cached
 
+        ws_id = (binding.get("workspaceId") or "").strip()
+        proj_id = (binding.get("projectId") or "").strip()
+        if not ws_id or not proj_id:
+            return ""
         args: Dict[str, Any] = {
-            "workspace_id": binding["workspaceId"],
-            "project_id": binding["projectId"],
+            "workspace_id": ws_id,
+            "project_id": proj_id,
         }
 
         try:
@@ -792,10 +885,10 @@ class HubPushService:
                 self._ctx_cache[cache_key] = (now, _PULL_FAILURE_CACHE_TTL_S, "")
             return ""
 
-        trimmed = text[:max_chars].strip() if max_chars > 0 else text.strip()
+        cleaned = text.strip()
         with self._ctx_lock:
-            self._ctx_cache[cache_key] = (now, _CONTEXT_CACHE_TTL_S, trimmed)
-        return trimmed
+            self._ctx_cache[cache_key] = (now, _CONTEXT_CACHE_TTL_S, cleaned)
+        return cleaned[:max_chars].strip() if max_chars > 0 else cleaned
 
     @staticmethod
     def _redact(text: str, token: str) -> str:

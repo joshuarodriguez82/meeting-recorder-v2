@@ -49,14 +49,33 @@ os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", _REAL_TEMP)
 SUITE_SANDBOX = Path(tempfile.mkdtemp(prefix="meeting-recorder-tests-"))
 SUITE_TEMP = SUITE_SANDBOX / "tmp"
 SUITE_LOG_DIR = SUITE_SANDBOX / "logs"
+SUITE_DATA_DIR = SUITE_SANDBOX / "data"
 SUITE_TEMP.mkdir()
 SUITE_LOG_DIR.mkdir()
+SUITE_DATA_DIR.mkdir()
 for _var in ("TMPDIR", "TEMP", "TMP"):
     os.environ[_var] = str(SUITE_TEMP)
 tempfile.tempdir = str(SUITE_TEMP)
 os.environ["MEETING_RECORDER_LOG_DIR"] = str(SUITE_LOG_DIR)
 os.environ["MEETING_RECORDER_EVENT_LOG"] = str(SUITE_LOG_DIR / "events.jsonl")
-atexit.register(shutil.rmtree, SUITE_SANDBOX, True)
+os.environ["MEETING_RECORDER_DATA_DIR"] = str(SUITE_DATA_DIR)
+
+
+def _cleanup_sandbox() -> None:
+    import logging
+    try:
+        from utils import crash_log
+        crash_log.disable_crash_logging()
+    except Exception:
+        pass
+    try:
+        logging.shutdown()
+    except Exception:
+        pass
+    shutil.rmtree(SUITE_SANDBOX, ignore_errors=True)
+
+
+atexit.register(_cleanup_sandbox)
 
 
 def write_sine_wav(

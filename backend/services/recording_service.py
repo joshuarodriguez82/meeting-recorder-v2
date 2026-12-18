@@ -306,6 +306,7 @@ class _RecordingHandles:
 
     capture: Any
     live_transcriber: Any
+    speaker_tracker: Any
     wav_writer: Any
     mic_path: Optional[str]
     loopback_path: Optional[str]
@@ -447,6 +448,7 @@ class RecordingService:
             since the user is on the invite but not on the far-end
             stream;
           * saved voices may lend their names only to people on it."""
+        from core.live_speakers import MAX_LIVE_SPEAKERS
         from core.speaker_roster import head_count, roster_names
 
         count = head_count(attendees, organizer)
@@ -454,15 +456,17 @@ class RecordingService:
             self._live_roster = None
             return
         self._live_roster = roster_names(attendees, organizer)
+        capped = min(count, MAX_LIVE_SPEAKERS)
         live = self._live_transcriber
         tracker = live.speaker_tracker if live is not None else None
         setter = getattr(tracker, "set_max_speakers", None)
         if setter is not None:
             try:
-                setter(count)
+                setter(capped)
             except Exception as e:
                 logger.debug(f"Live speaker cap not applied: {e}")
-        logger.info(f"Live speakers: invite lists {count} people")
+        logger.info(
+            f"Live speakers: invite lists {count} people (cap {capped})")
 
     def screenshot_dir(self) -> Optional[Path]:
         """Per-session screenshot folder, created on demand. None when
@@ -823,6 +827,10 @@ class RecordingService:
         own = _RecordingHandles(
             capture=self._capture,
             live_transcriber=self._live_transcriber,
+            speaker_tracker=(
+                self._live_transcriber.speaker_tracker
+                if self._live_transcriber is not None else None
+            ),
             wav_writer=self._wav_writer,
             mic_path=self._wav_temp_path,
             loopback_path=getattr(self, "_loopback_temp_path", None),
@@ -892,7 +900,7 @@ class RecordingService:
             # One line per recording on how the live speaker tracker
             # decided: the evidence a "too many speakers" report needs,
             # in counts only (events.jsonl carries no names).
-            tracker = own.live_transcriber.speaker_tracker
+            tracker = own.speaker_tracker
             stats_fn = getattr(tracker, "stats", None)
             if stats_fn is not None and session is not None:
                 try:

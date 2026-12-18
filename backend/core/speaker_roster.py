@@ -236,13 +236,16 @@ def head_count(
     the call. Zero means the invite gave no attendee list at all (the
     extension calendar source, which carries only the organiser), and
     callers must read that as "unknown", not as "one person"."""
-    if not attendees:
+    if not any(isinstance(a, str) and a.strip() for a in (attendees or ())):
         return 0
     seen = set()
-    for entry in [organizer or "", *attendees]:
-        key = (entry if isinstance(entry, str) else "").strip().casefold()
-        if key:
-            seen.add(key)
+    for entry in [organizer or "", *(attendees or ())]:
+        raw = (entry if isinstance(entry, str) else "").strip()
+        if not raw:
+            continue
+        parsed = _name_from_entry(raw)
+        key = parsed.casefold() if parsed else raw.casefold()
+        seen.add(key)
     return len(seen)
 
 

@@ -476,8 +476,17 @@ class LiveTranscriber:
             except Exception as e:
                 logger.warning(f"Live speaker tracker reset failed: {e}")
         self._running = True
+        # Snapshot per-recording objects so an exiting tail-flush worker
+        # from a previous recording can never touch the next recording's
+        # buffers or speaker tracker.
+        mic_buf = self._mic
+        lb_buf = self._loopback
+        tracker = self._speaker_tracker
         self._worker = threading.Thread(
-            target=self._run, daemon=True, name="live-transcriber",
+            target=self._run,
+            args=(mic_buf, lb_buf, tracker),
+            daemon=True,
+            name="live-transcriber",
         )
         self._worker.start()
         logger.info(
@@ -633,6 +642,9 @@ class LiveTranscriber:
 
     def _transcribe_window(
         self, source: _SourceBuffer, audio: np.ndarray, window_start: float,
+        *,
+        loopback_source: Optional[_SourceBuffer] = None,
+        tracker: Optional[object] = None,
     ) -> int:
         """Run faster-whisper on one window/chunk of audio from one
         source. Returns the count of non-empty segments published.
@@ -742,8 +754,9 @@ class LiveTranscriber:
         # stream (the user's own voice routed into system audio) still
         # trained or created live speakers, which is one way a two-person
         # call grew extra "Speaker N"s.
-        speaker_label = self._label_speaker(source, audio, pending,
-                                            window_start)
+        speaker_label = self._label_speaker(
+            source, audio, pending, window_start,
+            loopback_source=loopback_source, tracker=tracker)
         for segment in pending:
             if speaker_label:
                 segment["speaker_label"] = speaker_label
@@ -752,12 +765,17 @@ class LiveTranscriber:
 
     def _label_speaker(self, source: "_SourceBuffer", audio: np.ndarray,
                        pending: List[dict],
-                       window_start: float) -> Optional[str]:
+                       window_start: float,
+                       *,
+                       loopback_source: Optional["_SourceBuffer"] = None,
+                       tracker: Optional[object] = None) -> Optional[str]:
         """One live speaker label for a transcribed loopback chunk, or
         None. Fingerprints only the span Whisper heard speech in: the
         VAD chunk carries pre-roll and trailing silence that say nothing
         about the voice and dilute a short clip's embedding."""
-        if (source is not self._loopback or self._speaker_tracker is None
+        lb = loopback_source if loopback_source is not None else self._loopback
+        trk = tracker if tracker is not None else self._speaker_tracker
+        if (source is not lb or trk is None
                 or len(audio) == 0 or not pending):
             return None
         sr = source.sr
@@ -767,8 +785,8 @@ class LiveTranscriber:
         hi = max(lo, min(hi, len(audio)))
         speech = audio[lo:hi] if hi > lo else audio
         try:
-            label = self._speaker_tracker.assign(speech, sr)
-            drain = getattr(self._speaker_tracker, "drain_relabels", None)
+            label = trk.assign(speech, sr)
+            drain = getattr(trk, "drain_relabels", None)
             for old, new in (drain() if drain else []):
                 self._relabel(old, new)
             return label
@@ -779,7 +797,13 @@ class LiveTranscriber:
             logger.debug(f"Live speaker assignment failed: {e}")
             return None
 
-    def _try_drain_one(self, source: _SourceBuffer) -> bool:
+    def _try_drain_one(
+        self,
+        source: _SourceBuffer,
+        *,
+        loopback_source: Optional[_SourceBuffer] = None,
+        tracker: Optional[object] = None,
+    ) -> bool:
         """If `source` has a chunk ready (VAD boundary, or a full fixed
         window in fallback mode), transcribe and publish it. Returns
         True if work was done, False otherwise."""
@@ -806,7 +830,9 @@ class LiveTranscriber:
                 start = source.next_window_start + result.start_offset_s
                 source.next_window_start += result.consumed_s
                 t0 = time.time()
-                count = self._transcribe_window(source, result.audio, start)
+                count = self._transcribe_window(
+                    source, result.audio, start,
+                    loopback_source=loopback_source, tracker=tracker)
                 elapsed = time.time() - t0
                 logger.info(
                     f"Live VAD chunk [{source.label}] @ {start:.1f}s "
@@ -827,34 +853,45 @@ class LiveTranscriber:
         start = source.next_window_start
         source.next_window_start += WINDOW_SECONDS
         t0 = time.time()
-        count = self._transcribe_window(source, window, start)
+        count = self._transcribe_window(
+            source, window, start,
+            loopback_source=loopback_source, tracker=tracker)
         elapsed = time.time() - t0
         logger.info(
             f"Live window [{source.label}] @ {start:.1f}s → {count} "
             f"segments in {elapsed:.1f}s")
         return True
 
-    def _run(self) -> None:
+    def _run(
+        self,
+        mic: Optional[_SourceBuffer] = None,
+        loopback: Optional[_SourceBuffer] = None,
+        tracker: Optional[object] = None,
+    ) -> None:
         """Single worker loop. Drains whichever source has a full window
         ready (mic first, then loopback) so a hot mic doesn't starve the
         loopback or vice versa. On stop() this loop exits and we run a
         tail flush against both buffers."""
+        mic = mic if mic is not None else self._mic
+        loopback = loopback if loopback is not None else self._loopback
         try:
-            while self._running:
+            while self._running and self._loopback is loopback:
                 worked = False
                 # Mic first, then loopback — but if both have full
                 # windows we'll come back around immediately and process
                 # the other on the next iteration without sleeping.
-                if self._try_drain_one(self._mic):
+                if self._try_drain_one(mic, loopback_source=loopback,
+                                       tracker=tracker):
                     worked = True
-                if self._try_drain_one(self._loopback):
+                if self._try_drain_one(loopback, loopback_source=loopback,
+                                       tracker=tracker):
                     worked = True
                 if not worked:
                     # Half a second is short enough to feel responsive,
                     # long enough to avoid a busy-wait spin.
                     time.sleep(0.5)
         finally:
-            for source in (self._mic, self._loopback):
+            for source in (mic, loopback):
                 tail = source.drain_tail()
                 if tail is None:
                     continue
@@ -883,7 +920,9 @@ class LiveTranscriber:
                     f"Live tail [{source.label}] @ {start:.1f}s "
                     f"({len(tail)/source.sr:.1f}s of audio)")
                 try:
-                    self._transcribe_window(source, tail, start)
+                    self._transcribe_window(
+                        source, tail, start,
+                        loopback_source=loopback, tracker=tracker)
                 except Exception as e:
                     logger.exception(
                         f"Tail transcribe failed [{source.label}]: {e}")

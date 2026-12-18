@@ -48,7 +48,7 @@ async def hub_bindings():
     svc = srv().svc
     if not svc.hub_push_svc:
         return {}
-    return svc.hub_push_svc.bindings_with_token_state()
+    return await asyncio.to_thread(svc.hub_push_svc.bindings_with_token_state)
 
 
 @routes.post("/hub/bind")
