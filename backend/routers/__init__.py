@@ -34,11 +34,12 @@ those routes used to be registered. ``register`` replays the exact
   golden cannot see them. CI installs FastAPI unpinned while the shipped
   app pins an older release (constraints-*.txt), so the two would differ.
 
-The same table records ``@routes.middleware("http")`` and
-``@routes.exception_handler(Exc)`` and replays them with the app's own
-decorators, in declaration order, so the middleware stack keeps its
-order relative to ``app.add_middleware`` calls around the ``register``
-call.
+The same table records ``@routes.middleware("http")``,
+``@routes.exception_handler(Exc)`` and ``@routes.on_event("startup")``
+and replays them with the app's own decorators, in declaration order, so
+the middleware stack keeps its order relative to ``app.add_middleware``
+calls around the ``register`` call, and startup and shutdown hooks run
+in the order they are declared.
 
 Moved handlers are re-exported from server.py so ``server.<handler>``
 keeps working for callers and tests.
@@ -68,9 +69,9 @@ def srv() -> ModuleType:
 
 class RouteTable:
     """Records ``@routes.get(...)``-style declarations, plus
-    ``@routes.middleware(...)`` and ``@routes.exception_handler(...)``,
-    and replays them on the app, in declaration order, with the same
-    arguments."""
+    ``@routes.middleware(...)``, ``@routes.exception_handler(...)`` and
+    ``@routes.on_event(...)``, and replays them on the app, in
+    declaration order, with the same arguments."""
 
     _METHODS = ("get", "post", "put", "patch", "delete", "websocket")
 
@@ -111,10 +112,15 @@ class RouteTable:
         return self._decorator(
             "exception_handler", exc_class_or_status_code, {})
 
+    def on_event(self, event_type: str):
+        """Replayed as ``app.on_event(event_type)``."""
+        return self._decorator("on_event", event_type, {})
+
     @property
     def paths(self) -> List[Tuple[str, str]]:
-        """The (method, path) of every recorded route; middleware and
-        exception handlers are not routes and are left out."""
+        """The (method, path) of every recorded route; middleware,
+        exception handlers and lifecycle hooks are not routes and are
+        left out."""
         return [(m, p) for m, p, _, _ in self._entries if m in self._METHODS]
 
     def register(self, app: Any) -> None:

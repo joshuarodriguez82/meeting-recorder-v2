@@ -129,6 +129,16 @@ def test_problem_details_handlers_are_registered():
     assert handlers[Exception].__name__ == "_problem_unhandled_handler"
 
 
+def test_lifecycle_hooks_are_registered_once():
+    """One startup hook and one shutdown hook, each registered a single
+    time. A second registration would start every background loop
+    twice; a missing one leaves the backend up with no watchdogs, no
+    crash recovery and no backend.stop event."""
+    router = import_app().router
+    assert [f.__name__ for f in router.on_startup] == ["startup"]
+    assert [f.__name__ for f in router.on_shutdown] == ["_shutdown_event_log"]
+
+
 def test_auth_and_problem_details_answer_end_to_end(monkeypatch):
     """The moved middleware and handlers read server.py state at call
     time: a patch on server._AUTH_DISABLED must reach the middleware,

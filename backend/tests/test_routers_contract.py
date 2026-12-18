@@ -204,3 +204,81 @@ def test_route_table_replays_middleware_and_exception_handlers():
     assert app.exception_handlers[KeyError] is _on_key_error
     # paths lists routes only: middleware and handlers are not routes.
     assert table.paths == [("get", "/only-route")]
+
+
+def test_route_table_replays_lifecycle_hooks_in_order():
+    """on_event declarations are replayed with app.on_event, so hooks
+    run in the order the module declares them."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import RouteTable
+
+    table = RouteTable()
+    ran = []
+
+    @table.on_event("startup")
+    async def _first():
+        ran.append("first")
+
+    @table.on_event("startup")
+    def _second():
+        ran.append("second")
+
+    @table.on_event("shutdown")
+    async def _last():
+        ran.append("last")
+
+    app = FastAPI()
+    table.register(app)
+    assert ran == []
+    with TestClient(app):
+        assert ran == ["first", "second"]
+    assert ran == ["first", "second", "last"]
+    assert table.paths == []
+
+
+def _srv_reads(tree):
+    """Every ``srv().<name>`` attribute read in a module."""
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Call)
+                and getattr(node.value.func, "id", "") == "srv"):
+            yield node.attr, node.lineno
+
+
+def test_every_name_a_router_reads_from_server_exists():
+    """A handler reads ``srv().<name>`` when it is CALLED, so a name
+    that has gone from server.py (an import pruned as unused there, a
+    helper renamed) breaks nothing until that one route or hook runs.
+    The startup hook reads two dozen of them, and a miss there means
+    the backend does not come up."""
+    import_app()
+    server = sys.modules["server"]
+    missing = []
+    for path in _router_modules():
+        if path.name == "__init__.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for name, lineno in _srv_reads(tree):
+            if not hasattr(server, name):
+                missing.append(f"{path.name}:{lineno} srv().{name}")
+    assert not missing, f"server.py no longer defines: {missing}"
+
+
+def test_server_py_declares_nothing_on_the_app_directly():
+    """Routes, middleware, exception handlers and lifecycle hooks are
+    declared in routers/ and replayed by a ``register(app)`` call.
+    A handler decorated with ``@app.<something>`` in server.py would
+    be the first step back to one file holding every route."""
+    tree = ast.parse((BACKEND / "server.py").read_text(encoding="utf-8"))
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for deco in node.decorator_list:
+            target = deco.func if isinstance(deco, ast.Call) else deco
+            if (isinstance(target, ast.Attribute)
+                    and getattr(target.value, "id", "") == "app"):
+                offenders.append(f"{node.name} (line {node.lineno})")
+    assert not offenders, (
+        "declare these in a routers/ module on a RouteTable instead: "
+        f"{offenders}")
