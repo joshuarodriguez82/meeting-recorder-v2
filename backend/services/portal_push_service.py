@@ -70,6 +70,7 @@ import re
 import tempfile
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -112,19 +113,56 @@ def scope_key(client_key: str, project_key: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", raw.strip().lower())
 
 
+#: The only hosts plain http may reach: this machine, for a dev portal.
+#: Compared against the PARSED hostname. A prefix test on the raw string
+#: accepted http://localhost.evil.example and http://localhost@evil.example
+#: — a different host in both cases — and would have sent the register
+#: and the edit token there in clear text.
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+_URL_RULE = "URL must be https:// (or http://localhost for a dev portal)"
+
+
 def _base_url_error(url: str) -> Optional[str]:
-    """Scheme allow-list for any base URL a push could target: https
-    only, plus http for a localhost dev portal. urllib would happily
-    open file:// or a custom scheme otherwise — this is the actual
-    mitigation the B310/semgrep audit rules exist to prompt."""
+    """Allow-list for any base URL a push could target: https to a named
+    host, plus http to this machine for a dev portal. urllib would
+    happily open file:// or a custom scheme otherwise — this is the
+    actual mitigation the B310/semgrep audit rules exist to prompt."""
     if not url:
         return "no URL"
-    if not (url.startswith("https://")
-            or url.startswith("http://127.0.0.1")
-            or url.startswith("http://localhost")):
-        return ("URL must be https:// (or http://localhost for a dev "
-                "portal)")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        has_credentials = (parsed.username is not None
+                           or parsed.password is not None)
+    except ValueError:
+        return "is not a valid URL"
+    if parsed.scheme not in ("https", "http") or not host:
+        return _URL_RULE
+    if has_credentials:
+        return "URL must not carry a username or password"
+    if parsed.scheme == "http" and host not in _LOCAL_HTTP_HOSTS:
+        return _URL_RULE
     return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every 3xx. The stdlib follows a redirect by default and
+    re-sends custom headers to the new location, so a portal (or
+    anything answering in its place) that replied with a redirect would
+    forward X-Edit-Token to a host the allow-list never saw. Returning
+    None makes urllib raise the 3xx as an HTTPError instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_url(req: urllib.request.Request, timeout: float):
+    """The one place a portal request leaves the process. The caller
+    has already allow-listed the URL with _base_url_error()."""
+    opener = urllib.request.build_opener(_NoRedirect())
+    return opener.open(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        req, timeout=timeout)
 
 
 def parse_connection(text: str) -> Dict[str, str]:
@@ -398,11 +436,9 @@ class PortalPushService:
             })
 
         try:
-            # The URL's scheme is allow-listed (https / localhost http)
-            # a few lines up — the mitigation the audit rules below
-            # exist to prompt.
-            with urllib.request.urlopen(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-                    req, timeout=_HTTP_TIMEOUT_S) as resp:
+            # The URL is allow-listed (https / this-machine http) a few
+            # lines up, and _open_url refuses to follow a redirect.
+            with _open_url(req, _HTTP_TIMEOUT_S) as resp:
                 text = resp.read().decode("utf-8", "replace")
                 status = resp.status
         except urllib.error.HTTPError as e:
@@ -440,6 +476,16 @@ class PortalPushService:
                 note=f"403 — edit token rejected; re-bind this project "
                      f"in Settings. {detail}")
             raise PortalBindingBroken("edit token rejected (403)")
+        if 300 <= status < 400:
+            # Refused, not followed (see _NoRedirect). The api URL is
+            # wrong or has moved; retrying the same URL cannot fix that.
+            self._record_result(
+                scope, ok=False,
+                note=f"{status} — redirect refused; check the portal "
+                     f"api URL")
+            raise PortalPermanent(
+                f"portal answered with a redirect ({status}); refusing "
+                f"to follow it")
         if status in (400, 422):
             self._record_result(scope, ok=False,
                                 note=f"{status} — {detail}")

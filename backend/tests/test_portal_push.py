@@ -119,7 +119,7 @@ def _patch_http(monkeypatch, handler):
         calls.append(req)
         return handler(req)
 
-    monkeypatch.setattr(pps.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(pps, "_open_url", fake_urlopen)
     return calls
 
 
