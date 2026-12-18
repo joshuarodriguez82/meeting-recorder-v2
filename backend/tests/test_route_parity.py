@@ -89,3 +89,75 @@ def test_literal_session_routes_precede_the_catch_all():
         assert paths.index(literal) < catch_all, (
             f"{literal} is registered AFTER /sessions/{{session_id}} and is "
             f"therefore unreachable — move it above the catch-all")
+
+
+def _middleware_stack(app):
+    """(middleware class, dispatch function) outermost first. Starlette
+    renamed the kwargs attribute across releases, hence both names."""
+    rows = []
+    for m in app.user_middleware:
+        kwargs = getattr(m, "kwargs", None) or getattr(m, "options", None) or {}
+        dispatch = kwargs.get("dispatch")
+        rows.append((m.cls.__name__, getattr(dispatch, "__name__", None)))
+    return rows
+
+
+def test_middleware_stack_is_auth_outside_cors():
+    """The token middleware sits outside CORSMiddleware, which is why it
+    lets OPTIONS through itself. app.middleware() and add_middleware()
+    both insert at the front, so the stack is the reverse of
+    registration order in server.py: the register() call for
+    routers/auth.py must stay below the CORS add_middleware() for this
+    order to hold."""
+    assert _middleware_stack(import_app()) == [
+        ("BaseHTTPMiddleware", "require_backend_token"),
+        ("CORSMiddleware", None),
+    ]
+
+
+def test_problem_details_handlers_are_registered():
+    """Every error path answers application/problem+json; losing one of
+    these registrations falls back to FastAPI's default body shape."""
+    from fastapi.exceptions import RequestValidationError
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    handlers = import_app().exception_handlers
+    assert handlers[StarletteHTTPException].__name__ == (
+        "_problem_http_exception_handler")
+    assert handlers[RequestValidationError].__name__ == (
+        "_problem_validation_handler")
+    assert handlers[Exception].__name__ == "_problem_unhandled_handler"
+
+
+def test_lifecycle_hooks_are_registered_once():
+    """One startup hook and one shutdown hook, each registered a single
+    time. A second registration would start every background loop
+    twice; a missing one leaves the backend up with no watchdogs, no
+    crash recovery and no backend.stop event."""
+    router = import_app().router
+    assert [f.__name__ for f in router.on_startup] == ["startup"]
+    assert [f.__name__ for f in router.on_shutdown] == ["_shutdown_event_log"]
+
+
+def test_auth_and_problem_details_answer_end_to_end(monkeypatch):
+    """The moved middleware and handlers read server.py state at call
+    time: a patch on server._AUTH_DISABLED must reach the middleware,
+    and errors must still come back as application/problem+json."""
+    import sys
+    from fastapi.testclient import TestClient
+
+    app = import_app()
+    server = sys.modules["server"]
+    client = TestClient(app)
+
+    monkeypatch.setattr(server, "_AUTH_TOKEN", "")
+    monkeypatch.setattr(server, "_AUTH_DISABLED", False)
+    resp = client.get("/no-such-route")
+    assert resp.status_code == 401
+    assert resp.headers["content-type"].startswith("application/problem+json")
+
+    monkeypatch.setattr(server, "_AUTH_DISABLED", True)
+    resp = client.get("/no-such-route")
+    assert resp.status_code == 404
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    assert resp.json()["title"] == "Not Found"
