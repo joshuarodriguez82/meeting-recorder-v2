@@ -42,7 +42,7 @@ def test_accepted_base_urls(url):
     "http://localhost.evil.example/v1",       # not localhost
     "http://127.0.0.1.evil.example/v1",       # not an address
     "http://localhost@evil.example/v1",       # userinfo, host is evil.example
-    "https://user:pw@api.example.com/v1",     # credentials in the URL
+    "https://user:pw@example.com/v1",     # credentials in the URL
     "http://api.example.com/v1",              # clear text to a named host
     "http://203.0.113.9/v1",                  # clear text to a public address
     "http://172.32.0.1/v1",                   # just outside 172.16/12
