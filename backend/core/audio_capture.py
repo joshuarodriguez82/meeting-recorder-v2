@@ -195,6 +195,16 @@ _MAC_LOOPBACK_NAME_HINTS = (
 # better outcome than a crash.
 _ACTIVE_CAPTURES: set = set()
 
+# Native macOS system audio is watched and reopened when it stops
+# delivering — see core/system_audio_watch.py for the rule and the
+# field data behind it. Module-level so a test can shorten them.
+from core.system_audio_watch import (  # noqa: E402
+    RETRY_DELAYS_S as NATIVE_RETRY_DELAYS_S,
+    STALL_AFTER_S as NATIVE_STALL_AFTER_S,
+)
+#: How often the watch looks; a stop reported by macOS wakes it at once.
+NATIVE_WATCH_INTERVAL_S = 1.0
+
 
 def _register_capture(capture: object) -> None:
     with _PORTAUDIO_LOCK:
@@ -654,6 +664,17 @@ class AudioCapture:
         # core.mac_system_audio.ScreenCaptureAudio when system audio is
         # recorded natively on macOS (no BlackHole).
         self._native_loopback = None
+        # The native stream is watched and reopened when it stops
+        # delivering (core/system_audio_watch.py). _native_gen names the
+        # stream currently trusted, so a replaced stream that still
+        # delivers is not written beside its replacement; _native_lock
+        # orders a reopen against stop().
+        self._native_gen: int = 0
+        self._native_lock = threading.Lock()
+        self._native_wake = threading.Event()
+        self._native_watch_thread: Optional[threading.Thread] = None
+        self._open_native_loopback = None
+        self._loopback_watch = None
         # Wallclock anchors stamped on the FIRST chunk that actually arrives
         # from each stream. WASAPI loopback typically starts a few hundred ms
         # after the mic stream because it blocks until audio plays — without
@@ -684,6 +705,8 @@ class AudioCapture:
         """Per-stream sample counts + overflow counts + sample rates.
         Read at stop_recording to compute sync-integrity metrics. Pure
         read of counters incremented in the callbacks — no side effects."""
+        from core.system_audio_watch import reason_token
+        watch = getattr(self, "_loopback_watch", None)
         return {
             "mic_samples": self._mic_samples,
             "loopback_samples": self._loopback_samples,
@@ -695,6 +718,20 @@ class AudioCapture:
             "loopback_gap_filled_s": round(
                 getattr(getattr(self, "_loopback_gaps", None),
                         "padded_seconds", 0.0), 3),
+            # The native macOS stream stopped delivering and was reopened
+            # this many times; seconds with no system audio because of
+            # it (an outage still open now included); and what macOS
+            # said, as a space-free token the event log keeps (the
+            # sentence is in backend.log). Zero / None on every other
+            # path.
+            "loopback_restarts": int(getattr(watch, "restarts", 0) or 0),
+            "loopback_reopen_failures": int(
+                getattr(watch, "failures", 0) or 0),
+            "loopback_lost_s": (watch.lost_s(time.monotonic())
+                                if watch is not None else 0.0),
+            "loopback_stop_reason": (
+                reason_token(watch.last_stop_reason)
+                if getattr(watch, "last_stop_reason", None) else None),
             "mic_sr": int(getattr(self, "actual_sr", SAMPLE_RATE) or SAMPLE_RATE),
             "loopback_sr": int(self._loopback_sr or SAMPLE_RATE),
             "mic_start_monotonic": self.mic_start_monotonic,
@@ -979,29 +1016,60 @@ class AudioCapture:
         self._loopback_channels = 1
 
         from core.loopback_gaps import GapFiller
+        from core.system_audio_watch import StreamWatch
         gaps = GapFiller(SAMPLE_RATE)
         self._loopback_gaps = gaps
+        watch = StreamWatch(time.monotonic(),
+                            stall_after_s=NATIVE_STALL_AFTER_S,
+                            retry_delays_s=NATIVE_RETRY_DELAYS_S)
+        self._loopback_watch = watch
 
-        def _on_block(block: np.ndarray) -> None:
+        def _on_block(gen: int, block: np.ndarray) -> None:
+            if gen != self._native_gen or not self._running:
+                return  # a stream that was replaced, or a recording
+                        # that has stopped: the writer is closing
             now = time.monotonic()
+            watch.block(now)
             if self.loopback_start_monotonic is None:
                 self.loopback_start_monotonic = now
             # Same wall-clock rule as the Windows reader, in case macOS
             # also pauses delivery while nothing plays. The silence goes
             # through the queue as a COUNT, not an array — an hour-long
             # gap must not become a 700 MB allocation on Apple's queue.
+            # It is also what keeps the track aligned across a reopen:
+            # the time the stream was down is written as silence.
             pad = gaps.before(int(len(block)), now)
             if pad:
                 self._loopback_q_putter(int(pad))
             self._loopback_samples += pad + int(len(block))
             self._loopback_q_putter(block)
 
+        def _on_stopped(gen: int, reason: str) -> None:
+            if gen != self._native_gen or not self._running:
+                return
+            watch.stopped(reason)
+            self._native_wake.set()
+
+        def _open():
+            with self._native_lock:
+                self._native_gen += 1
+                gen = self._native_gen
+            stream = ScreenCaptureAudio(
+                lambda block: _on_block(gen, block),
+                on_stopped=lambda reason: _on_stopped(gen, reason))
+            stream.start()
+            return stream
+
+        self._open_native_loopback = _open
         try:
-            self._native_loopback = ScreenCaptureAudio(_on_block)
-            self._native_loopback.start()
+            self._native_loopback = _open()
             self._loopback_thread = threading.Thread(
                 target=self._loopback_writer_sd, daemon=True)
             self._loopback_thread.start()
+            self._native_wake.clear()
+            self._native_watch_thread = threading.Thread(
+                target=self._watch_native_loopback, daemon=True)
+            self._native_watch_thread.start()
             logger.info("System audio stream started (ScreenCaptureKit)")
         except Exception as e:
             self._native_loopback = None
@@ -1009,6 +1077,66 @@ class AudioCapture:
             logger.warning(f"System audio capture unavailable: {e}. "
                            f"Mic only.")
             self._out_idx = None
+
+    def _watch_native_loopback(self) -> None:
+        """Reopen the native stream when it stops delivering, for as
+        long as the recording runs. WHEN is core/system_audio_watch."""
+        watch = self._loopback_watch
+        while self._running:
+            self._native_wake.wait(NATIVE_WATCH_INTERVAL_S)
+            self._native_wake.clear()
+            if not self._running:
+                break
+            try:
+                reason = watch.due(time.monotonic())
+                if reason:
+                    self._reopen_native_loopback(reason)
+            except Exception as e:  # noqa: BLE001
+                # The watch must outlive one bad pass: it is the only
+                # thing that brings system audio back.
+                logger.warning(f"System audio watch pass failed: {e}")
+
+    def _reopen_native_loopback(self, reason: str) -> None:
+        watch = self._loopback_watch
+        with self._native_lock:
+            old, self._native_loopback = self._native_loopback, None
+        logger.warning(
+            "System audio stopped arriving (%s) — reopening the stream "
+            "(reopens so far: %d, failed attempts: %d)",
+            reason, watch.restarts, watch.failures)
+        if old is not None:
+            try:
+                old.stop()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"Old system audio stream did not close: {e}")
+        if not self._running:
+            return  # the recording stopped while the old stream closed
+        watch.opening(time.monotonic())
+        try:
+            new = self._open_native_loopback()
+        except Exception as e:  # noqa: BLE001
+            watch.reopened(time.monotonic(), ok=False)
+            # Same field a refused first open uses, so the user is told
+            # at once that only the microphone is being recorded.
+            self.loopback_error = str(e) or type(e).__name__
+            logger.warning(f"System audio could not be reopened: {e}. "
+                           f"Microphone only until it can; retrying.")
+            return
+        with self._native_lock:
+            keep = self._running
+            if keep:
+                self._native_loopback = new
+        if not keep:
+            # stop() ran while the stream was opening; it could not see
+            # this one, so it is closed here.
+            try:
+                new.stop()
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"System audio stream did not close: {e}")
+            return
+        watch.reopened(time.monotonic(), ok=True)
+        self.loopback_error = None
+        logger.info("System audio stream reopened")
 
     def _start_loopback_macos(self) -> None:
         """
@@ -1096,10 +1224,19 @@ class AudioCapture:
             sd_closed = (_run_with_timeout(_stop_sd, 2.0, "loopback_sd.stop")
                          and sd_closed)
 
-        # Native macOS system audio (ScreenCaptureKit).
-        native = getattr(self, "_native_loopback", None)
-        if native is not None:
+        # Native macOS system audio (ScreenCaptureKit). _running is
+        # already False, so a reopen in flight closes its own stream
+        # (see _reopen_native_loopback); the lock decides which side
+        # owns the one that exists now.
+        self._native_wake.set()
+        with self._native_lock:
+            native = getattr(self, "_native_loopback", None)
             self._native_loopback = None
+            # No stream now matches: one that a reopen in flight is
+            # about to start gets a newer number still, and its blocks
+            # are refused by the _running check until it is closed.
+            self._native_gen += 1
+        if native is not None:
             _run_with_timeout(native.stop, 4.0, "system_audio.stop")
 
         # Wake the loopback writer thread out of its queue wait (Mac path).

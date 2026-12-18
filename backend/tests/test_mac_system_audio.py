@@ -182,8 +182,9 @@ class _FakeScreenCapture:
     fail_with = None
     instances = []
 
-    def __init__(self, on_block):
+    def __init__(self, on_block, on_stopped=None):
         self.on_block = on_block
+        self.on_stopped = on_stopped
         self.stopped = False
         _FakeScreenCapture.instances.append(self)
 
@@ -255,3 +256,302 @@ def test_blackhole_devices_still_take_the_blackhole_path(native,
     cap.start()
     cap.stop()
     assert called == ["blackhole"] and native.instances == []
+
+
+# ── A stream that stops mid-recording ───────────────────────────────
+#
+# Field data 2026-12-18: ScreenCaptureKit delivered system audio for
+# the first 496 s of a 1890 s recording and then stopped delivering.
+# The app had passed no delegate, so macOS could not report the stop;
+# nothing was logged and the stream was never reopened. The stand-in
+# above could not go quiet or report a stop, so no test could see it.
+
+def _wait_for(cond, timeout_s=3.0):
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return cond()
+
+
+@pytest.fixture
+def quick_watch(monkeypatch):
+    monkeypatch.setattr(ac, "NATIVE_STALL_AFTER_S", 0.3)
+    monkeypatch.setattr(ac, "NATIVE_RETRY_DELAYS_S", (0.0, 0.2, 0.2))
+    monkeypatch.setattr(ac, "NATIVE_WATCH_INTERVAL_S", 0.05)
+
+
+def _capture(tmp_path, **kw):
+    return ac.AudioCapture(mic_device_index=None,
+                           output_device_index=msa.SYSTEM_AUDIO_INDEX,
+                           on_chunk=lambda c: None,
+                           loopback_wav_path=str(tmp_path / "lb.wav"), **kw)
+
+
+def test_a_stream_that_goes_quiet_is_reopened_and_the_gap_is_silence(
+        native, quick_watch, monkeypatch, tmp_path):
+    # Longer than the gap filler's own threshold (core/loopback_gaps.py),
+    # so the outage is long enough to be written as silence.
+    monkeypatch.setattr(ac, "NATIVE_STALL_AFTER_S", 0.7)
+    teed = []
+    cap = _capture(tmp_path, on_loopback_chunk=teed.append)
+    cap.start()
+    # 10 ms blocks: the audio delivered is negligible beside the outage,
+    # as it is in a real recording.
+    block = np.full(480, 0.25, dtype=np.float32)
+    first = native.instances[0]
+    for _ in range(5):
+        first.on_block(block)
+
+    assert _wait_for(lambda: len(native.instances) == 2), \
+        "the stream went quiet and was never reopened"
+    assert first.stopped
+    second = native.instances[1]
+    # The stream that was replaced may still deliver: it must not be
+    # written a second time beside its replacement.
+    first.on_block(np.full(480, 0.9, dtype=np.float32))
+    for _ in range(5):
+        second.on_block(block)
+    time.sleep(0.3)
+    cap.stop()
+
+    data, sr = sf.read(str(tmp_path / "lb.wav"), dtype="float32")
+    voiced = int(np.count_nonzero(data))
+    assert voiced == 10 * 480
+    assert not np.any(data > 0.5)
+    # The time without audio is in the file as silence, so everything
+    # after it still lines up with the microphone.
+    assert len(data) - voiced >= int(0.5 * msa.SAMPLE_RATE)
+    stats = cap.get_capture_stats()
+    assert stats["loopback_restarts"] == 1
+    assert stats["loopback_lost_s"] >= 0.7
+    assert cap.loopback_error is None
+    assert second.stopped
+
+
+def test_a_stop_reported_by_macos_reopens_without_waiting(
+        native, monkeypatch, tmp_path):
+    monkeypatch.setattr(ac, "NATIVE_STALL_AFTER_S", 60.0)
+    monkeypatch.setattr(ac, "NATIVE_WATCH_INTERVAL_S", 0.05)
+    cap = _capture(tmp_path)
+    cap.start()
+    first = native.instances[0]
+    first.on_block(np.zeros(4800, dtype=np.float32))
+    first.on_stopped("SCStreamErrorDomain -3821: stopped by the system")
+    try:
+        assert _wait_for(lambda: len(native.instances) == 2, 1.5)
+    finally:
+        cap.stop()
+    # A token the event log keeps, not the sentence (utils/events.py).
+    assert cap.get_capture_stats()["loopback_stop_reason"] == \
+        "SCStreamErrorDomain_-3821"
+
+
+def test_a_reopen_that_fails_says_so_and_keeps_trying(
+        native, quick_watch, tmp_path):
+    cap = _capture(tmp_path)
+    cap.start()
+    native.instances[0].on_block(np.zeros(4800, dtype=np.float32))
+    native.fail_with = "System audio could not be started: display asleep"
+    try:
+        assert _wait_for(lambda: cap.loopback_error is not None)
+        assert "display asleep" in cap.loopback_error
+        native.fail_with = None
+        assert _wait_for(lambda: cap.loopback_error is None)
+        assert cap.get_capture_stats()["loopback_restarts"] == 1
+    finally:
+        cap.stop()
+
+
+def test_stopping_the_recording_ends_the_watch(native, quick_watch, tmp_path):
+    cap = _capture(tmp_path)
+    cap.start()
+    native.instances[0].on_block(np.zeros(4800, dtype=np.float32))
+    cap.stop()
+    count = len(native.instances)
+    time.sleep(0.6)
+    assert len(native.instances) == count
+    assert all(i.stopped for i in native.instances)
+
+
+def test_audio_that_keeps_arriving_is_left_alone(native, quick_watch,
+                                                 tmp_path):
+    cap = _capture(tmp_path)
+    cap.start()
+    src = native.instances[0]
+    end = time.monotonic() + 0.9
+    while time.monotonic() < end:
+        src.on_block(np.zeros(480, dtype=np.float32))
+        time.sleep(0.05)
+    cap.stop()
+    assert len(native.instances) == 1
+    assert cap.get_capture_stats()["loopback_restarts"] == 0
+
+
+# ── The PyObjC shell, with Apple's side stood in ────────────────────
+#
+# ScreenCaptureAudio only runs on a Mac, so nothing above executes its
+# start(). These stand-ins have the SHAPE of the calls it makes (class
+# and selector names as PyObjC spells them) and nothing else: they
+# prove the delegate is built, handed to the stream and wired to
+# on_stopped, not that macOS behaves as assumed. That part is only
+# verifiable on a Mac.
+
+class _Anything:
+    """Accepts any setter or call and returns itself."""
+    def __getattr__(self, name):
+        return lambda *a, **k: self
+
+
+class _FakeNSObject:
+    def __init_subclass__(cls, protocols=(), **kw):
+        super().__init_subclass__(**kw)
+
+    @classmethod
+    def alloc(cls):
+        return cls()
+
+    def init(self):
+        return self
+
+
+class _FakeSCStream:
+    last = None
+
+    @classmethod
+    def alloc(cls):
+        return cls()
+
+    def initWithFilter_configuration_delegate_(self, filt, cfg, delegate):
+        self.delegate = delegate
+        _FakeSCStream.last = self
+        return self
+
+    def addStreamOutput_type_sampleHandlerQueue_error_(self, out, kind,
+                                                       queue, err):
+        self.output = out
+        return True, None
+
+    def startCaptureWithCompletionHandler_(self, done):
+        done(None)
+
+    def stopCaptureWithCompletionHandler_(self, done):
+        done(None)
+
+
+class _FakeNSError:
+    def domain(self):
+        return "com.apple.ScreenCaptureKit.SCStreamErrorDomain"
+
+    def code(self):
+        return -3821
+
+    def localizedDescription(self):
+        return "The stream was stopped by the system"
+
+
+@pytest.fixture
+def apple(monkeypatch):
+    sck = types.ModuleType("ScreenCaptureKit")
+    content = types.SimpleNamespace(displays=lambda: [object()])
+    sck.SCShareableContent = types.SimpleNamespace(
+        getShareableContentWithCompletionHandler_=lambda cb: cb(content,
+                                                                None))
+    sck.SCStreamConfiguration = _Anything()
+    sck.SCContentFilter = _Anything()
+    sck.SCStream = _FakeSCStream
+    sck.SCStreamOutputTypeAudio = 1
+    core_media = types.ModuleType("CoreMedia")
+    core_media.CMTimeMake = lambda a, b: (a, b)
+    objc = types.ModuleType("objc")
+    objc.protocolNamed = lambda name: name
+    foundation = types.ModuleType("Foundation")
+    foundation.NSObject = _FakeNSObject
+    for name, mod in (("ScreenCaptureKit", sck), ("CoreMedia", core_media),
+                      ("objc", objc), ("Foundation", foundation)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(msa, "_OUTPUT_CLASS", None)
+    monkeypatch.setattr(msa, "_DELEGATE_CLASS", None)
+    _FakeSCStream.last = None
+    return objc
+
+
+def test_the_stream_is_given_a_delegate_that_reports_a_stop(apple):
+    heard = []
+    audio = msa.ScreenCaptureAudio(lambda block: None,
+                                   on_stopped=heard.append)
+    audio.start()
+    delegate = _FakeSCStream.last.delegate
+    assert delegate is not None, \
+        "without a delegate macOS cannot say that the stream ended"
+    delegate.stream_didStopWithError_(_FakeSCStream.last, _FakeNSError())
+    assert heard == ["com.apple.ScreenCaptureKit.SCStreamErrorDomain -3821: "
+                     "The stream was stopped by the system"]
+    audio.stop()
+
+
+def test_a_delegate_that_cannot_be_built_does_not_cost_the_audio(apple):
+    def _refuse(name):
+        if name == "SCStreamDelegate":
+            raise RuntimeError("protocol not found")
+        return name
+    apple.protocolNamed = _refuse
+    audio = msa.ScreenCaptureAudio(lambda block: None,
+                                   on_stopped=lambda reason: None)
+    audio.start()                       # must not raise
+    assert _FakeSCStream.last.delegate is None
+    assert _FakeSCStream.last.output is not None
+    audio.stop()
+
+
+def test_no_delegate_is_built_when_nobody_listens(apple):
+    audio = msa.ScreenCaptureAudio(lambda block: None)
+    audio.start()
+    assert _FakeSCStream.last.delegate is None
+    audio.stop()
+
+
+def test_a_stop_notice_whose_handler_raises_stays_out_of_apples_queue(apple):
+    def _boom(reason):
+        raise RuntimeError("handler bug")
+    audio = msa.ScreenCaptureAudio(lambda block: None, on_stopped=_boom)
+    audio.start()
+    _FakeSCStream.last.delegate.stream_didStopWithError_(
+        _FakeSCStream.last, _FakeNSError())     # must not raise
+    audio.stop()
+
+
+def test_a_stop_with_no_error_object_still_has_a_reason():
+    assert msa.describe_stop_error(None) == "stopped by the system"
+    assert msa.describe_stop_error("plain text") == "plain text"
+
+
+def test_the_delegate_class_loads_the_framework_itself(apple, monkeypatch):
+    """objc.protocolNamed("SCStreamDelegate") raises until the framework
+    module has been imported (macOS check 2026-12-18)."""
+    loaded = []
+    real_import = __import__
+
+    def _spy(name, *a, **k):
+        if name == "ScreenCaptureKit":
+            loaded.append(name)
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr("builtins.__import__", _spy)
+    msa._delegate_class()
+    assert loaded, "the delegate class must import ScreenCaptureKit"
+
+
+def test_a_stream_opened_while_the_recording_stops_writes_nothing(
+        native, quick_watch, tmp_path):
+    """stop() cannot see a stream a reopen is still opening. Its blocks
+    must not reach the queue after the writer has been told to close."""
+    cap = _capture(tmp_path)
+    cap.start()
+    first = native.instances[0]
+    first.on_block(np.zeros(480, dtype=np.float32))
+    cap.stop()
+    before = cap.get_capture_stats()["loopback_samples"]
+    first.on_block(np.full(480, 0.5, dtype=np.float32))
+    assert cap.get_capture_stats()["loopback_samples"] == before

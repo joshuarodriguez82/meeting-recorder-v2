@@ -1307,7 +1307,8 @@ class RecordingService:
                 # evidence that nothing arrived.
                 try:
                     from core.capture_health import (
-                        missing_system_audio_warning)
+                        missing_system_audio_warning,
+                        partial_system_audio_warning)
                     open_error = getattr(own.capture, "loopback_error", None)
                     if capture_stats is not None or open_error:
                         session.capture_warning = missing_system_audio_warning(
@@ -1316,6 +1317,17 @@ class RecordingService:
                                 (capture_stats or {}).get(
                                     "loopback_samples", 0) or 0),
                             system_open_error=open_error)
+                    # Some system audio arrived, then the stream went
+                    # down for part of the meeting (field data
+                    # 2026-12-18: 496 s of 1890 s). Not "never recorded",
+                    # so the check above is silent; the session still
+                    # has to say that a stretch is one-sided.
+                    if (not session.capture_warning
+                            and own.loopback_path is not None):
+                        session.capture_warning = partial_system_audio_warning(
+                            system_lost_s=float(
+                                (capture_stats or {}).get(
+                                    "loopback_lost_s", 0.0) or 0.0))
                     if session.capture_warning:
                         logger.warning(
                             f"CAPTURE WARNING: session {session.session_id}: "
@@ -1635,6 +1647,16 @@ class RecordingService:
                 loopback_drops=int(stats.get("loopback_drops") or 0),
                 loopback_gap_filled_s=float(
                     stats.get("loopback_gap_filled_s") or 0.0),
+                # The native macOS stream stopped delivering: how often
+                # it was reopened, how many attempts failed, how long
+                # the recording went without system audio because of it,
+                # and what macOS said. A meeting that lost the other
+                # side mid-call is answerable from this one event.
+                loopback_restarts=int(stats.get("loopback_restarts") or 0),
+                loopback_reopen_failures=int(
+                    stats.get("loopback_reopen_failures") or 0),
+                loopback_lost_s=float(stats.get("loopback_lost_s") or 0.0),
+                loopback_stop_reason=stats.get("loopback_stop_reason"),
                 mic_gap_s=((expected_s - mic_secs)
                            if mic_secs is not None else None),
                 drift_s=drift,
