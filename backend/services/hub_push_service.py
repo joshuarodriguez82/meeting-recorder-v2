@@ -542,6 +542,11 @@ class HubPushService:
                 entry["token_present"] = bool(
                     secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope))
                 )
+                # The per-item ledger can hold hundreds of sessions; the
+                # settings screen needs only how many meetings went up.
+                entry["pushed_count"] = len(entry.get("pushed_sessions") or [])
+                for k in ("pushed_items", "pushed_steps"):
+                    entry.pop(k, None)
             out[scope] = entry
         return out
 

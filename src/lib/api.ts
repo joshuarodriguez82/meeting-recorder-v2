@@ -154,6 +154,38 @@ export interface PortalBinding {
   last_push_result?: string | null;
 }
 
+export interface HubBinding {
+  client: string;
+  project: string;
+  hubUrl: string;
+  workspaceId: string;
+  projectId: string;
+  workspaceName?: string;
+  projectName?: string;
+  // "personal" unless the binding was made with allow_shared.
+  workspaceKind?: string;
+  // Per machine, never stored: the bindings file roams with the
+  // recordings folder, each machine's keychain does not.
+  token_present?: boolean;
+  boundAt: string;
+  enabled: boolean;
+  // The hub rejected the token (401/403). Pushes stop until re-bound.
+  broken?: boolean;
+  broken_reason?: string;
+  last_push_at?: string | null;
+  last_push_result?: string | null;
+  pushed_count?: number;
+}
+
+export interface HubSyncResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  session_pushed?: boolean;
+  tasks_created?: number;
+  memories_created?: number;
+}
+
 export interface Settings {
   anthropic_api_key: string;
   hf_token: string;
@@ -1237,6 +1269,29 @@ export const api = {
     };
   }> =>
     request("/portal/sync", { method: "POST", body: JSON.stringify(body) }),
+
+  // ── AI Context Hub (meeting outcomes push, project context pull) ──
+  hubBindings: (): Promise<Record<string, HubBinding>> =>
+    request("/hub/bindings"),
+  hubBind: (body: {
+    client: string; project: string;
+    // A JSON block with hubUrl, workspaceId, projectId and token, pasted
+    // verbatim; used instead of the fields below when present.
+    connection?: string;
+    hub_url?: string; workspace_id?: string; project_id?: string;
+    // Personal access token. Sent once, stored in the OS keychain
+    // server-side, never echoed back.
+    token?: string;
+  }): Promise<{ ok: boolean; binding: HubBinding }> =>
+    request("/hub/bind", { method: "POST", body: JSON.stringify(body) }),
+  hubUnbind: (body: { client: string; project: string }): Promise<{ ok: boolean; existed: boolean }> =>
+    request("/hub/unbind", { method: "POST", body: JSON.stringify(body) }),
+  // Queue every processed meeting of a bound client/project. The push
+  // sends only what the hub lacks, so a repeat is harmless.
+  hubSyncScope: (body: { client: string; project: string }): Promise<{ ok: boolean; queued: number }> =>
+    request("/hub/sync-scope", { method: "POST", body: JSON.stringify(body) }),
+  hubSync: (body: { session_id: string; force?: boolean }): Promise<HubSyncResult> =>
+    request("/hub/sync", { method: "POST", body: JSON.stringify(body) }),
 
   // Resolve the cached backend base URL. Exposed for non-`request`
   // callers that need the URL directly — most notably the live
