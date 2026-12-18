@@ -7,7 +7,7 @@ alone for the remaining 23 minutes. core/system_audio_watch.py is the
 decision that was missing; these tests pin it without a Mac.
 """
 
-from core.system_audio_watch import StreamWatch
+from core.system_audio_watch import StreamWatch, reason_token
 
 
 def _watch(started_at=0.0, **kw):
@@ -110,3 +110,47 @@ def test_a_stall_still_open_at_the_end_is_counted():
     for t in range(0, 497):
         w.block(float(t))
     assert w.lost_s(1890.0) == 1394.0
+
+
+def test_a_stream_that_delivers_before_its_open_returns_is_not_held_back():
+    """ScreenCaptureKit can deliver before the start call completes. An
+    attempt counted after that block would hold the next reopen back
+    for a full window if the new stream died at once."""
+    w = _watch(started_at=100.0)
+    w.block(100.0)
+    assert w.due(110.0)
+    w.opening(110.0)
+    w.block(110.2)                    # the new stream, already flowing
+    w.reopened(110.3, ok=True)
+    assert w.restarts == 1
+    w.stopped("stopped again")
+    assert w.due(110.4) == "stopped again"
+
+
+def test_a_block_from_before_the_reopen_does_not_count_as_the_new_stream():
+    w = _watch(started_at=100.0)
+    w.block(100.0)
+    assert w.due(110.0)
+    w.opening(110.0)
+    w.reopened(110.3, ok=True)
+    assert w.due(119.0) is None       # still inside its first window
+
+
+# The event log keeps space-free tokens only and stores anything else
+# as "<redacted:not-a-token>" (utils/events.py).
+
+def test_the_stop_reason_survives_the_event_log():
+    from utils import events
+    kept = reason_token(
+        "com.apple.ScreenCaptureKit.SCStreamErrorDomain -3821: "
+        "The stream was stopped by the system")
+    assert kept == "com.apple.ScreenCaptureKit.SCStreamErrorDomain_-3821"
+    assert events._scrub_value(kept) == kept
+
+
+def test_a_reason_without_a_code_is_still_a_token():
+    from utils import events
+    for text in ("stopped by the system", "", None,
+                 "a very long sentence " * 10):
+        kept = reason_token(text)
+        assert kept and events._scrub_value(kept) == kept

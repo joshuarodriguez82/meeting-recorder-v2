@@ -343,8 +343,9 @@ def test_a_stop_reported_by_macos_reopens_without_waiting(
         assert _wait_for(lambda: len(native.instances) == 2, 1.5)
     finally:
         cap.stop()
-    assert cap.get_capture_stats()["loopback_stop_reason"].startswith(
-        "SCStreamErrorDomain -3821")
+    # A token the event log keeps, not the sentence (utils/events.py).
+    assert cap.get_capture_stats()["loopback_stop_reason"] == \
+        "SCStreamErrorDomain_-3821"
 
 
 def test_a_reopen_that_fails_says_so_and_keeps_trying(
@@ -524,3 +525,33 @@ def test_a_stop_notice_whose_handler_raises_stays_out_of_apples_queue(apple):
 def test_a_stop_with_no_error_object_still_has_a_reason():
     assert msa.describe_stop_error(None) == "stopped by the system"
     assert msa.describe_stop_error("plain text") == "plain text"
+
+
+def test_the_delegate_class_loads_the_framework_itself(apple, monkeypatch):
+    """objc.protocolNamed("SCStreamDelegate") raises until the framework
+    module has been imported (macOS check 2026-12-18)."""
+    loaded = []
+    real_import = __import__
+
+    def _spy(name, *a, **k):
+        if name == "ScreenCaptureKit":
+            loaded.append(name)
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr("builtins.__import__", _spy)
+    msa._delegate_class()
+    assert loaded, "the delegate class must import ScreenCaptureKit"
+
+
+def test_a_stream_opened_while_the_recording_stops_writes_nothing(
+        native, quick_watch, tmp_path):
+    """stop() cannot see a stream a reopen is still opening. Its blocks
+    must not reach the queue after the writer has been told to close."""
+    cap = _capture(tmp_path)
+    cap.start()
+    first = native.instances[0]
+    first.on_block(np.zeros(480, dtype=np.float32))
+    cap.stop()
+    before = cap.get_capture_stats()["loopback_samples"]
+    first.on_block(np.full(480, 0.5, dtype=np.float32))
+    assert cap.get_capture_stats()["loopback_samples"] == before

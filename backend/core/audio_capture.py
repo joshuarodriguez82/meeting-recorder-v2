@@ -705,6 +705,7 @@ class AudioCapture:
         """Per-stream sample counts + overflow counts + sample rates.
         Read at stop_recording to compute sync-integrity metrics. Pure
         read of counters incremented in the callbacks — no side effects."""
+        from core.system_audio_watch import reason_token
         watch = getattr(self, "_loopback_watch", None)
         return {
             "mic_samples": self._mic_samples,
@@ -720,14 +721,17 @@ class AudioCapture:
             # The native macOS stream stopped delivering and was reopened
             # this many times; seconds with no system audio because of
             # it (an outage still open now included); and what macOS
-            # said, when it said anything. Zero / None on every other
+            # said, as a space-free token the event log keeps (the
+            # sentence is in backend.log). Zero / None on every other
             # path.
             "loopback_restarts": int(getattr(watch, "restarts", 0) or 0),
             "loopback_reopen_failures": int(
                 getattr(watch, "failures", 0) or 0),
             "loopback_lost_s": (watch.lost_s(time.monotonic())
                                 if watch is not None else 0.0),
-            "loopback_stop_reason": getattr(watch, "last_stop_reason", None),
+            "loopback_stop_reason": (
+                reason_token(watch.last_stop_reason)
+                if getattr(watch, "last_stop_reason", None) else None),
             "mic_sr": int(getattr(self, "actual_sr", SAMPLE_RATE) or SAMPLE_RATE),
             "loopback_sr": int(self._loopback_sr or SAMPLE_RATE),
             "mic_start_monotonic": self.mic_start_monotonic,
@@ -1021,8 +1025,9 @@ class AudioCapture:
         self._loopback_watch = watch
 
         def _on_block(gen: int, block: np.ndarray) -> None:
-            if gen != self._native_gen:
-                return  # a stream that has been replaced
+            if gen != self._native_gen or not self._running:
+                return  # a stream that was replaced, or a recording
+                        # that has stopped: the writer is closing
             now = time.monotonic()
             watch.block(now)
             if self.loopback_start_monotonic is None:
@@ -1040,14 +1045,15 @@ class AudioCapture:
             self._loopback_q_putter(block)
 
         def _on_stopped(gen: int, reason: str) -> None:
-            if gen != self._native_gen:
+            if gen != self._native_gen or not self._running:
                 return
             watch.stopped(reason)
             self._native_wake.set()
 
         def _open():
-            self._native_gen += 1
-            gen = self._native_gen
+            with self._native_lock:
+                self._native_gen += 1
+                gen = self._native_gen
             stream = ScreenCaptureAudio(
                 lambda block: _on_block(gen, block),
                 on_stopped=lambda reason: _on_stopped(gen, reason))
@@ -1103,6 +1109,9 @@ class AudioCapture:
                 old.stop()
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Old system audio stream did not close: {e}")
+        if not self._running:
+            return  # the recording stopped while the old stream closed
+        watch.opening(time.monotonic())
         try:
             new = self._open_native_loopback()
         except Exception as e:  # noqa: BLE001
@@ -1223,6 +1232,10 @@ class AudioCapture:
         with self._native_lock:
             native = getattr(self, "_native_loopback", None)
             self._native_loopback = None
+            # No stream now matches: one that a reopen in flight is
+            # about to start gets a newer number still, and its blocks
+            # are refused by the _running check until it is closed.
+            self._native_gen += 1
         if native is not None:
             _run_with_timeout(native.stop, 4.0, "system_audio.stop")
 

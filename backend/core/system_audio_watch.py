@@ -37,6 +37,7 @@ uncontended lock.
 
 from __future__ import annotations
 
+import re
 import threading
 from typing import Optional, Sequence
 
@@ -46,6 +47,22 @@ STALL_AFTER_S = 10.0
 #: Wait before each successive reopen attempt of one outage. The first
 #: is immediate; the last value repeats for as long as the outage lasts.
 RETRY_DELAYS_S = (0.0, 5.0, 15.0, 30.0, 60.0)
+
+
+def reason_token(reason: Optional[str]) -> str:
+    """A stop reason as the event log will keep it.
+
+    events.jsonl accepts space-free tokens only (utils/events.py), so
+    the sentence macOS gives would be stored as "<redacted:not-a-token>"
+    and the one fact the event exists to carry would be lost. The token
+    is the part before the description — error domain and code — with
+    whitespace joined: ``…SCStreamErrorDomain_-3821``. The full sentence
+    stays in backend.log.
+    """
+    head = str(reason or "").split(": ", 1)[0]
+    token = re.sub(r"[^A-Za-z0-9_.:+=\-]", "", re.sub(r"\s+", "_",
+                                                      head.strip()))
+    return token[-64:] or "stopped_by_system"
 
 
 class StreamWatch:
@@ -61,6 +78,7 @@ class StreamWatch:
         self._stop_reason: Optional[str] = None
         self._attempts = 0            # reopen attempts in this outage
         self._not_before = 0.0        # earliest time of the next attempt
+        self._opening_at: Optional[float] = None
         self._lost_s = 0.0            # outages that have ended
         #: Reopens that succeeded / attempts that failed, whole recording.
         self.restarts = 0
@@ -99,19 +117,34 @@ class StreamWatch:
                 return f"no system audio for {int(silent)} s"
             return None
 
+    def opening(self, now: float) -> None:
+        """A reopen is about to be attempted. Lets ``reopened`` tell a
+        block the new stream delivered from one that came before it."""
+        with self._lock:
+            self._opening_at = now
+
     def reopened(self, now: float, ok: bool) -> None:
         """A reopen was attempted."""
         with self._lock:
-            self._attempts += 1
-            delay = self._delays[min(self._attempts, len(self._delays) - 1)]
+            opening_at, self._opening_at = self._opening_at, None
             if ok:
                 self.restarts += 1
                 self._stop_reason = None
+                if (opening_at is not None
+                        and self._last_block_at >= opening_at):
+                    # The new stream delivered before its open returned.
+                    # block() has already closed the outage; counting an
+                    # attempt now would hold the next reopen back for a
+                    # full window if this stream died straight away.
+                    return
+            else:
+                self.failures += 1
+            self._attempts += 1
+            delay = self._delays[min(self._attempts, len(self._delays) - 1)]
+            if ok:
                 # A new stream gets a full stall window to deliver its
                 # first block before it is judged.
                 delay = max(delay, self._stall_after_s)
-            else:
-                self.failures += 1
             self._not_before = now + delay
 
     def lost_s(self, now: float) -> float:

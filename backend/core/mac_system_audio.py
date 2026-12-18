@@ -299,6 +299,10 @@ def _delegate_class():
     if _DELEGATE_CLASS is not None:
         return _DELEGATE_CLASS
     import objc
+    # The protocol is only registered once the framework is loaded:
+    # objc.protocolNamed("SCStreamDelegate") raises "does not exist"
+    # without this (checked on macOS, pyobjc ScreenCaptureKit 12.2.2).
+    import ScreenCaptureKit  # noqa: F401
     from Foundation import NSObject
 
     class MRSystemAudioDelegate(NSObject, protocols=[
