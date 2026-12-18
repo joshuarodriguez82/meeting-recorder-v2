@@ -9,10 +9,14 @@ The rules:
 
 - ``https://`` to any host.
 - ``http://`` only to this machine (``localhost``, ``127.0.0.0/8``,
-  ``::1``) or to an address on the user's own network (the private,
-  link-local and unique-local ranges). Local model servers such as
-  Ollama, LM Studio and vLLM speak plain HTTP, on this machine or on
-  another box in the same network. A host NAME over ``http://`` is
+  ``::1``) or to an address on the user's own network (the private
+  and unique-local ranges). Local model servers such as Ollama, LM
+  Studio and vLLM speak plain HTTP, on this machine or on another box
+  in the same network. Link-local addresses are NOT included:
+  ``169.254.169.254`` is the instance-metadata address on every large
+  cloud and answers plain HTTP with credentials, and nobody runs a
+  model server on an address they did not assign. A host NAME over
+  ``http://`` is
   refused unless it is ``localhost``: a name cannot be told apart from a
   public host without resolving it, and ``localhost.example.com`` is not
   localhost.
@@ -35,7 +39,7 @@ from urllib.parse import SplitResult, urlsplit
 #: Networks plain HTTP may reach: this machine and the user's own network.
 _CLEAR_TEXT_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-    "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
+    "::1/128", "fc00::/7",
 ))
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}

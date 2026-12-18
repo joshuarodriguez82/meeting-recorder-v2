@@ -1378,15 +1378,26 @@ def _stdlib_get_json(
     url: str, headers: Optional[dict] = None, timeout: float = 8.0,
 ) -> dict:
     """One-shot GET → JSON. Raises urllib.error.URLError / JSONDecodeError
-    on failure; caller logs + returns []."""
+    on failure; caller logs + returns [].
+
+    A redirect is NOT followed. The headers carry a provider's API key,
+    and urllib re-sends them to wherever a 3xx points, so an endpoint
+    that passed the base-URL check could hand the key to a host that
+    passed none of it. A 3xx surfaces as urllib.error.HTTPError, which
+    callers already treat as "no models"."""
     import json as _json
     import urllib.request as _urlreq
+
+    class _NoRedirect(_urlreq.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+            return None
 
     req = _urlreq.Request(
         _require_http_url(url),
         headers=headers or {"User-Agent": "MeetingRecorder/2"},
     )
-    with _urlreq.urlopen(req, timeout=timeout) as resp:  # nosec B310 — scheme checked above
+    opener = _urlreq.build_opener(_NoRedirect())
+    with opener.open(req, timeout=timeout) as resp:  # nosec B310 — scheme checked above
         return _json.loads(resp.read().decode("utf-8"))
 
 

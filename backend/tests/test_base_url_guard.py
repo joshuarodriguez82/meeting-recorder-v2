@@ -46,6 +46,15 @@ def test_accepted_base_urls(url):
     "http://api.example.com/v1",              # clear text to a named host
     "http://203.0.113.9/v1",                  # clear text to a public address
     "http://172.32.0.1/v1",                   # just outside 172.16/12
+    # Link-local is not "the user's own network": 169.254.169.254 is the
+    # instance metadata address on every large cloud, and it hands out
+    # credentials to whoever asks over plain HTTP.
+    "http://169.254.169.254/latest/meta-data/",
+    "http://[::ffff:169.254.169.254]/latest/meta-data/",
+    "http://169.254.10.20:11434/v1",
+    "http://[fe80::1]:11434/v1",
+    "http://0.0.0.0:8000/v1",                 # not an address to send to
+    "http://[::]:8000/v1",
     "ftp://api.example.com/v1",
     "file:///etc/hosts",
     "javascript:alert(1)",
@@ -231,3 +240,85 @@ def test_local_ollama_listing_still_works(monkeypatch):
     _, calls = _list_models(
         monkeypatch, dict(openai_base_url="http://localhost:11434/v1"))
     assert calls == [("ollama", "http://localhost:11434/v1", None)]
+
+
+# ── a redirect must not carry the key somewhere else ─────────────────
+#
+# The model-list fetch sends the stored API key in a header. urllib
+# follows a 3xx by default and re-sends the request headers to the new
+# address, so an endpoint that passed every check above could still
+# hand the key to a host that passed none of them.
+
+import http.server      # noqa: E402
+import threading        # noqa: E402
+import urllib.error     # noqa: E402
+
+
+def _serve(handler):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_the_model_list_fetch_does_not_follow_a_redirect(status):
+    seen = []
+
+    class _Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            body = b'{"data": []}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    target = _serve(_Target)
+
+    class _Redirect(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header(
+                "Location", f"http://127.0.0.1:{target.server_port}/models")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    first = _serve(_Redirect)
+    try:
+        with pytest.raises(urllib.error.HTTPError) as err:
+            server._stdlib_get_json(
+                f"http://127.0.0.1:{first.server_port}/v1/models",
+                headers={"x-api-key": "placeholder"})
+        assert err.value.code == status
+        assert seen == [], "the redirect target was contacted"
+    finally:
+        first.shutdown()
+        target.shutdown()
+
+
+def test_the_model_list_fetch_still_reads_a_direct_answer():
+    class _Models(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"data": [{"id": "m1"}]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = _serve(_Models)
+    try:
+        assert server._stdlib_get_json(
+            f"http://127.0.0.1:{srv.server_port}/v1/models") == {
+                "data": [{"id": "m1"}]}
+    finally:
+        srv.shutdown()
