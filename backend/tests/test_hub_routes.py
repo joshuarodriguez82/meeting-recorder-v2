@@ -1,0 +1,107 @@
+"""Context Hub routes used by the Clients screen's hub connection dialog."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from _app_import import import_app
+
+import_app()
+import server  # noqa: E402  (after import_app's env and stubs)
+from routers import hub as hub_routes  # noqa: E402
+from services import hub_push_service as hps  # noqa: E402
+
+
+class _Worker:
+    def __init__(self):
+        self.queued = []
+
+    def enqueue(self, session_id):
+        self.queued.append(session_id)
+
+
+def _hub_svc(tmp_path, monkeypatch, scopes):
+    """A real HubPushService with bindings written for ``scopes``, a token
+    present for each, and no network."""
+    store = {}
+    monkeypatch.setattr(hps.secrets, "get_secret", lambda k: store.get(k, ""))
+    svc = hps.HubPushService(tmp_path)
+    data = {}
+    for client, project in scopes:
+        scope = hps.scope_key(client, project)
+        data[scope] = {
+            "client": client, "project": project,
+            "hubUrl": "https://hub.example.com", "workspaceId": "ws-personal",
+            "projectId": "P-10", "enabled": True, "broken": False,
+            "pushed_sessions": ["old-1", "old-2"],
+            "pushed_items": {"old-1": {"session": "x", "tasks": ["a"], "memories": []}},
+        }
+        store[hps._TOKEN_KEY_FMT.format(scope=scope)] = "placeholder-token"
+    svc._write(data)
+    return svc
+
+
+ROWS = [
+    {"session_id": "s-alpha", "client": "Acme", "project": "Alpha", "has_summary": True},
+    {"session_id": "s-beta", "client": "acme", "project": "beta", "has_summary": True},
+    {"session_id": "s-none", "client": "acme", "project": "", "has_summary": True},
+    {"session_id": "s-raw", "client": "acme", "project": "beta", "has_summary": False},
+    {"session_id": "s-other", "client": "globex", "project": "alpha", "has_summary": True},
+]
+
+
+def _install(monkeypatch, hub_svc, worker):
+    monkeypatch.setattr(server, "svc", SimpleNamespace(
+        hub_push_svc=hub_svc, hub_push_worker=worker,
+        session_svc=SimpleNamespace(list_sessions=lambda: list(ROWS)),
+    ))
+
+
+def _sync(client, project=""):
+    return asyncio.run(hub_routes.hub_sync_scope(
+        hub_routes.HubScopeRequest(client=client, project=project)))
+
+
+def test_project_binding_queues_only_that_projects_processed_meetings(tmp_path, monkeypatch):
+    worker = _Worker()
+    _install(monkeypatch, _hub_svc(tmp_path, monkeypatch, [("acme", "beta")]), worker)
+    assert _sync("Acme", "Beta") == {"ok": True, "queued": 1}
+    assert worker.queued == ["s-beta"]
+
+
+def test_client_binding_skips_meetings_a_project_binding_claims(tmp_path, monkeypatch):
+    worker = _Worker()
+    hub = _hub_svc(tmp_path, monkeypatch, [("acme", ""), ("acme", "alpha")])
+    _install(monkeypatch, hub, worker)
+    assert _sync("acme")["queued"] == 2
+    assert sorted(worker.queued) == ["s-beta", "s-none"]
+
+
+def test_unbound_scope_is_refused(tmp_path, monkeypatch):
+    worker = _Worker()
+    _install(monkeypatch, _hub_svc(tmp_path, monkeypatch, [("acme", "beta")]), worker)
+    with pytest.raises(HTTPException) as exc:
+        _sync("globex")
+    assert exc.value.status_code == 409
+    assert worker.queued == []
+
+
+def test_bindings_list_reports_a_count_not_the_ledger(tmp_path, monkeypatch):
+    hub = _hub_svc(tmp_path, monkeypatch, [("acme", "beta")])
+    entry = hub.bindings_with_token_state()[hps.scope_key("acme", "beta")]
+    assert entry["pushed_count"] == 2
+    assert entry["token_present"] is True
+    assert "pushed_items" not in entry and "pushed_steps" not in entry
+
+
+def test_bindings_file_is_read_once_however_many_meetings(tmp_path, monkeypatch):
+    hub = _hub_svc(tmp_path, monkeypatch, [("acme", ""), ("acme", "alpha")])
+    reads = []
+    real_read = hub._read
+    monkeypatch.setattr(hub, "_read", lambda *a, **k: reads.append(1) or real_read(*a, **k))
+    _install(monkeypatch, hub, _Worker())
+    _sync("acme")
+    # One read for should_push, one for the scope map: not one per meeting.
+    assert len(reads) == 2

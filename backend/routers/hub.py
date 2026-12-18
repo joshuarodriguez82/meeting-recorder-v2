@@ -13,6 +13,8 @@ from services.hub_push_service import (
     HubPermanent,
     HubTransient,
     parse_connection,
+    resolve_scope_in,
+    scope_key,
 )
 
 routes = RouteTable()
@@ -100,6 +102,51 @@ async def hub_unbind(req: HubScopeRequest):
         (req.project or "").strip().lower(),
     )
     return {"ok": True, "existed": existed}
+
+
+@routes.post("/hub/sync-scope")
+async def hub_sync_scope(req: HubScopeRequest):
+    """Queue every processed meeting of a bound client or project for a
+    push, so binding an existing project brings its past meetings too.
+
+    The worker sends only what the hub does not already hold (see the
+    push ledger in hub_push_service), so running this twice is harmless.
+    """
+    svc = srv().svc
+    hub_svc = getattr(svc, "hub_push_svc", None)
+    worker = getattr(svc, "hub_push_worker", None)
+    if not (hub_svc and worker and svc.session_svc):
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    client = (req.client or "").strip().lower()
+    project = (req.project or "").strip().lower()
+    if not client:
+        raise HTTPException(status_code=400, detail="client is required")
+    if not await asyncio.to_thread(hub_svc.should_push, client, project):
+        raise HTTPException(
+            status_code=409,
+            detail="This client or project has no working Context Hub binding on this device.",
+        )
+    rows = await asyncio.to_thread(svc.session_svc.list_sessions)
+    # Read the bindings once; each meeting is then resolved in memory.
+    bindings = await asyncio.to_thread(hub_svc.bindings)
+    target = scope_key(client, project)
+    queued = 0
+    for row in rows or []:
+        if not row.get("has_summary"):
+            continue
+        if (row.get("client") or "").strip().lower() != client:
+            continue
+        row_project = (row.get("project") or "").strip().lower()
+        if project and row_project != project:
+            continue
+        # A client-level binding sends only meetings that no project-level
+        # binding of the same client claims.
+        scope, _ = resolve_scope_in(bindings, client, row_project)
+        if scope != target:
+            continue
+        worker.enqueue(row["session_id"])
+        queued += 1
+    return {"ok": True, "queued": queued}
 
 
 @routes.post("/hub/sync")

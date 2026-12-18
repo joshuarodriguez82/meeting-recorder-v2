@@ -7,6 +7,7 @@ import {
   type DocumentSkip,
 } from "@/lib/api";
 import { PortalSyncControls } from "@/components/portal-sync-controls";
+import { HubSyncControls } from "@/components/hub-sync-controls";
 import { isMerge, pluralMeetings } from "@/lib/client-admin";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -416,6 +417,12 @@ export function ClientsView({ sessions, onReload, onOpenSession }: Props) {
                   project={selectedProject}
                   mode="manage"
                 />
+              )}
+              {/* Context Hub can take a whole client or one project, so
+                  it shows as soon as a client is selected and follows the
+                  project chip when one is picked. */}
+              {selected && (
+                <HubSyncControls client={selected} project={selectedProject || ""} />
               )}
               {/* Renaming a project moved out of a header dialog and
                   into ManageProjectCard below, so it sits next to the
