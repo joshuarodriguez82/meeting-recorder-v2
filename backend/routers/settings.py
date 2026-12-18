@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from routers import RouteTable, srv
+from utils.endpoint_guard import llm_base_url_error
 
 routes = RouteTable()
 
@@ -257,6 +258,21 @@ async def save_settings(payload: SettingsDTO):
             ),
         )
 
+    # A base URL decides where transcript text and the stored key for
+    # that endpoint are sent. Checked before anything is written, so a
+    # refused value leaves the saved settings as they were. The rules
+    # are in utils/endpoint_guard.py.
+    for label, value in (
+        ("AI provider", payload.openai_base_url),
+        ("Live Co-Pilot", payload.live_openai_base_url),
+    ):
+        reason = llm_base_url_error((value or "").strip())
+        if reason:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{label} Base URL {reason}.",
+            )
+
     # Capture the previous launch_on_startup value BEFORE writing the new
     # one — we only call into the OS to install/remove the auto-launch
     # entry when it actually changes. Otherwise every Save Settings click
@@ -318,7 +334,7 @@ async def save_settings(payload: SettingsDTO):
         retention_unprocessed_days=payload.retention_unprocessed_days,
         ai_provider=payload.ai_provider or "anthropic",
         openai_api_key=payload.openai_api_key,
-        openai_base_url=payload.openai_base_url,
+        openai_base_url=(payload.openai_base_url or "").strip(),
         live_transcription_enabled=payload.live_transcription_enabled,
         auto_screenshot_interval_minutes=payload.auto_screenshot_interval_minutes,
         silence_warn_min=max(0, payload.silence_warn_min),
