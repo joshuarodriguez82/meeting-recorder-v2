@@ -129,24 +129,36 @@ class SpeakerProfileService:
         The defaults keep the post-stop behaviour unchanged."""
         if not self._profiles:
             return None
+        if not np.all(np.isfinite(embedding)):
+            return None
         best: Optional[Tuple[SpeakerProfile, float]] = None
-        runner_up = -1.0
+        scored: List[Tuple[SpeakerProfile, float]] = []
         with self._lock:
             for p in self._profiles:
                 if allow is not None and not allow(p):
                     continue
                 stored = np.asarray(p.embedding, dtype=np.float32)
-                if stored.shape != embedding.shape:
-                    continue  # different model dimensionality — skip
+                if stored.shape != embedding.shape or not np.all(np.isfinite(stored)):
+                    continue  # different dimensionality or corrupt — skip
                 sim = float(np.dot(embedding, stored))
+                if not np.isfinite(sim):
+                    continue
+                scored.append((p, sim))
                 if best is None or sim > best[1]:
-                    if best is not None:
-                        runner_up = max(runner_up, best[1])
                     best = (p, sim)
-                else:
-                    runner_up = max(runner_up, sim)
         if best is None or best[1] < threshold:
             return None
+        # Runner-up is the highest-scoring profile belonging to a
+        # DIFFERENT person, so two saved profiles for the same display
+        # name do not withhold that person's own name.
+        best_key = (best[0].display_name or "").strip().casefold()
+        runner_up = -1.0
+        for p, sim in scored:
+            if p is best[0]:
+                continue
+            if best_key and (p.display_name or "").strip().casefold() == best_key:
+                continue
+            runner_up = max(runner_up, sim)
         if margin > 0.0 and best[1] - runner_up < margin:
             logger.info(
                 f"Profile match withheld: best {best[1]:.3f} beats the "

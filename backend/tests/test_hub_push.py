@@ -78,7 +78,7 @@ def fake_secrets(monkeypatch):
     # overrides urlopen with a custom handler.
     def _default_personal(req, timeout=None):
         return _rpc_ok("Workspace `ws-personal` | personal | visibility: private")
-    monkeypatch.setattr(hps.urllib.request, "urlopen", _default_personal)
+    monkeypatch.setattr(hps, "_open_url", _default_personal)
     return fk
 
 
@@ -127,7 +127,7 @@ def _patch_http(monkeypatch, handler):
         })
         return handler(req, payload)
 
-    monkeypatch.setattr(hps.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(hps, "_open_url", fake_urlopen)
     return calls
 
 

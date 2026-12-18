@@ -34,21 +34,34 @@ def _api_routes(app):
             and getattr(r, "path_regex", None) is not None]
 
 
+def _ws_routes(app):
+    return [r for r in app.routes
+            if getattr(r, "path", None) and not getattr(r, "methods", None)
+            and getattr(r, "path_regex", None) is not None
+            and r.__class__.__name__.endswith("WebSocketRoute")]
+
+
 def shadowed_routes(app) -> list:
     """[(later_route, earlier_route_that_wins), ...] for every route that
-    an earlier route with an overlapping method would answer instead."""
+    an earlier route with an overlapping method (or WebSocket path) would
+    answer instead, including duplicate same-path same-method routes."""
     routes = _api_routes(app)
     found = []
     for j, later in enumerate(routes):
         url = _sample_url(later.path)
         for earlier in routes[:j]:
-            if earlier.path == later.path:
-                continue  # same path, different methods: not shadowing
             if not (set(earlier.methods) & set(later.methods)):
                 continue
             if earlier.path_regex.match(url):
                 found.append((f"{sorted(later.methods)} {later.path}",
                               earlier.path))
+                break
+    ws_routes = _ws_routes(app)
+    for j, later in enumerate(ws_routes):
+        url = _sample_url(later.path)
+        for earlier in ws_routes[:j]:
+            if earlier.path_regex.match(url):
+                found.append((f"['WS'] {later.path}", earlier.path))
                 break
     return found
 

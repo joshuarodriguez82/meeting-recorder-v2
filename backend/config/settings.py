@@ -36,6 +36,11 @@ def _user_data_dir() -> Path:
         included in Time Machine backups (good for transcripts/sessions)
         but not in iCloud Drive sync.
     """
+    override = (os.getenv("MEETING_RECORDER_DATA_DIR") or "").strip()
+    if override:
+        d = Path(override)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
     if os.name == "nt":
         base = (os.getenv("LOCALAPPDATA")
                 or os.getenv("APPDATA")
@@ -117,6 +122,11 @@ def _resolve_env_path() -> Path:
     the dev fallback, rather than defaulting to a fresh install.
     """
     candidates = []
+    override = (os.getenv("MEETING_RECORDER_DATA_DIR") or "").strip()
+    if override:
+        d = Path(override)
+        d.mkdir(parents=True, exist_ok=True)
+        return d / "config.env"
     if os.name == "nt":
         for var in ("LOCALAPPDATA", "APPDATA", "USERPROFILE"):
             v = os.getenv(var)

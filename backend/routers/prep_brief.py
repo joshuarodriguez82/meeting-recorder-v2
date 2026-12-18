@@ -211,8 +211,14 @@ async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
             query=req.subject or "",
         )
         if hub_ctx:
+            from core.copilot_context import frame_hub_context
+
             parts.append(
-                "### Project context from AI Context Hub\n" + hub_ctx
+                frame_hub_context(
+                    hub_ctx,
+                    max_chars=0,
+                    heading="### Project context from AI Context Hub",
+                )
             )
 
     prior_notes = "\n\n---\n\n".join(parts)

@@ -390,7 +390,8 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         hub_svc = getattr(svc, "hub_push_svc", None)
                         hub_worker = getattr(svc, "hub_push_worker", None)
                         if (hub_svc and hub_worker
-                                and hub_svc.should_push(
+                                and await asyncio.to_thread(
+                                    hub_svc.should_push,
                                     fresh.client, fresh.project or "")):
                             hub_worker.enqueue(session_id)
                 except Exception as e:

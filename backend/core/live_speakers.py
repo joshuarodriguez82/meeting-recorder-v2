@@ -160,6 +160,9 @@ PROFILE_NAME_THRESHOLD = 0.88
 # When the invite IS known, set_max_speakers() replaces this with the
 # attendee count (see RecordingService.set_live_roster).
 MAX_LIVE_SPEAKERS = 6
+# Upper bound for invite-derived caps (set_live_roster) so large all-hands
+# invites stay bounded while 10-person meetings keep every speaker seat.
+MAX_ROSTER_SPEAKERS = 10
 
 # ── New-speaker probation ────────────────────────────────────────────
 #
@@ -439,7 +442,7 @@ class LiveSpeakerTracker:
                     # gets treated as not confident enough — see the
                     # asymmetry note at the top of this module.
                     sim = -1.0
-                if sim >= self._profile_name_threshold:
+                if name and sim >= self._profile_name_threshold:
                     # Bind the name to a centroid. Returning it without
                     # one left the same person's SHORT clips — which
                     # never reach this lookup — to be matched against
@@ -455,6 +458,9 @@ class LiveSpeakerTracker:
                     logger.info(
                         "Live speaker name withheld: no room under the "
                         f"cap of {self._max_speakers}")
+                    self._stats["at_cap"] += 1
+                    self._last_label = None
+                    return None
                 else:
                     logger.debug(
                         f"Live profile match '{name}' at {sim:.3f} is below "
@@ -478,8 +484,10 @@ class LiveSpeakerTracker:
         if raw is None:
             return None
         emb = np.asarray(raw, dtype=np.float32).reshape(-1)
+        if not np.all(np.isfinite(emb)):
+            return None
         norm = float(np.linalg.norm(emb))
-        if norm < 1e-8:
+        if not np.isfinite(norm) or norm < 1e-8:
             return None
         return emb / norm
 
@@ -546,7 +554,7 @@ class LiveSpeakerTracker:
             return None, True
         mean = first + second
         norm = float(np.linalg.norm(mean))
-        if norm < 1e-8:
+        if not np.isfinite(norm) or norm < 1e-8:
             return None, False
         return mean / norm, False
 
@@ -592,9 +600,14 @@ class LiveSpeakerTracker:
                         self._centroids[keep] = mean / norm
                     self._counts[keep] = ck + cd
                     self._seconds[keep] += self._seconds[drop]
+                    keep_desc = (
+                        self._labels[keep]
+                        if self._is_generic(self._labels[keep])
+                        else "a saved voice"
+                    )
                     logger.info(
                         f"Live speakers merged: {self._labels[drop]} → "
-                        f"{self._labels[keep]} (centroid similarity "
+                        f"{keep_desc} (centroid similarity "
                         f"{sim:.3f} ≥ {self._consolidate_threshold})")
                     self._stats["merged"] += 1
                     self._rename(self._labels[drop], self._labels[keep])
@@ -609,7 +622,7 @@ class LiveSpeakerTracker:
 
     def _match_or_create(
         self, embedding: np.ndarray, duration_s: float,
-    ) -> str:
+    ) -> Optional[str]:
         """Pick a label for one embedded utterance.
 
         Field report 2026-08-11: the decision order here is the whole
@@ -628,16 +641,21 @@ class LiveSpeakerTracker:
             if sim > best_sim:
                 best_idx, best_sim = i, sim
 
-        # Stickiness: among candidates within STICKY_MARGIN of the best
-        # score, prefer whoever was already talking. Real calls are runs
-        # of consecutive turns, not per-sentence alternation, so a
-        # near-tie should resolve toward continuity rather than flipping
-        # the label mid-thought. A clearly better different-speaker
-        # match (outside the margin) still wins, so this can't pin the
-        # transcript to one label forever.
-        if self._last_label is not None and best_idx >= 0:
+        raw_best_sim = best_sim
+
+        # Stickiness: among candidates that already clear the match bar
+        # and are within STICKY_MARGIN of the best score, prefer whoever
+        # was already talking. Real calls are runs of consecutive turns,
+        # not per-sentence alternation, so a near-tie should resolve
+        # toward continuity rather than flipping the label mid-thought.
+        # Restricting stickiness to scores >= _match_threshold prevents
+        # lowering best_sim below _match_threshold (dropping a valid
+        # match) or below _new_speaker_threshold (spawning a phantom).
+        if (self._last_label is not None and best_idx >= 0
+                and best_sim >= self._match_threshold):
             for i, sim in enumerate(sims):
                 if (self._labels[i] == self._last_label
+                        and sim >= self._match_threshold
                         and sim >= best_sim - self._sticky_margin):
                     best_idx, best_sim = i, sim
                     break
@@ -661,7 +679,7 @@ class LiveSpeakerTracker:
         # no centroids at all yet, which is trivially "clearly
         # different" — the first real speaker of the meeting.
         clearly_different = (best_idx < 0) or (
-            best_sim < self._new_speaker_threshold)
+            raw_best_sim < self._new_speaker_threshold)
 
         if not clearly_different:
             # The ambiguous band (between the create and match bars):
