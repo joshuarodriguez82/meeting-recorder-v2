@@ -295,21 +295,58 @@ class HubPushService:
         self._rpc_ids = itertools.count(1)
 
     def _session_lock(self, key: str) -> threading.Lock:
+        if not key:
+            return threading.Lock()
         with self._session_locks_guard:
             lock = self._session_locks.get(key)
             if lock is None:
+                if len(self._session_locks) >= 256:
+                    for k in [
+                        k for k, lk in list(self._session_locks.items())
+                        if not lk.locked()
+                    ]:
+                        self._session_locks.pop(k, None)
                 lock = threading.Lock()
                 self._session_locks[key] = lock
             return lock
 
     # ── persistence ──────────────────────────────────────────────────
 
-    def _read(self, *, raise_on_error: bool = False) -> Dict[str, Any]:
+    def _quarantine_corrupt_file(self) -> Optional[Path]:
+        """Move a corrupt bindings JSON file aside so bind/unbind can recover."""
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dest = self._path.with_name(f"{self._path.name}.corrupt-{stamp}")
+        try:
+            self._path.replace(dest)
+            return dest
+        except OSError:
+            return None
+
+    def _read(
+        self,
+        *,
+        raise_on_error: bool = False,
+        recover_corrupt: bool = False,
+    ) -> Dict[str, Any]:
         try:
             return json.loads(self._path.read_text(encoding="utf-8")) or {}
         except FileNotFoundError:
             return {}
-        except (json.JSONDecodeError, OSError) as e:
+        except json.JSONDecodeError as e:
+            if recover_corrupt:
+                moved = self._quarantine_corrupt_file()
+                logger.warning(
+                    f"context hub bindings corrupt ({e}); moved aside to "
+                    f"{moved or 'discarded'} and starting fresh"
+                )
+                return {}
+            if raise_on_error:
+                raise
+            logger.warning(
+                f"context hub bindings unreadable ({e}); treating as none"
+            )
+            return {}
+        except OSError as e:
             if raise_on_error:
                 raise
             logger.warning(
@@ -387,12 +424,14 @@ class HubPushService:
             wk = verified_kind
 
         scope = scope_key(client_key, project_key)
-        if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
-            raise RuntimeError(
-                "the OS keychain rejected the Context Hub token; binding was not created"
-            )
         with self._lock:
-            data = self._read(raise_on_error=True)
+            # Read (and quarantine if corrupt) BEFORE writing the keychain so
+            # a read/permission error never leaves an orphaned keychain token.
+            data = self._read(raise_on_error=True, recover_corrupt=True)
+            if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
+                raise RuntimeError(
+                    "the OS keychain rejected the Context Hub token; binding was not created"
+                )
             existing = data.get(scope) or {}
             same_target = (
                 (existing.get("hubUrl") or "").strip().rstrip("/") == hub_url
@@ -431,9 +470,9 @@ class HubPushService:
 
     def unbind(self, client_key: str, project_key: str = "") -> bool:
         scope = scope_key(client_key, project_key)
-        secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), "")
         with self._lock:
-            data = self._read(raise_on_error=True)
+            data = self._read(raise_on_error=True, recover_corrupt=True)
+            secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), "")
             existed = scope in data
             data.pop(scope, None)
             self._write(data)
@@ -689,8 +728,7 @@ class HubPushService:
     def push_session(self, session: Any, *, force: bool = False) -> Dict[str, Any]:
         """Push one processed session's structured outcomes to Context Hub."""
         sid = (getattr(session, "session_id", "") or "").strip()
-        lock_key = sid or f"__anon__:{id(session)}"
-        with self._session_lock(lock_key):
+        with self._session_lock(sid):
             return self._push_session_locked(session, sid=sid, force=force)
 
     def _push_session_locked(

@@ -306,7 +306,7 @@ class _RecordingHandles:
 
     capture: Any
     live_transcriber: Any
-    speaker_tracker: Any
+    speaker_stats: Optional[dict]
     wav_writer: Any
     mic_path: Optional[str]
     loopback_path: Optional[str]
@@ -448,7 +448,6 @@ class RecordingService:
             since the user is on the invite but not on the far-end
             stream;
           * saved voices may lend their names only to people on it."""
-        from core.live_speakers import MAX_LIVE_SPEAKERS
         from core.speaker_roster import head_count, roster_names
 
         count = head_count(attendees, organizer)
@@ -456,7 +455,7 @@ class RecordingService:
             self._live_roster = None
             return
         self._live_roster = roster_names(attendees, organizer)
-        capped = min(count, MAX_LIVE_SPEAKERS)
+        capped = min(count, 10)
         live = self._live_transcriber
         tracker = live.speaker_tracker if live is not None else None
         setter = getattr(tracker, "set_max_speakers", None)
@@ -824,13 +823,21 @@ class RecordingService:
         # Same rule, every other per-recording field. Taken BEFORE
         # `_recording` goes False: from the next line on, a new meeting
         # may start and overwrite all of these. See _RecordingHandles.
+        _trk = (
+            self._live_transcriber.speaker_tracker
+            if self._live_transcriber is not None else None
+        )
+        _stats_fn = getattr(_trk, "stats", None)
+        _snap_stats = None
+        if _stats_fn is not None:
+            try:
+                _snap_stats = dict(_stats_fn())
+            except Exception as e:
+                logger.debug(f"[stop] live speaker stats snapshot failed: {e}")
         own = _RecordingHandles(
             capture=self._capture,
             live_transcriber=self._live_transcriber,
-            speaker_tracker=(
-                self._live_transcriber.speaker_tracker
-                if self._live_transcriber is not None else None
-            ),
+            speaker_stats=_snap_stats,
             wav_writer=self._wav_writer,
             mic_path=self._wav_temp_path,
             loopback_path=getattr(self, "_loopback_temp_path", None),
@@ -899,13 +906,14 @@ class RecordingService:
                 logger.warning(f"[stop] live transcriber raised: {e}")
             # One line per recording on how the live speaker tracker
             # decided: the evidence a "too many speakers" report needs,
-            # in counts only (events.jsonl carries no names).
-            tracker = own.speaker_tracker
-            stats_fn = getattr(tracker, "stats", None)
-            if stats_fn is not None and session is not None:
+            # in counts only (events.jsonl carries no names). Uses the
+            # dict snapshotted at the top of stop_recording so a
+            # back-to-back start_recording() resetting the tracker
+            # cannot zero out or mix this meeting's counts.
+            if own.speaker_stats is not None and session is not None:
                 try:
                     events.emit(events.LIVE_SPEAKERS, session.session_id,
-                                **stats_fn())
+                                **own.speaker_stats)
                 except Exception as e:
                     logger.debug(f"[stop] live speaker stats not logged: {e}")
             logger.info(

@@ -775,7 +775,10 @@ class LiveTranscriber:
         about the voice and dilute a short clip's embedding."""
         lb = loopback_source if loopback_source is not None else self._loopback
         trk = tracker if tracker is not None else self._speaker_tracker
-        if (source is not lb or trk is None
+        # If a newer recording has already started and replaced
+        # self._loopback, this worker is a tail flush from the previous
+        # recording: skip assign() so it cannot pollute the reset tracker.
+        if (source is not lb or self._loopback is not lb or trk is None
                 or len(audio) == 0 or not pending):
             return None
         sr = source.sr
