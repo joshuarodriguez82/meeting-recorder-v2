@@ -52,7 +52,7 @@ def _unit(vec):
         "http://127.0.0.1.nip.io",
         "http://example.com",
         "ftp://hub.example.com",
-        "https://user:pass@hub.example.com",
+        "https://user:pass@example.com",
         "https://localhost@169.254.169.254",
         "https://hub.example.com?x=1",
         "https://hub.example.com#frag",

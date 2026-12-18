@@ -62,16 +62,13 @@ os.environ["MEETING_RECORDER_DATA_DIR"] = str(SUITE_DATA_DIR)
 
 
 def _cleanup_sandbox() -> None:
+    import contextlib
     import logging
-    try:
+    with contextlib.suppress(Exception):
         from utils import crash_log
         crash_log.disable_crash_logging()
-    except Exception:
-        pass
-    try:
+    with contextlib.suppress(Exception):
         logging.shutdown()
-    except Exception:
-        pass
     shutil.rmtree(SUITE_SANDBOX, ignore_errors=True)
 
 
