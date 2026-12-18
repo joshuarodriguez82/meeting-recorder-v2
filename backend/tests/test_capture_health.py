@@ -572,3 +572,41 @@ def test_the_frontend_fixture_is_what_the_endpoint_sends(tmp_path,
     assert sorted(fixture) == sorted(body)
     assert fixture["capture_warning_code"] == body["capture_warning_code"]
     assert fixture["is_recording"] == body["is_recording"]
+
+
+# ── System audio that dropped out for PART of a meeting ─────────────
+#
+# Field data 2026-12-18: 496 s of system audio in a 1890 s recording.
+# Some arrived, so missing_system_audio_warning had nothing to say.
+
+def test_a_long_dropout_is_stated_on_the_session():
+    from core.capture_health import (
+        PARTIAL_LOSS_PREFIX, partial_system_audio_warning)
+    w = partial_system_audio_warning(system_lost_s=1394.0)
+    assert w.startswith(PARTIAL_LOSS_PREFIX)
+    assert "23 minutes" in w
+    assert "microphone was captured throughout" in w
+
+
+def test_a_dropout_under_ninety_seconds_is_given_in_seconds():
+    from core.capture_health import partial_system_audio_warning
+    assert "45 seconds" in partial_system_audio_warning(system_lost_s=45.2)
+
+
+def test_a_reopen_that_worked_at_once_is_not_worth_a_warning():
+    from core.capture_health import partial_system_audio_warning
+    assert partial_system_audio_warning(system_lost_s=12.0) is None
+    assert partial_system_audio_warning(system_lost_s=0.0) is None
+
+
+def test_the_summarizer_is_told_a_stretch_is_one_sided_not_the_whole():
+    from core.capture_health import (
+        one_sided_transcript_note, partial_system_audio_warning)
+    partial = one_sided_transcript_note(
+        partial_system_audio_warning(system_lost_s=1394.0))
+    whole = one_sided_transcript_note(missing_system_audio_warning(
+        system_configured=True, system_samples=0, system_open_error=None))
+    assert "for part of this meeting" in partial
+    assert "gap in the recording" in partial
+    assert "for part of this meeting" not in whole
+    assert partial != whole

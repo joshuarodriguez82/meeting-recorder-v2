@@ -232,6 +232,41 @@ def missing_system_audio_warning(
             "items cover your side of the conversation only.")
 
 
+#: How a session warning for a PARTIAL loss begins. The summarizer note
+#: below tells the two cases apart by it, so the wording lives here once.
+PARTIAL_LOSS_PREFIX = ("Other participants were not recorded for part of "
+                       "this meeting")
+
+#: A dropout shorter than this is not worth a line on the session: a
+#: reopen that works costs about the stall window and the user loses a
+#: sentence, not the other side of the conversation.
+PARTIAL_LOSS_MIN_S = 30.0
+
+
+def _spoken_duration(seconds: float) -> str:
+    if seconds < 90:
+        return f"{int(round(seconds))} seconds"
+    return f"{int(round(seconds / 60.0))} minutes"
+
+
+def partial_system_audio_warning(*, system_lost_s: float) -> Optional[str]:
+    """The line a SESSION carries when system audio dropped out for part
+    of it, or None.
+
+    Field data 2026-12-18: system audio stopped 496 s into a 1890 s
+    recording. Some had arrived, so the "never recorded" warning above
+    said nothing, and the session read as a meeting in which the other
+    side fell silent after eight minutes.
+    """
+    lost = float(system_lost_s or 0.0)
+    if lost < PARTIAL_LOSS_MIN_S:
+        return None
+    return (f"{PARTIAL_LOSS_PREFIX} — system audio dropped out for about "
+            f"{_spoken_duration(lost)}. Your microphone was captured "
+            "throughout, so the transcript, summary and action items are "
+            "missing the other side of the conversation for that stretch.")
+
+
 def one_sided_transcript_note(capture_warning: Optional[str]) -> str:
     """Context for the summarizer when the other participants were not
     recorded, or "" when nothing is missing.
@@ -245,6 +280,17 @@ def one_sided_transcript_note(capture_warning: Optional[str]) -> str:
     """
     if not (capture_warning or "").strip():
         return ""
+    if capture_warning.strip().startswith(PARTIAL_LOSS_PREFIX):
+        return ("RECORDING LIMITATION (stated by the app, not the user): "
+                "the other participants' audio dropped out for part of "
+                "this meeting, so for that stretch the transcript is "
+                "only the user's side of the conversation. A long run of "
+                "the user speaking with no replies is a gap in the "
+                "recording, not agreement or silence from the others; do "
+                "not attribute decisions or commitments to other people "
+                "from that stretch unless the user's own words state "
+                "them, and where it matters, say that part of the other "
+                "side was not recorded.")
     return ("RECORDING LIMITATION (stated by the app, not the user): the "
             "other participants' audio was not captured — this transcript "
             "is only the user's side of the conversation. Do not present "

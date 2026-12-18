@@ -121,15 +121,45 @@ def describe_start_error(error: object) -> str:
     return f"System audio could not be started: {text or 'unknown error'}"
 
 
+def describe_stop_error(error: object) -> str:
+    """What macOS said when it ended a running stream: domain, code and
+    its own description, in one short line for the log and the event."""
+    if error is None:
+        return "stopped by the system"
+
+    def _call(name):
+        value = getattr(error, name, None)
+        try:
+            return value() if callable(value) else value
+        except Exception:  # noqa: BLE001
+            return None
+
+    domain, code = _call("domain"), _call("code")
+    text = _call("localizedDescription") or str(error)
+    head = " ".join(str(v) for v in (domain, code) if v not in (None, ""))
+    line = f"{head}: {text}" if head and text else (head or str(text))
+    return (line.strip() or "stopped by the system")[:200]
+
+
 class ScreenCaptureAudio:
     """System audio via ScreenCaptureKit. ``on_block(mono_float32)`` is
     called from a ScreenCaptureKit queue for every buffer; keep it fast.
+
+    ``on_stopped(reason)`` is called when macOS ends the stream on its
+    own. A stream can end mid-recording for reasons the app does not
+    control, and without a delegate macOS cannot say so: buffers simply
+    stop (field data 2026-12-18, 23 minutes of a meeting recorded
+    microphone-only with nothing in the log). The caller reopens; this
+    class only reports.
     """
 
-    def __init__(self, on_block: Callable[[np.ndarray], None]):
+    def __init__(self, on_block: Callable[[np.ndarray], None],
+                 on_stopped: Optional[Callable[[str], None]] = None):
         self._on_block = on_block
+        self._on_stopped = on_stopped
         self._stream = None
         self._output = None
+        self._delegate = None
         self.samplerate = SAMPLE_RATE
 
     def start(self, timeout_s: float = 10.0) -> None:
@@ -171,8 +201,21 @@ class ScreenCaptureAudio:
 
         self._output = _output_class().alloc().init()
         self._output.on_block = self._on_block
+        # SCStream does not retain its delegate, so it is held here for
+        # the life of the stream. Best-effort: a delegate that cannot be
+        # built must not cost the recording its system audio — the
+        # caller's stall watch still notices a stream that goes quiet.
+        self._delegate = None
+        if self._on_stopped is not None:
+            try:
+                self._delegate = _delegate_class().alloc().init()
+                self._delegate.on_stopped = self._on_stopped
+            except Exception as e:  # noqa: BLE001
+                self._delegate = None
+                logger.warning("System audio stop notices unavailable "
+                               f"(delegate could not be built): {e}")
         stream = SCK.SCStream.alloc().initWithFilter_configuration_delegate_(
-            filt, cfg, None)
+            filt, cfg, self._delegate)
         ok, err = stream.addStreamOutput_type_sampleHandlerQueue_error_(
             self._output, SCK.SCStreamOutputTypeAudio, None, None)
         if not ok:
@@ -204,6 +247,7 @@ class ScreenCaptureAudio:
         if not done.wait(timeout_s):
             logger.warning("System audio did not stop in time — abandoning")
         self._output = None
+        self._delegate = None
 
 
 _OUTPUT_CLASS = None
@@ -224,6 +268,7 @@ def _output_class():
     class MRSystemAudioOutput(NSObject, protocols=[
             objc.protocolNamed("SCStreamOutput")]):
         on_block = None
+        skipped = 0
 
         def stream_didOutputSampleBuffer_ofType_(self, stream, sbuf, kind):
             if kind != SCK.SCStreamOutputTypeAudio or self.on_block is None:
@@ -231,10 +276,48 @@ def _output_class():
             try:
                 self.on_block(_sample_buffer_to_mono(CoreMedia, sbuf))
             except Exception as e:  # noqa: BLE001
-                logger.debug(f"System audio buffer skipped: {e}")
+                # Never raise into Apple's queue. But a buffer that
+                # cannot be read is audio that reached no file, so it is
+                # counted and said — at 1, 10, 100 and every 1000th, not
+                # per buffer.
+                self.skipped += 1
+                if self.skipped in (1, 10, 100) or self.skipped % 1000 == 0:
+                    logger.warning("System audio buffer skipped "
+                                   f"(total={self.skipped}): {e}")
 
     _OUTPUT_CLASS = MRSystemAudioOutput
     return _OUTPUT_CLASS
+
+
+_DELEGATE_CLASS = None
+
+
+def _delegate_class():
+    """The SCStreamDelegate that hears macOS end the stream. Defined
+    once per process, for the same reason as the output class."""
+    global _DELEGATE_CLASS
+    if _DELEGATE_CLASS is not None:
+        return _DELEGATE_CLASS
+    import objc
+    from Foundation import NSObject
+
+    class MRSystemAudioDelegate(NSObject, protocols=[
+            objc.protocolNamed("SCStreamDelegate")]):
+        on_stopped = None
+
+        def stream_didStopWithError_(self, stream, error):
+            reason = describe_stop_error(error)
+            logger.warning(f"System audio stream ended by macOS: {reason}")
+            callback = self.on_stopped
+            if callback is None:
+                return
+            try:
+                callback(reason)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"System audio stop notice not handled: {e}")
+
+    _DELEGATE_CLASS = MRSystemAudioDelegate
+    return _DELEGATE_CLASS
 
 
 def _sample_buffer_to_mono(CoreMedia, sbuf) -> np.ndarray:
