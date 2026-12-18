@@ -103,8 +103,33 @@ def _open_url(req: urllib.request.Request, timeout: float):
     )
 
 
-def _item_fingerprint(*parts: str) -> str:
+def _legacy_item_fingerprint(*parts: str) -> str:
+    """Fingerprint written by builds before the push ledger (title, owner
+    and due joined). Read only, to migrate an interrupted push."""
     raw = "\x1f".join((p or "").strip().lower() for p in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+_FP_SPACE_RE = re.compile(r"\s+")
+
+
+def _item_fingerprint(text: str) -> str:
+    """Identity of one pushed task or decision: its text, case, spacing and
+    trailing punctuation ignored. Owner and due date are left out on
+    purpose, so a re-processed meeting that only changes who owns an item
+    or when it is due does not create a second hub task for it."""
+    norm = _FP_SPACE_RE.sub(" ", (text or "").strip().lower()).rstrip(" .;:!,")
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+def _payload_fingerprint(args: Dict[str, Any]) -> str:
+    """What a session record says, ignoring the order of its list fields,
+    so items that only moved around do not count as a change."""
+    canon = {
+        k: sorted(str(x) for x in v) if isinstance(v, list) else v
+        for k, v in args.items()
+    }
+    raw = json.dumps(canon, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -444,6 +469,9 @@ class HubPushService:
             existing_steps = (
                 dict(existing.get("pushed_steps") or {}) if same_target else {}
             )
+            existing_items = (
+                dict(existing.get("pushed_items") or {}) if same_target else {}
+            )
             data[scope] = {
                 "client": client_key.strip().lower(),
                 "project": (project_key or "").strip().lower(),
@@ -462,6 +490,7 @@ class HubPushService:
                 "last_push_result": None,
                 "pushed_sessions": existing_pushed[-_MAX_PUSHED_HISTORY:],
                 "pushed_steps": existing_steps,
+                "pushed_items": existing_items,
             }
             self._write(data)
             entry = dict(data[scope])
@@ -549,6 +578,8 @@ class HubPushService:
                     if session_id not in pushed:
                         pushed.append(session_id)
                     b["pushed_sessions"] = pushed[-_MAX_PUSHED_HISTORY:]
+                    # The legacy in-flight record is folded into
+                    # pushed_items by the push itself.
                     steps = dict(b.get("pushed_steps") or {})
                     steps.pop(session_id, None)
                     b["pushed_steps"] = steps
@@ -557,8 +588,11 @@ class HubPushService:
     def _save_step_progress(
         self, scope: str, session_id: str, progress: Dict[str, Any]
     ) -> None:
-        """Persist per-step progress so a 503 mid-push never duplicates
-        already-created session/task/memory records on retry."""
+        """Persist what has been sent for one session after every call, and
+        keep it after the push completes. A retry after a 503 mid-push, a
+        forced re-sync and a re-processed meeting all read this ledger, so
+        none of them creates a second hub record for something already sent.
+        """
         if not session_id:
             return
         with self._lock:
@@ -566,14 +600,87 @@ class HubPushService:
             b = data.get(scope)
             if not b:
                 return
-            steps = dict(b.get("pushed_steps") or {})
-            steps[session_id] = {
-                "session": bool(progress.get("session")),
-                "tasks": list(progress.get("tasks") or []),
-                "memories": list(progress.get("memories") or []),
+            items = dict(b.get("pushed_items") or {})
+            items.pop(session_id, None)  # re-insert: newest last
+            items[session_id] = {
+                "session": str(progress.get("session") or ""),
+                "tasks": [str(x) for x in progress.get("tasks") or []],
+                "memories": [str(x) for x in progress.get("memories") or []],
             }
-            b["pushed_steps"] = steps
+            while len(items) > _MAX_PUSHED_HISTORY:
+                items.pop(next(iter(items)))
+            b["pushed_items"] = items
             self._write(data)
+
+    @staticmethod
+    def _ledger_for(
+        binding: Dict[str, Any],
+        sid: str,
+        *,
+        session_fp: str,
+        open_items: List[Any],
+        decisions: List[Any],
+    ) -> Dict[str, Any]:
+        """What the hub already holds for this session.
+
+        Read from ``pushed_items``. A session pushed by an earlier build
+        has no entry there: when it is listed in ``pushed_sessions`` every
+        current item is taken as already sent (the earlier build sent them
+        all and kept no per-item record), and an interrupted push's
+        ``pushed_steps`` entry is mapped onto the current items.
+        """
+        entry = (binding.get("pushed_items") or {}).get(sid) if sid else None
+        if isinstance(entry, dict):
+            return {
+                "session": str(entry.get("session") or ""),
+                "tasks": [str(x) for x in entry.get("tasks") or []],
+                "memories": [str(x) for x in entry.get("memories") or []],
+            }
+
+        task_fps = [_item_fingerprint(getattr(i, "text", "")) for i in open_items]
+        mem_fps = [
+            _item_fingerprint(
+                (getattr(d, "title", "") or "").strip()
+                or (getattr(d, "decided", "") or "")
+            )
+            for d in decisions
+        ]
+        if sid and sid in (binding.get("pushed_sessions") or []):
+            return {"session": session_fp, "tasks": task_fps, "memories": mem_fps}
+
+        steps = (binding.get("pushed_steps") or {}).get(sid) if sid else None
+        if not isinstance(steps, dict):
+            return {"session": "", "tasks": [], "memories": []}
+
+        def _mapped(done: List[Any], fps: List[str], legacy: List[str]) -> List[str]:
+            out: List[str] = []
+            for mark in done or []:
+                if isinstance(mark, int) and 0 <= mark < len(fps):
+                    out.append(fps[mark])
+                elif isinstance(mark, str) and mark in legacy:
+                    out.append(fps[legacy.index(mark)])
+            return out
+
+        legacy_tasks = [
+            _legacy_item_fingerprint(
+                (getattr(i, "text", "") or "").strip(),
+                (getattr(i, "owner", "") or "").strip(),
+                (getattr(i, "due", None) or "").strip(),
+            )
+            for i in open_items
+        ]
+        legacy_mems = [
+            _legacy_item_fingerprint(
+                (getattr(d, "title", "") or "").strip(),
+                (getattr(d, "decided", "") or "").strip(),
+            )
+            for d in decisions
+        ]
+        return {
+            "session": session_fp if steps.get("session") else "",
+            "tasks": _mapped(steps.get("tasks"), task_fps, legacy_tasks),
+            "memories": _mapped(steps.get("memories"), mem_fps, legacy_mems),
+        }
 
     # ── MCP JSON-RPC transport ───────────────────────────────────────
 
@@ -745,7 +852,57 @@ class HubPushService:
                 binding.get("broken_reason") or "binding marked broken"
             )
 
-        if not force and sid and sid in (binding.get("pushed_sessions") or []):
+        ws_id = (binding.get("workspaceId") or "").strip()
+        proj_id = (binding.get("projectId") or "").strip()
+        if not ws_id or not proj_id:
+            raise HubPermanent("Context Hub binding is missing workspaceId or projectId")
+
+        open_items = [
+            item for item in (getattr(session, "action_items_struct", None) or [])
+            if (getattr(item, "status", "open") or "open").lower() == "open"
+            and (getattr(item, "text", "") or "").strip()
+        ][:_MAX_TASKS_PER_SESSION]
+        valid_decs = [
+            dec for dec in (getattr(session, "decisions_struct", None) or [])
+            if (getattr(dec, "title", "") or "").strip()
+            or (getattr(dec, "decided", "") or "").strip()
+        ][:_MAX_MEMORIES_PER_SESSION]
+
+        session_args = _build_session_payload(session, ws_id, proj_id)
+        session_fp = _payload_fingerprint(session_args)
+        progress = self._ledger_for(
+            binding, sid,
+            session_fp=session_fp, open_items=open_items, decisions=valid_decs,
+        )
+
+        # The session record goes once. A forced sync sends it again only
+        # when what it would say has changed (the meeting was re-processed);
+        # an automatic push never re-records a meeting the hub already has.
+        send_session = not progress["session"] or (
+            force and progress["session"] != session_fp
+        )
+        new_tasks = []
+        seen = set(progress["tasks"])
+        for item in open_items:
+            fp = _item_fingerprint(getattr(item, "text", ""))
+            if fp not in seen:
+                seen.add(fp)
+                new_tasks.append((fp, item))
+        new_decs = []
+        seen = set(progress["memories"])
+        for dec in valid_decs:
+            fp = _item_fingerprint(
+                (getattr(dec, "title", "") or "").strip()
+                or (getattr(dec, "decided", "") or "")
+            )
+            if fp not in seen:
+                seen.add(fp)
+                new_decs.append((fp, dec))
+
+        if not (send_session or new_tasks or new_decs):
+            # Nothing the hub lacks. Record the migrated ledger so the next
+            # push does not have to work it out again.
+            self._save_step_progress(scope, sid, progress)
             return {
                 "skipped": True,
                 "reason": "already_pushed",
@@ -766,43 +923,20 @@ class HubPushService:
                 "no Context Hub token on this device — paste the connection block once to push from it"
             )
 
-        ws_id = (binding.get("workspaceId") or "").strip()
-        proj_id = (binding.get("projectId") or "").strip()
-        if not ws_id or not proj_id:
-            raise HubPermanent("Context Hub binding is missing workspaceId or projectId")
-
-        raw_progress = (
-            {} if force else dict((binding.get("pushed_steps") or {}).get(sid) or {})
-        )
-        progress: Dict[str, Any] = {
-            "session": bool(raw_progress.get("session")),
-            "tasks": list(raw_progress.get("tasks") or []),
-            "memories": list(raw_progress.get("memories") or []),
-        }
-
         session_pushed = False
-        if not progress["session"]:
-            session_args = _build_session_payload(session, ws_id, proj_id)
+        if send_session:
             self._call_mcp_tool(
                 hub_url, token, "record_session", session_args, scope=scope
             )
-            progress["session"] = True
+            progress["session"] = session_fp
             session_pushed = True
             self._save_step_progress(scope, sid, progress)
 
         tasks_created = 0
-        open_items = [
-            item for item in (getattr(session, "action_items_struct", None) or [])
-            if (getattr(item, "status", "open") or "open").lower() == "open"
-            and (getattr(item, "text", "") or "").strip()
-        ][:_MAX_TASKS_PER_SESSION]
-        for idx, item in enumerate(open_items):
+        for fp, item in new_tasks:
             title = (getattr(item, "text", "") or "").strip()
             owner = (getattr(item, "owner", "") or "").strip()
             due = (getattr(item, "due", None) or "").strip()
-            fp = _item_fingerprint(title, owner, due)
-            if fp in progress["tasks"] or idx in progress["tasks"]:
-                continue
             task_args: Dict[str, Any] = {
                 "workspace_id": ws_id,
                 "project_id": proj_id,
@@ -825,18 +959,10 @@ class HubPushService:
             self._save_step_progress(scope, sid, progress)
 
         memories_created = 0
-        valid_decs = [
-            dec for dec in (getattr(session, "decisions_struct", None) or [])
-            if (getattr(dec, "title", "") or "").strip()
-            or (getattr(dec, "decided", "") or "").strip()
-        ][:_MAX_MEMORIES_PER_SESSION]
-        for idx, dec in enumerate(valid_decs):
+        for fp, dec in new_decs:
             title = (getattr(dec, "title", "") or "").strip()
             decided = (getattr(dec, "decided", "") or "").strip()
             rationale = (getattr(dec, "rationale", "") or "").strip()
-            fp = _item_fingerprint(title, decided)
-            if fp in progress["memories"] or idx in progress["memories"]:
-                continue
             body_parts = [p for p in (decided, f"Rationale: {rationale}" if rationale else "") if p]
             body = "\n".join(body_parts) or title
             mem_args: Dict[str, Any] = {
@@ -862,7 +988,7 @@ class HubPushService:
         return {
             "skipped": False,
             "session_id": sid,
-            "session_pushed": session_pushed or progress["session"],
+            "session_pushed": session_pushed,
             "tasks_created": tasks_created,
             "memories_created": memories_created,
         }
