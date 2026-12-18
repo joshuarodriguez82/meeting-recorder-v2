@@ -84,6 +84,22 @@ def scope_key(client_key: str, project_key: str = "") -> str:
 _LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
+def resolve_scope_in(
+    data: Dict[str, Any], client_key: str, project_key: str = ""
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """The binding a (client, project) pair pushes to, from an already-read
+    bindings map: the exact project binding, else the client-level one."""
+    if (project_key or "").strip():
+        exact = scope_key(client_key, project_key)
+        if exact in data:
+            return exact, data[exact]
+    if (client_key or "").strip():
+        client_only = scope_key(client_key, "")
+        if client_only in data:
+            return client_only, data[client_only]
+    return None, None
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Refuse HTTP 3xx redirects so Authorization headers are never
     forwarded to a different host or downgraded to plaintext HTTP."""
@@ -514,15 +530,7 @@ class HubPushService:
         """Look up exact (client, project) binding, falling back to client-level."""
         with self._lock:
             data = self._read()
-        if (project_key or "").strip():
-            exact = scope_key(client_key, project_key)
-            if exact in data:
-                return exact, data[exact]
-        if (client_key or "").strip():
-            client_only = scope_key(client_key, "")
-            if client_only in data:
-                return client_only, data[client_only]
-        return None, None
+        return resolve_scope_in(data, client_key, project_key)
 
     def binding_for(
         self, client_key: str, project_key: str = ""

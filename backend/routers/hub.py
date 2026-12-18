@@ -13,6 +13,7 @@ from services.hub_push_service import (
     HubPermanent,
     HubTransient,
     parse_connection,
+    resolve_scope_in,
     scope_key,
 )
 
@@ -126,6 +127,9 @@ async def hub_sync_scope(req: HubScopeRequest):
             detail="This client or project has no working Context Hub binding on this device.",
         )
     rows = await asyncio.to_thread(svc.session_svc.list_sessions)
+    # Read the bindings once; each meeting is then resolved in memory.
+    bindings = await asyncio.to_thread(hub_svc.bindings)
+    target = scope_key(client, project)
     queued = 0
     for row in rows or []:
         if not row.get("has_summary"):
@@ -137,8 +141,8 @@ async def hub_sync_scope(req: HubScopeRequest):
             continue
         # A client-level binding sends only meetings that no project-level
         # binding of the same client claims.
-        scope, _ = await asyncio.to_thread(hub_svc._resolve_scope, client, row_project)
-        if scope != scope_key(client, project):
+        scope, _ = resolve_scope_in(bindings, client, row_project)
+        if scope != target:
             continue
         worker.enqueue(row["session_id"])
         queued += 1

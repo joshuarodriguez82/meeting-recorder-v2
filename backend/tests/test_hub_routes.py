@@ -94,3 +94,14 @@ def test_bindings_list_reports_a_count_not_the_ledger(tmp_path, monkeypatch):
     assert entry["pushed_count"] == 2
     assert entry["token_present"] is True
     assert "pushed_items" not in entry and "pushed_steps" not in entry
+
+
+def test_bindings_file_is_read_once_however_many_meetings(tmp_path, monkeypatch):
+    hub = _hub_svc(tmp_path, monkeypatch, [("acme", ""), ("acme", "alpha")])
+    reads = []
+    real_read = hub._read
+    monkeypatch.setattr(hub, "_read", lambda *a, **k: reads.append(1) or real_read(*a, **k))
+    _install(monkeypatch, hub, _Worker())
+    _sync("acme")
+    # One read for should_push, one for the scope map: not one per meeting.
+    assert len(reads) == 2
