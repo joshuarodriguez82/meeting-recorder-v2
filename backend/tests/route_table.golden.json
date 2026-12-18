@@ -1,984 +1,165 @@
 [
- [
-  "/audio/devices",
-  [
-   "GET"
-  ]
- ],
- [
-  "/audio/probe-mic",
-  [
-   "POST"
-  ]
- ],
- [
-  "/audio/sync-risk",
-  [
-   "GET"
-  ]
- ],
- [
-  "/auto-record/blocklist",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/auto-record/blocklist",
-  [
-   "GET"
-  ]
- ],
- [
-  "/auto-record/blocklist",
-  [
-   "POST"
-  ]
- ],
- [
-  "/auto-record/blocklist/patterns",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/auto-record/blocklist/patterns",
-  [
-   "POST"
-  ]
- ],
- [
-  "/briefing/extension-import",
-  [
-   "POST"
-  ]
- ],
- [
-  "/briefing/import",
-  [
-   "POST"
-  ]
- ],
- [
-  "/briefing/signin",
-  [
-   "POST"
-  ]
- ],
- [
-  "/briefing/sync",
-  [
-   "POST"
-  ]
- ],
- [
-  "/briefing/today",
-  [
-   "GET"
-  ]
- ],
- [
-  "/briefing/{date}",
-  [
-   "GET"
-  ]
- ],
- [
-  "/briefing/{date}/actions/{action_id}",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/calendar/available",
-  [
-   "GET"
-  ]
- ],
- [
-  "/calendar/capture-diagnostics",
-  [
-   "GET"
-  ]
- ],
- [
-  "/calendar/meeting-detail",
-  [
-   "GET"
-  ]
- ],
- [
-  "/calendar/today",
-  [
-   "GET"
-  ]
- ],
- [
-  "/calendar/upcoming",
-  [
-   "GET"
-  ]
- ],
- [
-  "/clients/config",
-  [
-   "GET"
-  ]
- ],
- [
-  "/clients/config/{client_name}",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/clients/suggest-tagging",
-  [
-   "POST"
-  ]
- ],
- [
-  "/clients/{client_name}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/clients/{client_name}/export-status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/clients/{client_name}/knowledge",
-  [
-   "GET"
-  ]
- ],
- [
-  "/clients/{client_name}/knowledge/reindex",
-  [
-   "POST"
-  ]
- ],
- [
-  "/clients/{client_name}/projects/rename",
-  [
-   "POST"
-  ]
- ],
- [
-  "/clients/{client_name}/projects/{project_name}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/clients/{client_name}/reconcile",
-  [
-   "POST"
-  ]
- ],
- [
-  "/clients/{client_name}/rename",
-  [
-   "POST"
-  ]
- ],
- [
-  "/commitments",
-  [
-   "GET"
-  ]
- ],
- [
-  "/commitments/{commitment_id}",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/copilot/meeting-types",
-  [
-   "GET"
-  ]
- ],
- [
-  "/copilot/meeting-types/{name}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/copilot/meeting-types/{name}",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/copilot/meeting-types/{name}/reset",
-  [
-   "POST"
-  ]
- ],
- [
-  "/copilot/modes",
-  [
-   "GET"
-  ]
- ],
- [
-  "/copilot/modes/{name}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/copilot/modes/{name}",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/copilot/modes/{name}/reset",
-  [
-   "POST"
-  ]
- ],
- [
-  "/diagnostics",
-  [
-   "GET"
-  ]
- ],
- [
-  "/diagnostics/export",
-  [
-   "POST"
-  ]
- ],
- [
-  "/diagnostics/export/preview",
-  [
-   "GET"
-  ]
- ],
- [
-  "/diagnostics/llm-test",
-  [
-   "POST"
-  ]
- ],
- [
-  "/docs",
-  [
-   "GET",
-   "HEAD"
-  ]
- ],
- [
-  "/docs/oauth2-redirect",
-  [
-   "GET",
-   "HEAD"
-  ]
- ],
- [
-  "/engagements/known-statuses",
-  [
-   "GET"
-  ]
- ],
- [
-  "/engagements/{client}/export",
-  [
-   "POST"
-  ]
- ],
- [
-  "/engagements/{client}/overlay",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/engagements/{client}/register",
-  [
-   "GET"
-  ]
- ],
- [
-  "/extension/info",
-  [
-   "GET"
-  ]
- ],
- [
-  "/extension/install",
-  [
-   "POST"
-  ]
- ],
- [
-  "/ghost-sessions",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/ghost-sessions",
-  [
-   "GET"
-  ]
- ],
- [
-  "/gpu/install",
-  [
-   "POST"
-  ]
- ],
- [
-  "/gpu/status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/health",
-  [
-   "GET"
-  ]
- ],
- [
-  "/hub/bind",
-  [
-   "POST"
-  ]
- ],
- [
-  "/hub/bindings",
-  [
-   "GET"
-  ]
- ],
- [
-  "/hub/sync",
-  [
-   "POST"
-  ]
- ],
- [
-  "/hub/unbind",
-  [
-   "POST"
-  ]
- ],
- [
-  "/insights/summary",
-  [
-   "GET"
-  ]
- ],
- [
-  "/integrations/mcp/clients",
-  [
-   "GET"
-  ]
- ],
- [
-  "/integrations/mcp/clients/{client_id}",
-  [
-   "POST"
-  ]
- ],
- [
-  "/integrations/mcp/install",
-  [
-   "POST"
-  ]
- ],
- [
-  "/integrations/mcp/status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/item-status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/models/free",
-  [
-   "GET"
-  ]
- ],
- [
-  "/models/load",
-  [
-   "POST"
-  ]
- ],
- [
-  "/openapi.json",
-  [
-   "GET",
-   "HEAD"
-  ]
- ],
- [
-  "/owners/aliases",
-  [
-   "GET"
-  ]
- ],
- [
-  "/owners/aliases",
-  [
-   "POST"
-  ]
- ],
- [
-  "/owners/aliases/{alias_id}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/owners/aliases/{alias_id}",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/owners/suggestions",
-  [
-   "GET"
-  ]
- ],
- [
-  "/owners/suggestions/reject",
-  [
-   "POST"
-  ]
- ],
- [
-  "/portal/bind",
-  [
-   "POST"
-  ]
- ],
- [
-  "/portal/bindings",
-  [
-   "GET"
-  ]
- ],
- [
-  "/portal/sync",
-  [
-   "POST"
-  ]
- ],
- [
-  "/portal/unbind",
-  [
-   "POST"
-  ]
- ],
- [
-  "/prep-brief",
-  [
-   "POST"
-  ]
- ],
- [
-  "/prep-brief/auto",
-  [
-   "GET"
-  ]
- ],
- [
-  "/prep-brief/auto/pending",
-  [
-   "GET"
-  ]
- ],
- [
-  "/prep-brief/auto/{key}/notified",
-  [
-   "POST"
-  ]
- ],
- [
-  "/prep-brief/from-meeting",
-  [
-   "POST"
-  ]
- ],
- [
-  "/providers/available-models",
-  [
-   "GET"
-  ]
- ],
- [
-  "/qa/inline-stream",
-  [
-   "POST"
-  ]
- ],
- [
-  "/qa/stream",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/auto-status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/copilot/ask",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/copilot/history",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/copilot/hot-tick",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/copilot/items/{item_id}",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/copilot/pause",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/copilot/save",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/copilot/state",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/copilot/tick",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/notes",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/notes",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/recording/recap",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/recap",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/screenshot",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/screenshot/dir",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/screenshots/{index}",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/start",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/stop",
-  [
-   "POST"
-  ]
- ],
- [
-  "/recording/transcript/history",
-  [
-   "GET"
-  ]
- ],
- [
-  "/recording/transcript/stream",
-  [
-   "GET"
-  ]
- ],
- [
-  "/redoc",
-  [
-   "GET",
-   "HEAD"
-  ]
- ],
- [
-  "/retention/cleanup",
-  [
-   "POST"
-  ]
- ],
- [
-  "/retention/stats",
-  [
-   "GET"
-  ]
- ],
- [
-  "/search/index/backfill",
-  [
-   "POST"
-  ]
- ],
- [
-  "/search/index/status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/search/semantic",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/archive-status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/archive/sync",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/diagnostics",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/import",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/unprocessed",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/{session_id}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/sessions/{session_id}",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/{session_id}",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/sessions/{session_id}/action-items",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/audio",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/{session_id}/catch-up",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/decisions",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/embed",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/export",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/extract-commitments",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/follow_up_drafts",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/item-status",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/{session_id}/item-status",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/sessions/{session_id}/process",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/process_full",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/requirements",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/screenshots/{index}",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/{session_id}/speakers/merge",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/speakers/merge-suggestions",
-  [
-   "GET"
-  ]
- ],
- [
-  "/sessions/{session_id}/speakers/{speaker_id}",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/sessions/{session_id}/speakers/{speaker_id}/confirm",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/speakers/{speaker_id}/reject",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/structured",
-  [
-   "POST"
-  ]
- ],
- [
-  "/sessions/{session_id}/summarize",
-  [
-   "POST"
-  ]
- ],
- [
-  "/settings",
-  [
-   "GET"
-  ]
- ],
- [
-  "/settings",
-  [
-   "POST"
-  ]
- ],
- [
-  "/settings/copilot-active",
-  [
-   "POST"
-  ]
- ],
- [
-  "/settings/live-copilot",
-  [
-   "POST"
-  ]
- ],
- [
-  "/speaker-profiles",
-  [
-   "GET"
-  ]
- ],
- [
-  "/speaker-profiles/merge",
-  [
-   "POST"
-  ]
- ],
- [
-  "/speaker-profiles/{profile_id}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/speaker-profiles/{profile_id}",
-  [
-   "PATCH"
-  ]
- ],
- [
-  "/system/open-folder",
-  [
-   "POST"
-  ]
- ],
- [
-  "/tags/apply",
-  [
-   "POST"
-  ]
- ],
- [
-  "/templates",
-  [
-   "GET"
-  ]
- ],
- [
-  "/templates/{name}",
-  [
-   "DELETE"
-  ]
- ],
- [
-  "/templates/{name}",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/templates/{name}/reset",
-  [
-   "POST"
-  ]
- ],
- [
-  "/terminology",
-  [
-   "GET"
-  ]
- ],
- [
-  "/terminology",
-  [
-   "PUT"
-  ]
- ],
- [
-  "/terminology/reset",
-  [
-   "POST"
-  ]
- ]
+{"path": "/openapi.json", "methods": ["GET", "HEAD"], "name": "openapi", "status_code": null, "tags": [], "include_in_schema": false, "response_model": null},
+{"path": "/docs", "methods": ["GET", "HEAD"], "name": "swagger_ui_html", "status_code": null, "tags": [], "include_in_schema": false, "response_model": null},
+{"path": "/docs/oauth2-redirect", "methods": ["GET", "HEAD"], "name": "swagger_ui_redirect", "status_code": null, "tags": [], "include_in_schema": false, "response_model": null},
+{"path": "/redoc", "methods": ["GET", "HEAD"], "name": "redoc_html", "status_code": null, "tags": [], "include_in_schema": false, "response_model": null},
+{"path": "/health", "methods": ["GET"], "name": "health", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/models/free", "methods": ["GET"], "name": "get_free_models", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/providers/available-models", "methods": ["GET"], "name": "get_provider_available_models", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/settings", "methods": ["GET"], "name": "get_settings", "status_code": null, "tags": [], "include_in_schema": true, "response_model": "SettingsDTO"},
+{"path": "/settings", "methods": ["POST"], "name": "save_settings", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/gpu/status", "methods": ["GET"], "name": "gpu_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/gpu/install", "methods": ["POST"], "name": "gpu_install", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/audio/devices", "methods": ["GET"], "name": "get_audio_devices", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/audio/probe-mic", "methods": ["POST"], "name": "probe_mic", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/audio/sync-risk", "methods": ["GET"], "name": "get_audio_sync_risk", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/calendar/today", "methods": ["GET"], "name": "get_calendar_today", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/calendar/upcoming", "methods": ["GET"], "name": "get_calendar_upcoming", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/calendar/available", "methods": ["GET"], "name": "calendar_available", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/calendar/meeting-detail", "methods": ["GET"], "name": "calendar_meeting_detail", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/models/load", "methods": ["POST"], "name": "trigger_model_load", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/status", "methods": ["GET"], "name": "recording_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": "RecordingStatus"},
+{"path": "/recording/start", "methods": ["POST"], "name": "start_recording", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/auto-status", "methods": ["GET"], "name": "recording_auto_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/auto-record/blocklist", "methods": ["GET"], "name": "get_auto_record_blocklist", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/auto-record/blocklist", "methods": ["POST"], "name": "add_auto_record_blocklist", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/auto-record/blocklist", "methods": ["DELETE"], "name": "remove_auto_record_blocklist", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/auto-record/blocklist/patterns", "methods": ["POST"], "name": "add_auto_record_blocklist_pattern", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/auto-record/blocklist/patterns", "methods": ["DELETE"], "name": "remove_auto_record_blocklist_pattern", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/screenshot/dir", "methods": ["GET"], "name": "get_screenshot_dir", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/screenshot", "methods": ["POST"], "name": "attach_screenshot", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/screenshots/{index}", "methods": ["GET"], "name": "get_active_recording_screenshot", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/transcript/stream", "methods": ["GET"], "name": "stream_live_transcript", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/tick", "methods": ["POST"], "name": "copilot_tick", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/hot-tick", "methods": ["POST"], "name": "copilot_hot_tick", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/state", "methods": ["GET"], "name": "copilot_state", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/items/{item_id}", "methods": ["POST"], "name": "copilot_set_item", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/pause", "methods": ["POST"], "name": "copilot_pause", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/ask", "methods": ["POST"], "name": "copilot_ask", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/settings/live-copilot", "methods": ["POST"], "name": "set_live_copilot_enabled", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/transcript/history", "methods": ["GET"], "name": "get_transcript_history", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/history", "methods": ["GET"], "name": "get_copilot_history", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/copilot/save", "methods": ["POST"], "name": "save_copilot_suggestion", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/recap", "methods": ["POST"], "name": "recording_recap", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/recap", "methods": ["GET"], "name": "recording_recap_latest", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/notes", "methods": ["GET"], "name": "recording_notes", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/notes", "methods": ["PUT"], "name": "save_recording_notes", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/recording/stop", "methods": ["POST"], "name": "stop_recording", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions", "methods": ["GET"], "name": "list_sessions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/diagnostics", "methods": ["GET"], "name": "sessions_diagnostics", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/unprocessed", "methods": ["GET"], "name": "unprocessed_sessions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/archive-status", "methods": ["GET"], "name": "get_archive_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/archive/sync", "methods": ["POST"], "name": "sync_archive", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}", "methods": ["GET"], "name": "get_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}", "methods": ["DELETE"], "name": "delete_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/audio", "methods": ["GET"], "name": "get_session_audio", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/screenshots/{index}", "methods": ["GET"], "name": "get_session_screenshot", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}", "methods": ["PATCH"], "name": "patch_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/speakers/{speaker_id}", "methods": ["PATCH"], "name": "rename_speaker", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/speakers/{speaker_id}/confirm", "methods": ["POST"], "name": "confirm_speaker_match", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/speakers/{speaker_id}/reject", "methods": ["POST"], "name": "reject_speaker_match", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/speakers/merge-suggestions", "methods": ["GET"], "name": "suggest_speaker_merges", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/speakers/merge", "methods": ["POST"], "name": "merge_session_speakers", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/speaker-profiles", "methods": ["GET"], "name": "list_speaker_profiles", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/speaker-profiles/{profile_id}", "methods": ["PATCH"], "name": "rename_speaker_profile", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/speaker-profiles/{profile_id}", "methods": ["DELETE"], "name": "delete_speaker_profile", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/speaker-profiles/merge", "methods": ["POST"], "name": "merge_speaker_profiles", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/tags/apply", "methods": ["POST"], "name": "bulk_tag_sessions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/suggest-tagging", "methods": ["POST"], "name": "suggest_tagging", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/config", "methods": ["GET"], "name": "get_client_configs", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/config/{client_name}", "methods": ["PUT"], "name": "put_client_config", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/rename", "methods": ["POST"], "name": "rename_client", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}", "methods": ["DELETE"], "name": "delete_client", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/projects/rename", "methods": ["POST"], "name": "rename_project", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/projects/{project_name}", "methods": ["DELETE"], "name": "delete_project", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/export-status", "methods": ["GET"], "name": "get_client_export_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/reconcile", "methods": ["POST"], "name": "reconcile_client_exports", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/knowledge/reindex", "methods": ["POST"], "name": "reindex_client_knowledge", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/clients/{client_name}/knowledge", "methods": ["GET"], "name": "get_client_knowledge_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/export", "methods": ["POST"], "name": "export_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/system/open-folder", "methods": ["POST"], "name": "open_folder", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/import", "methods": ["POST"], "name": "import_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/catch-up", "methods": ["POST"], "name": "make_catch_up", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/process", "methods": ["POST"], "name": "process_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/summarize", "methods": ["POST"], "name": "summarize_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/action-items", "methods": ["POST"], "name": "action_items", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/requirements", "methods": ["POST"], "name": "requirements", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/decisions", "methods": ["POST"], "name": "decisions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/structured", "methods": ["POST"], "name": "structured", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/engagements/{client}/register", "methods": ["GET"], "name": "engagement_register", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/engagements/{client}/overlay", "methods": ["PUT"], "name": "engagement_overlay_put", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/engagements/known-statuses", "methods": ["GET"], "name": "engagement_known_statuses", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/engagements/{client}/export", "methods": ["POST"], "name": "engagement_export", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/portal/bindings", "methods": ["GET"], "name": "portal_bindings", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/portal/bind", "methods": ["POST"], "name": "portal_bind", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/portal/unbind", "methods": ["POST"], "name": "portal_unbind", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/portal/sync", "methods": ["POST"], "name": "portal_sync", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/hub/bindings", "methods": ["GET"], "name": "hub_bindings", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/hub/bind", "methods": ["POST"], "name": "hub_bind", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/hub/unbind", "methods": ["POST"], "name": "hub_unbind", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/hub/sync", "methods": ["POST"], "name": "hub_sync", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/process_full", "methods": ["POST"], "name": "process_full", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/follow_up_drafts", "methods": ["POST"], "name": "create_follow_up_drafts", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/search/semantic", "methods": ["POST"], "name": "semantic_search", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/search/index/status", "methods": ["GET"], "name": "search_index_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/embed", "methods": ["POST"], "name": "embed_session", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/search/index/backfill", "methods": ["POST"], "name": "search_index_backfill", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/commitments", "methods": ["GET"], "name": "list_commitments", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/commitments/{commitment_id}", "methods": ["PATCH"], "name": "update_commitment", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/extract-commitments", "methods": ["POST"], "name": "extract_session_commitments", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/owners/aliases", "methods": ["GET"], "name": "list_owner_aliases", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/owners/aliases", "methods": ["POST"], "name": "create_owner_alias", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/owners/aliases/{alias_id}", "methods": ["PATCH"], "name": "update_owner_alias", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/owners/aliases/{alias_id}", "methods": ["DELETE"], "name": "delete_owner_alias", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/owners/suggestions", "methods": ["GET"], "name": "get_owner_suggestions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/owners/suggestions/reject", "methods": ["POST"], "name": "reject_owner_suggestion", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/insights/summary", "methods": ["GET"], "name": "insights_summary", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/item-status", "methods": ["GET"], "name": "list_all_item_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/item-status", "methods": ["GET"], "name": "get_item_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/sessions/{session_id}/item-status", "methods": ["PATCH"], "name": "patch_item_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/qa/stream", "methods": ["POST"], "name": "qa_stream", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/qa/inline-stream", "methods": ["POST"], "name": "qa_inline_stream", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/prep-brief/from-meeting", "methods": ["POST"], "name": "prep_brief_from_meeting", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/prep-brief", "methods": ["POST"], "name": "prep_brief", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/retention/stats", "methods": ["GET"], "name": "retention_stats", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/retention/cleanup", "methods": ["POST"], "name": "retention_cleanup", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/ghost-sessions", "methods": ["GET"], "name": "list_ghost_sessions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/ghost-sessions", "methods": ["DELETE"], "name": "delete_ghost_sessions", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/templates", "methods": ["GET"], "name": "get_templates", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/templates/{name}", "methods": ["PUT"], "name": "put_template", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/templates/{name}", "methods": ["DELETE"], "name": "delete_template", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/templates/{name}/reset", "methods": ["POST"], "name": "reset_template", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/modes", "methods": ["GET"], "name": "get_copilot_modes", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/modes/{name}", "methods": ["PUT"], "name": "put_copilot_mode", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/modes/{name}", "methods": ["DELETE"], "name": "delete_copilot_mode", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/modes/{name}/reset", "methods": ["POST"], "name": "reset_copilot_mode", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/meeting-types", "methods": ["GET"], "name": "get_copilot_meeting_types", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/meeting-types/{name}", "methods": ["PUT"], "name": "put_copilot_meeting_type", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/meeting-types/{name}", "methods": ["DELETE"], "name": "delete_copilot_meeting_type", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/copilot/meeting-types/{name}/reset", "methods": ["POST"], "name": "reset_copilot_meeting_type", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/settings/copilot-active", "methods": ["POST"], "name": "set_copilot_active", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/import", "methods": ["POST"], "name": "import_daily_briefing", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/extension-import", "methods": ["POST"], "name": "import_briefing_from_extension", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/calendar/capture-diagnostics", "methods": ["GET"], "name": "calendar_capture_diagnostics", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/extension/info", "methods": ["GET"], "name": "extension_info", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/extension/install", "methods": ["POST"], "name": "install_extension_files", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/integrations/mcp/status", "methods": ["GET"], "name": "mcp_status", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/integrations/mcp/install", "methods": ["POST"], "name": "mcp_install", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/integrations/mcp/clients", "methods": ["GET"], "name": "mcp_clients", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/integrations/mcp/clients/{client_id}", "methods": ["POST"], "name": "mcp_client_install", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/today", "methods": ["GET"], "name": "get_today_briefing", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/{date}", "methods": ["GET"], "name": "get_briefing_by_date", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/{date}/actions/{action_id}", "methods": ["PATCH"], "name": "patch_briefing_action", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/signin", "methods": ["POST"], "name": "signin_to_outlook_web", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/briefing/sync", "methods": ["POST"], "name": "sync_briefing_from_outlook_web", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/terminology", "methods": ["GET"], "name": "get_terminology", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/terminology", "methods": ["PUT"], "name": "put_terminology", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/terminology/reset", "methods": ["POST"], "name": "reset_terminology", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/diagnostics", "methods": ["GET"], "name": "get_diagnostics", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/diagnostics/export/preview", "methods": ["GET"], "name": "diagnostics_export_preview", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/diagnostics/export", "methods": ["POST"], "name": "diagnostics_export", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/diagnostics/llm-test", "methods": ["POST"], "name": "diagnose_llm_connection", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/prep-brief/auto", "methods": ["GET"], "name": "get_auto_prep_briefs", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/prep-brief/auto/pending", "methods": ["GET"], "name": "get_pending_auto_prep_briefs", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null},
+{"path": "/prep-brief/auto/{key}/notified", "methods": ["POST"], "name": "mark_auto_prep_brief_notified", "status_code": null, "tags": [], "include_in_schema": true, "response_model": null}
 ]
