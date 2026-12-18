@@ -130,11 +130,14 @@ def _base_url_error(url: str) -> Optional[str]:
     actual mitigation the B310/semgrep audit rules exist to prompt."""
     if not url:
         return "no URL"
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return "URL must not contain spaces or line breaks"
     try:
         parsed = urllib.parse.urlsplit(url)
         host = (parsed.hostname or "").lower()
         has_credentials = (parsed.username is not None
                            or parsed.password is not None)
+        parsed.port  # noqa: B018 - raises ValueError on a bad port
     except ValueError:
         return "is not a valid URL"
     if parsed.scheme not in ("https", "http") or not host:

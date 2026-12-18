@@ -64,6 +64,14 @@ def test_real_portal_urls_are_accepted(url):
     "ftp://portal.example/api",
     "https://",
     "",
+    # A port that is not a number only fails when the request is made;
+    # it is refused when the URL is first seen instead.
+    "https://portal.example:notaport/api",
+    "https://portal.example:99999/api",
+    # The URL is stored and logged as one line.
+    "https://portal.example/api path",
+    "https://portal.example/api\nX-Injected: 1",
+    "https://portal.example/api\t",
 ])
 def test_spoofed_and_unsafe_urls_are_refused(url):
     assert pps._base_url_error(url) is not None
