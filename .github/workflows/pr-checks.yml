@@ -129,8 +129,17 @@ jobs:
       # no install has.
       # Heavier integration tests belong in a separate, optional job
       # when they exist.
+      # Versions come from the constraints file the app installs with
+      # (lib.rs::bootstrap_app_venv passes the same file to pip -c), so
+      # the suite runs on the FastAPI, Starlette, Pydantic and numpy a
+      # user actually gets. Unpinned, this step tested FastAPI 0.168
+      # while the app shipped 0.141.1; the two differ in how routes are
+      # stored and included, which is exactly what the route and
+      # contract goldens assert on. The constraints file pins av too,
+      # so it is no longer repeated here. pytest and olefile are not in
+      # the file and resolve to their latest.
       - name: Install test dependencies
-        run: pip install numpy scipy soundfile pytest fastapi httpx olefile av==18.1.0
+        run: pip install -c backend/constraints-cpu.txt numpy scipy soundfile pytest fastapi httpx olefile av
       - name: Run backend tests
         run: python -m pytest backend/tests -q
       # The MCP server is a standalone package (its own pyproject, no
@@ -150,6 +159,30 @@ jobs:
         # is silently ignored and all 89 tests error.
         working-directory: mcp-server
         run: python -m pytest tests -q
+
+  # Advisory, never required: the same suite on whatever FastAPI and
+  # Pydantic PyPI serves today. The backend job above tests what ships;
+  # this one says, ahead of the next dependency freeze, whether the
+  # next versions change the route table or the API contract.
+  # continue-on-error keeps a red run here from failing the workflow,
+  # and the job must stay out of the required checks for the same
+  # reason: an upstream release is not a defect in the pull request.
+  backend-latest-deps:
+    name: Backend on latest FastAPI (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install test dependencies, unpinned
+        run: pip install numpy scipy soundfile pytest fastapi httpx olefile av==18.1.0
+      - name: Report resolved versions
+        run: pip list --format=freeze | grep -iE '^(fastapi|starlette|pydantic|pydantic-core|httpx|numpy)=='
+      - name: Run backend tests
+        run: python -m pytest backend/tests -q
 
   rust:
     name: Rust (${{ matrix.platform }})
