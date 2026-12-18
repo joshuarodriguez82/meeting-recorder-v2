@@ -309,7 +309,32 @@ class HubPushService:
             return json.loads(self._path.read_text(encoding="utf-8")) or {}
         except FileNotFoundError:
             return {}
-        except (json.JSONDecodeError, OSError) as e:
+        except json.JSONDecodeError as e:
+            if raise_on_error:
+                # Move the corrupt file aside so bind/unbind are never
+                # trapped in a dead end, while keeping the broken bytes
+                # on disk for inspection.
+                ts = datetime.datetime.now(datetime.timezone.utc).strftime(
+                    "%Y%m%dT%H%M%SZ"
+                )
+                aside = self._path.with_name(f"{self._path.name}.corrupt-{ts}")
+                try:
+                    self._path.replace(aside)
+                    logger.warning(
+                        f"context hub bindings corrupt ({e}); moved aside to "
+                        f"{aside.name} and starting fresh"
+                    )
+                except OSError as move_err:
+                    logger.warning(
+                        f"context hub bindings corrupt ({e}) and could not be "
+                        f"moved aside ({move_err}); starting fresh"
+                    )
+                return {}
+            logger.warning(
+                f"context hub bindings unreadable ({e}); treating as none"
+            )
+            return {}
+        except OSError as e:
             if raise_on_error:
                 raise
             logger.warning(
@@ -387,12 +412,14 @@ class HubPushService:
             wk = verified_kind
 
         scope = scope_key(client_key, project_key)
-        if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
-            raise RuntimeError(
-                "the OS keychain rejected the Context Hub token; binding was not created"
-            )
         with self._lock:
+            # Read/recover the bindings file BEFORE writing the keychain
+            # so an unreadable file never leaves an orphaned keychain token.
             data = self._read(raise_on_error=True)
+            if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
+                raise RuntimeError(
+                    "the OS keychain rejected the Context Hub token; binding was not created"
+                )
             existing = data.get(scope) or {}
             same_target = (
                 (existing.get("hubUrl") or "").strip().rstrip("/") == hub_url

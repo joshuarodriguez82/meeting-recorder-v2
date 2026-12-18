@@ -785,6 +785,8 @@ class LiveTranscriber:
         hi = max(lo, min(hi, len(audio)))
         speech = audio[lo:hi] if hi > lo else audio
         try:
+            if loopback_source is not None and self._loopback is not loopback_source:
+                return None
             label = trk.assign(speech, sr)
             drain = getattr(trk, "drain_relabels", None)
             for old, new in (drain() if drain else []):
@@ -920,9 +922,12 @@ class LiveTranscriber:
                     f"Live tail [{source.label}] @ {start:.1f}s "
                     f"({len(tail)/source.sr:.1f}s of audio)")
                 try:
+                    # Skip speaker assignment if a newer start() already
+                    # replaced the loopback buffer and reset the tracker.
+                    tail_tracker = tracker if self._loopback is loopback else None
                     self._transcribe_window(
                         source, tail, start,
-                        loopback_source=loopback, tracker=tracker)
+                        loopback_source=loopback, tracker=tail_tracker)
                 except Exception as e:
                     logger.exception(
                         f"Tail transcribe failed [{source.label}]: {e}")

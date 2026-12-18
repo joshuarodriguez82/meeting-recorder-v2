@@ -306,7 +306,7 @@ class _RecordingHandles:
 
     capture: Any
     live_transcriber: Any
-    speaker_tracker: Any
+    speaker_stats: Optional[Dict[str, Any]]
     wav_writer: Any
     mic_path: Optional[str]
     loopback_path: Optional[str]
@@ -824,13 +824,21 @@ class RecordingService:
         # Same rule, every other per-recording field. Taken BEFORE
         # `_recording` goes False: from the next line on, a new meeting
         # may start and overwrite all of these. See _RecordingHandles.
+        _snap_stats: Optional[Dict[str, Any]] = None
+        if self._live_transcriber is not None:
+            _trk = getattr(self._live_transcriber, "speaker_tracker", None)
+            _stats_fn = getattr(_trk, "stats", None)
+            if _stats_fn is not None:
+                try:
+                    _raw_stats = _stats_fn()
+                    if isinstance(_raw_stats, dict):
+                        _snap_stats = dict(_raw_stats)
+                except Exception as e:
+                    logger.debug(f"Live speaker stats snapshot failed: {e}")
         own = _RecordingHandles(
             capture=self._capture,
             live_transcriber=self._live_transcriber,
-            speaker_tracker=(
-                self._live_transcriber.speaker_tracker
-                if self._live_transcriber is not None else None
-            ),
+            speaker_stats=_snap_stats,
             wav_writer=self._wav_writer,
             mic_path=self._wav_temp_path,
             loopback_path=getattr(self, "_loopback_temp_path", None),
@@ -900,12 +908,10 @@ class RecordingService:
             # One line per recording on how the live speaker tracker
             # decided: the evidence a "too many speakers" report needs,
             # in counts only (events.jsonl carries no names).
-            tracker = own.speaker_tracker
-            stats_fn = getattr(tracker, "stats", None)
-            if stats_fn is not None and session is not None:
+            if own.speaker_stats is not None and session is not None:
                 try:
                     events.emit(events.LIVE_SPEAKERS, session.session_id,
-                                **stats_fn())
+                                **own.speaker_stats)
                 except Exception as e:
                     logger.debug(f"[stop] live speaker stats not logged: {e}")
             logger.info(
