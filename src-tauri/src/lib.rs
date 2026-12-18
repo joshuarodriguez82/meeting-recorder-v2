@@ -111,7 +111,9 @@ fn write_port_file(port: u16) -> std::io::Result<()> {
 /// Chrome extension doesn't need its config re-pasted after every
 /// recorder launch. The file gets the user's account ACL (Windows
 /// default for files under %LOCALAPPDATA%), so other user accounts
-/// on the same machine can't read it. Threat model is "other apps
+/// on the same machine can't read it. On macOS and Linux there is no
+/// inherited ACL: the file is created 0600 and an older copy is
+/// tightened when it is read (see `write_owner_only`). Threat model is "other apps
 /// running as my user" which is unchanged — those could already
 /// read every file I own. To rotate the token: delete the file and
 /// restart the recorder.
@@ -148,6 +150,10 @@ fn token_file_path() -> std::path::PathBuf {
 
 fn read_persisted_token() -> Option<String> {
     let path = token_file_path();
+    // The token is reused across launches, so a file written before the
+    // owner-only write below would otherwise stay readable by every
+    // account on the machine for as long as the token lives.
+    restrict_to_owner(&path);
     let contents = std::fs::read_to_string(&path).ok()?;
     let trimmed = contents.trim().to_string();
     // Validate: 64 hex chars. Anything else, ignore and regenerate.
@@ -163,8 +169,53 @@ fn write_persisted_token(token: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, token)
+    write_owner_only(&path, token)
 }
+
+/// Write a secret so that only the owning user can read it.
+///
+/// `std::fs::write` creates the file with whatever the process umask
+/// leaves: 0644 on a default macOS or Linux desktop, readable by every
+/// other account on the machine. This token is the only thing between
+/// a local process and the backend API. The mode is set when the file
+/// is created and again on the open handle, because the creation mode
+/// does nothing for a file that already exists.
+#[cfg(unix)]
+fn write_owner_only(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())
+}
+
+/// Windows has no mode bits: the file inherits the ACL of the user's
+/// profile directory, which already limits it to that account.
+#[cfg(not(unix))]
+fn write_owner_only(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    std::fs::write(path, contents)
+}
+
+/// Take group and other access off an existing secret file.
+/// Best-effort: a missing file, or one that cannot be changed, is left
+/// as it is.
+#[cfg(unix)]
+fn restrict_to_owner(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.permissions().mode() & 0o077 != 0 {
+            let _ = std::fs::set_permissions(
+                path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_to_owner(_path: &std::path::Path) {}
 
 fn backend_token() -> &'static str {
     BACKEND_TOKEN.get_or_init(generate_backend_token)
@@ -1970,6 +2021,62 @@ fn redact_query(url: &str) -> String {
         format!("{}?…", &url[..cut])
     } else {
         url.to_string()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod secret_file_mode_tests {
+    use super::{restrict_to_owner, write_owner_only};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mr-secret-mode-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("extension-token")
+    }
+
+    fn mode(path: &PathBuf) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_token_file_is_owner_only() {
+        let path = scratch("new");
+        write_owner_only(&path, "abc").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abc");
+        assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn rewriting_a_world_readable_token_file_tightens_it() {
+        let path = scratch("rewrite");
+        std::fs::write(&path, "a longer old value").unwrap();
+        std::fs::set_permissions(
+            &path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_owner_only(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(mode(&path), 0o600);
+    }
+
+    #[test]
+    fn an_existing_token_file_is_tightened_without_being_rewritten() {
+        let path = scratch("existing");
+        std::fs::write(&path, "kept").unwrap();
+        std::fs::set_permissions(
+            &path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        restrict_to_owner(&path);
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_missing_file_is_left_alone() {
+        let path = scratch("missing");
+        restrict_to_owner(&path);
+        assert!(!path.exists());
     }
 }
 

@@ -13,6 +13,7 @@ user's profile:
 """
 
 import os
+import stat
 import sys
 from pathlib import Path
 from dataclasses import dataclass
@@ -61,6 +62,56 @@ ENV_PATH = USER_DATA_DIR / "config.env"
 #: every save. A module constant so a test can redirect it: the suite
 #: once wrote its throwaway settings here and over the real ENV_PATH.
 DEV_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
+
+def _write_owner_only(path: Path, content: str) -> None:
+    """Write ``content`` to ``path`` so that only its owner can read it.
+
+    config.env holds API keys in plain text. ``Path.write_text`` creates
+    a file with whatever the process umask leaves, 0644 on a default
+    macOS or Linux desktop, which every other account on the machine
+    can read. The mode is set when the file is created, and again on
+    the open descriptor: the creation mode does nothing for a file that
+    already exists.
+
+    On Windows the mode argument only controls the read-only flag;
+    access there comes from the ACL the file inherits from the user's
+    profile directory.
+    """
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:  # nosec B110 - see below; the write must still happen
+                # A filesystem without POSIX modes (some network and
+                # FAT mounts). Losing the settings would be worse than
+                # keeping the mode the mount gave the file.
+                pass
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(content)
+
+
+def _restrict_to_owner(path: Path) -> None:
+    """Take group and other access off an existing secrets file.
+
+    An install from before the owner-only write has a 0644 config.env
+    and keeps it until the next settings save, which may never come.
+    Best-effort and silent: a file that is missing, or that cannot be
+    changed, is left as it is.
+    """
+    if os.name == "nt":
+        return
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:  # nosec B110 - best-effort; a missing or foreign file is left alone
+        pass
 
 
 def _resolve_env_path() -> Path:
@@ -119,9 +170,9 @@ if (_OLD_ROAMING_ENV and _OLD_ROAMING_ENV.exists()
         and _OLD_ROAMING_ENV.resolve() != ENV_PATH.resolve()
         and not ENV_PATH.exists()):
     try:
-        ENV_PATH.write_text(
-            _OLD_ROAMING_ENV.read_text(encoding="utf-8"), encoding="utf-8")
-    except Exception:
+        _write_owner_only(
+            ENV_PATH, _OLD_ROAMING_ENV.read_text(encoding="utf-8"))
+    except Exception:  # nosec B110 - best-effort seed; without it the app starts unconfigured
         pass
 
 # Dev fallback: if config.env still doesn't exist but backend/.env does,
@@ -129,10 +180,11 @@ if (_OLD_ROAMING_ENV and _OLD_ROAMING_ENV.exists()
 _LEGACY_ENV = Path(__file__).resolve().parent.parent / ".env"
 if not ENV_PATH.exists() and _LEGACY_ENV.exists():
     try:
-        ENV_PATH.write_text(_LEGACY_ENV.read_text(encoding="utf-8"), encoding="utf-8")
-    except Exception:
+        _write_owner_only(ENV_PATH, _LEGACY_ENV.read_text(encoding="utf-8"))
+    except Exception:  # nosec B110 - best-effort seed; without it the app starts unconfigured
         pass
 
+_restrict_to_owner(ENV_PATH)
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 
@@ -515,6 +567,9 @@ class Settings:
         env_path = _resolve_env_path()
         file_values: dict = {}
         if env_path.exists():
+            # Every launch reads this file; a save may never happen
+            # again. So an older, world-readable copy is tightened here.
+            _restrict_to_owner(env_path)
             try:
                 file_values = dotenv_values(str(env_path)) or {}
             except Exception:
@@ -664,11 +719,14 @@ class Settings:
 
     @staticmethod
     def _write_env_file(target: Path, content: str) -> bool:
-        """Atomic-ish write of config.env to `target`. Returns True on success."""
+        """Atomic-ish write of config.env to `target`, readable by its
+        owner only. Returns True on success."""
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_suffix(target.suffix + ".tmp")
-            tmp.write_text(content, encoding="utf-8")
+            # The rename carries the temp file's mode to the target, so
+            # the temp file is the one that has to be owner-only.
+            _write_owner_only(tmp, content)
             tmp.replace(target)
             return True
         except Exception:

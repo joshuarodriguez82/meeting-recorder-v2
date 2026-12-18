@@ -9,6 +9,7 @@ import time
 from typing import Optional
 
 from routers import RouteTable, srv
+from utils.endpoint_guard import llm_base_url_error, same_origin
 
 routes = RouteTable()
 
@@ -56,7 +57,12 @@ async def get_provider_available_models(
 
     Query params let the UI test a candidate provider+url BEFORE saving
     — same shape as the test-connection endpoint. When omitted, reads
-    the currently-saved settings."""
+    the currently-saved settings.
+
+    A candidate ``base_url`` passes the same check a save does, and a
+    stored key is sent only to the origin it was saved for. Settings
+    calls this on every edit of the Base URL field, so a half-typed or
+    newly chosen host is asked without a key."""
     _PROVIDER_MODELS_CACHE = srv()._PROVIDER_MODELS_CACHE
     _PROVIDER_MODELS_TTL = srv()._PROVIDER_MODELS_TTL
     _fetch_anthropic_models = srv()._fetch_anthropic_models
@@ -84,6 +90,26 @@ async def get_provider_available_models(
         openai_key = s.openai_api_key
     prov = (provider or default_provider or "anthropic").lower()
     base = (base_url or default_base or "").strip()
+    if prov == "openai":
+        # ``base`` may be a candidate the UI has not saved, so it gets
+        # the same check a save does, before anything is requested.
+        reason = llm_base_url_error(base)
+        if reason:
+            return {"models": [], "source": "empty", "provider": prov,
+                    "error": f"Base URL {reason}."}
+        # A stored key goes only to the endpoint it was saved for. A
+        # candidate on any other origin is asked without one: local
+        # servers answer anyway, and a hosted provider's list appears
+        # once its URL and key are saved. Without this, trying a new
+        # provider in Settings sent the previous provider's key to it,
+        # and any caller could name a host to receive the key.
+        if (use_live and s.live_openai_api_key
+                and same_origin(base, s.live_openai_base_url)):
+            openai_key = s.live_openai_api_key
+        elif same_origin(base, s.openai_base_url):
+            openai_key = s.openai_api_key
+        else:
+            openai_key = ""
     # Cache key gains the scope so the main + live sections don't
     # poison each other's caches (they may legitimately have different
     # results when keys differ between accounts).
