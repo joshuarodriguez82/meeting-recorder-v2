@@ -44,6 +44,84 @@ class HubSyncRequest(BaseModel):
     force: bool = False
 
 
+class HubConnectionRequest(BaseModel):
+    hub_url: str = ""
+    token: str = ""
+    workspace_id: str = ""
+
+
+@routes.get("/hub/connection")
+async def hub_connection():
+    """The Settings connection every client pushes through. Tokenless."""
+    svc = srv().svc
+    if not svc.hub_push_svc:
+        return {"connected": False, "legacy_bindings": 0}
+    return await asyncio.to_thread(svc.hub_push_svc.connection_status)
+
+
+@routes.post("/hub/connection")
+async def hub_connect(req: HubConnectionRequest):
+    """Save the hub address, personal access token and (optionally) the
+    personal workspace. Each client's meetings then go to the hub project
+    named after the client, created on its first push."""
+    svc = srv().svc
+    if not svc.hub_push_svc:
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    try:
+        status = await asyncio.to_thread(
+            svc.hub_push_svc.connect,
+            hub_url=req.hub_url,
+            token=req.token,
+            workspace_id=req.workspace_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True, "connection": status}
+
+
+@routes.delete("/hub/connection")
+async def hub_disconnect():
+    svc = srv().svc
+    if not svc.hub_push_svc:
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    existed = await asyncio.to_thread(svc.hub_push_svc.disconnect)
+    return {"ok": True, "existed": existed}
+
+
+@routes.post("/hub/sync-all")
+async def hub_sync_all():
+    """Queue every processed meeting that has a client, so connecting
+    brings past meetings too. The push ledger sends only what the hub
+    lacks, so running this twice is harmless."""
+    svc = srv().svc
+    hub_svc = getattr(svc, "hub_push_svc", None)
+    worker = getattr(svc, "hub_push_worker", None)
+    if not (hub_svc and worker and svc.session_svc):
+        raise HTTPException(status_code=503, detail="Context Hub service not ready")
+    status = await asyncio.to_thread(hub_svc.connection_status)
+    if not (status.get("connected") and status.get("token_present")
+            and status.get("enabled") and not status.get("broken")):
+        raise HTTPException(
+            status_code=409,
+            detail="Context Hub is not connected on this computer (or the hub "
+                   "rejected its token): set it up in Settings first",
+        )
+    rows = await asyncio.to_thread(svc.session_svc.list_sessions)
+    queued = 0
+    skipped_no_client = 0
+    for row in rows or []:
+        if not row.get("has_summary"):
+            continue
+        if not (row.get("client") or "").strip():
+            skipped_no_client += 1
+            continue
+        worker.enqueue(row["session_id"])
+        queued += 1
+    return {"ok": True, "queued": queued, "skipped_no_client": skipped_no_client}
+
+
 @routes.get("/hub/bindings")
 async def hub_bindings():
     """All Context Hub project bindings, tokenless by construction."""

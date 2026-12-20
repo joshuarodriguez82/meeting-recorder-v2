@@ -961,7 +961,12 @@ class Services:
             # AI Context Hub push + pull (T-100): dedicated daemon thread
             # mirroring PortalPushService so Hub I/O never touches the
             # record -> finalize -> process hot path.
-            self.hub_push_svc = HubPushService(_recordings_dir)
+            def _hub_client_label(key: str, _svc=self) -> str:
+                cfg = _svc.client_cfg_svc.get(key) if _svc.client_cfg_svc else None
+                return cfg.display_name if cfg else ""
+
+            self.hub_push_svc = HubPushService(
+                _recordings_dir, client_label=_hub_client_label)
 
             def _do_hub_push(session_id: str, _svc=self) -> None:
                 if not (_svc.session_svc and _svc.hub_push_svc):

@@ -362,7 +362,31 @@
   ]
  ],
  [
+  "/hub/connection",
+  [
+   "DELETE"
+  ]
+ ],
+ [
+  "/hub/connection",
+  [
+   "GET"
+  ]
+ ],
+ [
+  "/hub/connection",
+  [
+   "POST"
+  ]
+ ],
+ [
   "/hub/sync",
+  [
+   "POST"
+  ]
+ ],
+ [
+  "/hub/sync-all",
   [
    "POST"
   ]

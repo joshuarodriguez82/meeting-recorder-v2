@@ -67,3 +67,34 @@ async def test_get_context_hub_binding_tool_over_mock_transport():
         assert "P-10" in out
     finally:
         mcp_server.set_client_factory(prev)
+
+
+# HubPushService.bindings_with_token_state() for the Settings connection.
+SAMPLE_CONNECTION = {
+    "@connection": {
+        "hubUrl": "https://hub.example.com",
+        "workspaceId": "aaaaaaaaa2",
+        "workspaceName": "My workspace",
+        "workspaceKind": "personal",
+        "connectedAt": "2026-12-20T18:00:00+00:00",
+        "enabled": True,
+        "broken": False,
+        "broken_reason": "",
+        "last_push_at": None,
+        "last_push_result": None,
+        "pushed_sessions": ["S1"],
+        "clientProjects": {"acme": {"projectId": "P-41", "projectName": "Acme"}},
+        "token_present": True,
+        "pushed_count": 1,
+    }
+}
+
+
+def test_render_hub_binding_through_the_settings_connection():
+    out = render_hub_binding(SAMPLE_CONNECTION, "Acme", "Contact Center")
+    assert "workspaceId: aaaaaaaaa2" in out
+    assert "projectId: P-41" in out
+    assert "tokenPresent: True" in out
+
+    fresh = render_hub_binding(SAMPLE_CONNECTION, "Globex")
+    assert "created on the client's first pushed meeting" in fresh
