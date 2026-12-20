@@ -1,4 +1,4 @@
-"""Context Hub routes used by the Clients screen's hub connection dialog."""
+"""Context Hub routes: the Settings connection and the older per-client bindings."""
 
 import asyncio
 from types import SimpleNamespace
@@ -105,3 +105,58 @@ def test_bindings_file_is_read_once_however_many_meetings(tmp_path, monkeypatch)
     _sync("acme")
     # One read for should_push, one for the scope map: not one per meeting.
     assert len(reads) == 2
+
+
+ROWS_WITH_UNASSIGNED = ROWS + [
+    {"session_id": "s-unassigned", "client": "", "project": "", "has_summary": True},
+]
+
+
+def _connected_svc(tmp_path, monkeypatch, *, token=True, broken=False):
+    store = {}
+    monkeypatch.setattr(hps.secrets, "get_secret", lambda k: store.get(k, ""))
+    svc = hps.HubPushService(tmp_path)
+    svc._write({hps.CONNECTION_KEY: {
+        "hubUrl": "https://hub.example.com", "workspaceId": "aaaaaaaaa2",
+        "workspaceName": "My workspace", "enabled": True, "broken": broken,
+        "pushed_sessions": [], "pushed_items": {}, "clientProjects": {},
+    }})
+    if token:
+        store[hps._TOKEN_KEY_FMT.format(scope=hps.CONNECTION_KEY)] = "placeholder-token"
+    return svc
+
+
+def test_sync_all_queues_every_processed_meeting_with_a_client(tmp_path, monkeypatch):
+    worker = _Worker()
+    _install(monkeypatch, _connected_svc(tmp_path, monkeypatch), worker)
+    monkeypatch.setattr(server.svc.session_svc, "list_sessions",
+                        lambda: list(ROWS_WITH_UNASSIGNED))
+    out = asyncio.run(hub_routes.hub_sync_all())
+    assert out == {"ok": True, "queued": 4, "skipped_no_client": 1}
+    assert worker.queued == ["s-alpha", "s-beta", "s-none", "s-other"]
+
+
+@pytest.mark.parametrize("kw", [{"token": False}, {"broken": True}])  # nosec B105 - a flag, not a password
+def test_sync_all_refuses_without_a_working_connection(tmp_path, monkeypatch, kw):
+    worker = _Worker()
+    _install(monkeypatch, _connected_svc(tmp_path, monkeypatch, **kw), worker)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(hub_routes.hub_sync_all())
+    assert e.value.status_code == 409 and worker.queued == []
+
+
+def test_connection_status_route_is_tokenless(tmp_path, monkeypatch):
+    _install(monkeypatch, _connected_svc(tmp_path, monkeypatch), _Worker())
+    out = asyncio.run(hub_routes.hub_connection())
+    assert out["connected"] and out["token_present"]
+    assert out["workspace_id"] == "aaaaaaaaa2"
+    assert "placeholder-token" not in repr(out)
+
+
+def test_connect_route_turns_a_refusal_into_400(tmp_path, monkeypatch):
+    svc = hps.HubPushService(tmp_path)
+    _install(monkeypatch, svc, _Worker())
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(hub_routes.hub_connect(hub_routes.HubConnectionRequest(
+            hub_url="http://hub.example.com", token="x")))  # nosec B106 - synthetic
+    assert e.value.status_code == 400

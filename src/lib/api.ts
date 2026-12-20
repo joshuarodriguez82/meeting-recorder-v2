@@ -154,27 +154,28 @@ export interface PortalBinding {
   last_push_result?: string | null;
 }
 
-export interface HubBinding {
-  client: string;
-  project: string;
-  hubUrl: string;
-  workspaceId: string;
-  projectId: string;
-  workspaceName?: string;
-  projectName?: string;
-  // "personal" unless the binding was made with allow_shared.
-  workspaceKind?: string;
-  // Per machine, never stored: the bindings file roams with the
-  // recordings folder, each machine's keychain does not.
+// The one AI Context Hub connection set in Settings. Every client uses
+// it; each client's meetings go to the hub project named after the
+// client, created on its first pushed meeting. Never holds the token.
+export interface HubConnection {
+  connected: boolean;
+  hub_url?: string;
+  workspace_id?: string;
+  workspace_name?: string;
+  // Per machine: the bindings file roams with the recordings folder,
+  // each machine's keychain does not.
   token_present?: boolean;
-  boundAt: string;
-  enabled: boolean;
-  // The hub rejected the token (401/403). Pushes stop until re-bound.
+  enabled?: boolean;
+  // The hub rejected the token (401/403). Pushes stop until reconnected.
   broken?: boolean;
   broken_reason?: string;
   last_push_at?: string | null;
   last_push_result?: string | null;
   pushed_count?: number;
+  clients?: { client: string; project_id: string; project_name: string }[];
+  // Per-client bindings from 2.90.0 still in use; saving a connection
+  // folds them in.
+  legacy_bindings?: number;
 }
 
 export interface HubSyncResult {
@@ -1271,25 +1272,18 @@ export const api = {
     request("/portal/sync", { method: "POST", body: JSON.stringify(body) }),
 
   // ── AI Context Hub (meeting outcomes push, project context pull) ──
-  hubBindings: (): Promise<Record<string, HubBinding>> =>
-    request("/hub/bindings"),
-  hubBind: (body: {
-    client: string; project: string;
-    // A JSON block with hubUrl, workspaceId, projectId and token, pasted
-    // verbatim; used instead of the fields below when present.
-    connection?: string;
-    hub_url?: string; workspace_id?: string; project_id?: string;
-    // Personal access token. Sent once, stored in the OS keychain
-    // server-side, never echoed back.
-    token?: string;
-  }): Promise<{ ok: boolean; binding: HubBinding }> =>
-    request("/hub/bind", { method: "POST", body: JSON.stringify(body) }),
-  hubUnbind: (body: { client: string; project: string }): Promise<{ ok: boolean; existed: boolean }> =>
-    request("/hub/unbind", { method: "POST", body: JSON.stringify(body) }),
-  // Queue every processed meeting of a bound client/project. The push
-  // sends only what the hub lacks, so a repeat is harmless.
-  hubSyncScope: (body: { client: string; project: string }): Promise<{ ok: boolean; queued: number }> =>
-    request("/hub/sync-scope", { method: "POST", body: JSON.stringify(body) }),
+  hubConnection: (): Promise<HubConnection> => request("/hub/connection"),
+  // A blank token keeps the one already saved for the same hub address;
+  // a blank workspace means the token owner's personal workspace.
+  hubConnect: (body: { hub_url: string; token: string; workspace_id: string }):
+    Promise<{ ok: boolean; connection: HubConnection }> =>
+    request("/hub/connection", { method: "POST", body: JSON.stringify(body) }),
+  hubDisconnect: (): Promise<{ ok: boolean; existed: boolean }> =>
+    request("/hub/connection", { method: "DELETE" }),
+  // Queue every processed meeting that has a client. The push sends only
+  // what the hub lacks, so a repeat is harmless.
+  hubSyncAll: (): Promise<{ ok: boolean; queued: number; skipped_no_client: number }> =>
+    request("/hub/sync-all", { method: "POST" }),
   hubSync: (body: { session_id: string; force?: boolean }): Promise<HubSyncResult> =>
     request("/hub/sync", { method: "POST", body: JSON.stringify(body) }),
 

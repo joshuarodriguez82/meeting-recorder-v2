@@ -49,6 +49,11 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 BINDINGS_FILENAME = "context_hub_bindings.json"
+# The one connection set in Settings: hub address, personal workspace and
+# token, shared by every client. Each client's meetings go to the hub
+# project named after that client. scope_key() only produces
+# [A-Za-z0-9._-], so this key can never collide with a client scope.
+CONNECTION_KEY = "@connection"
 _TOKEN_KEY_FMT = "context_hub_token::{scope}"  # noqa: S105  # nosec B105 - keychain entry name, not a secret
 _HTTP_TIMEOUT_S = 30
 _PULL_TIMEOUT_S = 2.5
@@ -59,6 +64,14 @@ _MAX_TASKS_PER_SESSION = 20
 _MAX_MEMORIES_PER_SESSION = 10
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _WS_KIND_HEAD_RE = re.compile(r"^Workspace\b[^|\n]*\|\s*([a-zA-Z0-9_-]+)\s*\|", re.IGNORECASE)
+# One line of list_projects output, as the hub writes it:
+#   - **P-37** Engagements (active)
+#   - **P-8** SA Tools Portal (private notes) (active) | repos: ...
+_PROJECT_LINE_RE = re.compile(
+    r"^\s*-\s*\*\*(P-[1-9][0-9]*)\*\*\s+(.+?)\s+\((active|paused|archived)\)\s*(?:\|.*)?$"
+)
+_PRIVATE_NOTES_SUFFIX_RE = re.compile(r"\s*\(private notes\)\s*$", re.IGNORECASE)
+_SPACE_RE = re.compile(r"\s+")
 
 
 class HubTransient(Exception):
@@ -88,7 +101,18 @@ def resolve_scope_in(
     data: Dict[str, Any], client_key: str, project_key: str = ""
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     """The binding a (client, project) pair pushes to, from an already-read
-    bindings map: the exact project binding, else the client-level one."""
+    bindings map.
+
+    The Settings connection covers every meeting that has a client. A
+    bindings file written by 2.90.0 can still hold per-client entries;
+    they apply only until a connection is saved (saving one folds them
+    in), as the exact project binding, else the client-level one.
+    """
+    conn = data.get(CONNECTION_KEY)
+    if isinstance(conn, dict):
+        if (client_key or "").strip():
+            return CONNECTION_KEY, conn
+        return None, None
     if (project_key or "").strip():
         exact = scope_key(client_key, project_key)
         if exact in data:
@@ -167,6 +191,35 @@ def _base_url_error(url: str) -> Optional[str]:
     if parsed.scheme == "http" and parsed.hostname.lower() not in _LOCAL_HTTP_HOSTS:
         return "URL must be https:// (or http://localhost for local dev)"
     return None
+
+
+def _norm_name(name: str) -> str:
+    return _SPACE_RE.sub(" ", (name or "").strip()).casefold()
+
+
+def _parse_projects(text: str) -> List[Tuple[str, str]]:
+    """(project id, name) for each active project line of list_projects."""
+    out: List[Tuple[str, str]] = []
+    for line in (text or "").splitlines():
+        m = _PROJECT_LINE_RE.match(line)
+        if m and m.group(3) == "active":
+            name = _PRIVATE_NOTES_SUFFIX_RE.sub("", m.group(2)).strip()
+            out.append((m.group(1), name))
+    return out
+
+
+def _parse_workspaces(text: str, structured: Any) -> List[Dict[str, Any]]:
+    """Workspace rows from list_workspaces: {"items": [{id, name, kind, role}]}."""
+    payload: Any = structured if isinstance(structured, dict) else None
+    if payload is None:
+        try:
+            payload = json.loads(text or "")
+        except (json.JSONDecodeError, TypeError):
+            return []
+    items = payload.get("items") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return []
+    return [i for i in items if isinstance(i, dict) and i.get("id")]
 
 
 def parse_connection(text: str) -> Dict[str, str]:
@@ -324,11 +377,16 @@ def _build_session_payload(
 class HubPushService:
     """Per-scope Context Hub bindings, outbound sync, and inbound context pull."""
 
-    def __init__(self, recordings_dir: Path, get_hub_url=None) -> None:
+    def __init__(
+        self, recordings_dir: Path, get_hub_url=None, client_label=None
+    ) -> None:
         self._dir = Path(recordings_dir)
         self._path = self._dir / BINDINGS_FILENAME
         self._lock = threading.Lock()
         self._get_hub_url = get_hub_url or (lambda: "")
+        # client key -> the name the user gave the client, used to name
+        # its hub project. Falls back to the session's own client string.
+        self._client_label = client_label or (lambda key: "")
         self._ctx_cache: Dict[str, Tuple[float, float, str]] = {}
         self._ctx_lock = threading.Lock()
         self._session_locks: Dict[str, threading.Lock] = {}
@@ -524,6 +582,296 @@ class HubPushService:
         self.clear_context_cache()
         return existed
 
+    # ── the Settings connection ──────────────────────────────────────
+
+    def connect(
+        self, *, hub_url: str, token: str = "", workspace_id: str = ""
+    ) -> Dict[str, Any]:
+        """Save the one hub connection every client uses.
+
+        The workspace must be personal: meeting outcomes carry names and
+        quoted points, so a shared workspace is refused. Left blank, the
+        workspace is the token owner's personal one. A blank token keeps
+        the one already in the keychain for the same hub. Saving folds any
+        per-client bindings from 2.90.0 into the connection: their push
+        ledgers (so nothing is sent twice) and their hub projects (so each
+        client keeps the project it was bound to).
+        """
+        hub_url = (hub_url or "").strip().rstrip("/")
+        err = _base_url_error(hub_url)
+        if err:
+            raise ValueError(f"Hub address {err}")
+        token = (token or "").strip()
+        token_key = _TOKEN_KEY_FMT.format(scope=CONNECTION_KEY)
+        if not token:
+            with self._lock:
+                existing = self._read().get(CONNECTION_KEY) or {}
+            if (existing.get("hubUrl") or "").strip().rstrip("/") == hub_url:
+                token = (secrets.get_secret(token_key) or "").strip()
+        if not token:
+            raise ValueError("Personal access token is required")
+
+        ws_id, ws_name = self._find_personal_workspace(
+            hub_url, token, (workspace_id or "").strip()
+        )
+        # Proves the token can read the workspace before anything is saved.
+        self._list_projects(hub_url, token, ws_id)
+
+        with self._lock:
+            data = self._read(raise_on_error=True, recover_corrupt=True)
+            if not secrets.set_secret(token_key, token):
+                raise RuntimeError(
+                    "the OS keychain rejected the Context Hub token; nothing was saved"
+                )
+            existing = data.get(CONNECTION_KEY) or {}
+            same = (
+                (existing.get("hubUrl") or "").strip().rstrip("/") == hub_url
+                and (existing.get("workspaceId") or "").strip() == ws_id
+            )
+            pushed = list(existing.get("pushed_sessions") or []) if same else []
+            items = dict(existing.get("pushed_items") or {}) if same else {}
+            client_projects = (
+                dict(existing.get("clientProjects") or {}) if same else {}
+            )
+            for key in [k for k in data if k != CONNECTION_KEY]:
+                old = data.pop(key)
+                secrets.set_secret(_TOKEN_KEY_FMT.format(scope=key), "")
+                if not isinstance(old, dict):
+                    continue
+                if (
+                    (old.get("hubUrl") or "").strip().rstrip("/") != hub_url
+                    or (old.get("workspaceId") or "").strip() != ws_id
+                ):
+                    continue
+                for sid in old.get("pushed_sessions") or []:
+                    if sid not in pushed:
+                        pushed.append(sid)
+                for sid, entry in (old.get("pushed_items") or {}).items():
+                    items.setdefault(sid, entry)
+                client = (old.get("client") or "").strip()
+                if client and not (old.get("project") or "").strip():
+                    client_projects.setdefault(scope_key(client), {
+                        "projectId": (old.get("projectId") or "").strip(),
+                        "projectName": (old.get("projectName") or "").strip(),
+                    })
+            while len(items) > _MAX_PUSHED_HISTORY:
+                items.pop(next(iter(items)))
+            data[CONNECTION_KEY] = {
+                "hubUrl": hub_url,
+                "workspaceId": ws_id,
+                "workspaceName": ws_name,
+                "workspaceKind": "personal",
+                "connectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "enabled": True,
+                "broken": False,
+                "broken_reason": "",
+                "last_push_at": existing.get("last_push_at") if same else None,
+                "last_push_result": existing.get("last_push_result") if same else None,
+                "pushed_sessions": pushed[-_MAX_PUSHED_HISTORY:],
+                "pushed_items": items,
+                "clientProjects": client_projects,
+            }
+            self._write(data)
+        self.clear_context_cache()
+        return self.connection_status()
+
+    def disconnect(self) -> bool:
+        with self._lock:
+            data = self._read(raise_on_error=True, recover_corrupt=True)
+            secrets.set_secret(_TOKEN_KEY_FMT.format(scope=CONNECTION_KEY), "")
+            existed = CONNECTION_KEY in data
+            data.pop(CONNECTION_KEY, None)
+            self._write(data)
+        self.clear_context_cache()
+        return existed
+
+    def connection_status(self) -> Dict[str, Any]:
+        """The Settings card's view of the connection. Never holds the token."""
+        with self._lock:
+            data = self._read()
+        conn = data.get(CONNECTION_KEY)
+        legacy = sum(1 for k in data if k != CONNECTION_KEY)
+        if not isinstance(conn, dict):
+            return {"connected": False, "legacy_bindings": legacy}
+        clients = [
+            {
+                "client": key,
+                "project_id": (v or {}).get("projectId", ""),
+                "project_name": (v or {}).get("projectName", ""),
+            }
+            for key, v in sorted((conn.get("clientProjects") or {}).items())
+            if isinstance(v, dict)
+        ]
+        return {
+            "connected": True,
+            "hub_url": conn.get("hubUrl", ""),
+            "workspace_id": conn.get("workspaceId", ""),
+            "workspace_name": conn.get("workspaceName", ""),
+            "token_present": bool(
+                secrets.get_secret(_TOKEN_KEY_FMT.format(scope=CONNECTION_KEY))
+            ),
+            "enabled": bool(conn.get("enabled")),
+            "broken": bool(conn.get("broken")),
+            "broken_reason": conn.get("broken_reason", ""),
+            "last_push_at": conn.get("last_push_at"),
+            "last_push_result": conn.get("last_push_result"),
+            "pushed_count": len(conn.get("pushed_sessions") or []),
+            "clients": clients,
+            "legacy_bindings": legacy,
+        }
+
+    def _find_personal_workspace(
+        self, hub_url: str, token: str, wanted: str
+    ) -> Tuple[str, str]:
+        """(id, name) of the personal workspace to push to. Refuses a
+        shared one and fails closed when the hub cannot say which it is."""
+        try:
+            text, structured = self._call_mcp_tool_raw(
+                hub_url, token, "use_tool",
+                {"name": "list_workspaces", "arguments": {}}, timeout_s=10.0,
+            )
+        except HubBindingBroken:
+            raise ValueError("The hub rejected the personal access token")
+        except (HubTransient, HubPermanent) as e:
+            raise ValueError(f"Could not read your hub workspaces: {e}")
+        rows = _parse_workspaces(text, structured)
+        if wanted:
+            hit = next((r for r in rows if str(r.get("id")) == wanted), None)
+            if hit is None:
+                raise ValueError(
+                    f"Workspace {wanted} is not one of your hub workspaces"
+                )
+            kind = str(hit.get("kind") or "").strip().lower()
+            if kind != "personal":
+                raise ValueError(
+                    f"Workspace {wanted} is {kind or 'not personal'}. Meeting outcomes "
+                    "carry names and quoted points, so only your personal workspace "
+                    "is accepted. Leave Workspace ID blank to use it."
+                )
+            return wanted, str(hit.get("name") or "")
+        personal = [
+            r for r in rows if str(r.get("kind") or "").strip().lower() == "personal"
+        ]
+        personal.sort(key=lambda r: 0 if r.get("role") == "owner" else 1)
+        if not personal:
+            raise ValueError("No personal workspace found for this access token")
+        return str(personal[0]["id"]), str(personal[0].get("name") or "")
+
+    def _list_projects(
+        self, hub_url: str, token: str, workspace_id: str, *,
+        timeout_s: float = _HTTP_TIMEOUT_S, scope: Optional[str] = None,
+    ) -> List[Tuple[str, str]]:
+        try:
+            text = self._call_mcp_tool(
+                hub_url, token, "use_tool",
+                {"name": "list_projects", "arguments": {"workspace_id": workspace_id}},
+                timeout_s=timeout_s, scope=scope,
+            )
+        except HubBindingBroken:
+            if scope:
+                raise
+            raise ValueError("The hub rejected the personal access token")
+        except (HubTransient, HubPermanent) as e:
+            if scope:
+                raise
+            raise ValueError(f"Could not list the workspace's projects: {e}")
+        return _parse_projects(text)
+
+    def _remember_client_project(
+        self, client: str, project_id: str, project_name: str
+    ) -> None:
+        with self._lock:
+            data = self._read()
+            conn = data.get(CONNECTION_KEY)
+            if not isinstance(conn, dict):
+                return
+            cp = dict(conn.get("clientProjects") or {})
+            cp[scope_key(client)] = {
+                "projectId": project_id, "projectName": project_name,
+            }
+            conn["clientProjects"] = cp
+            self._write(data)
+
+    def _forget_client_project(self, client: str) -> None:
+        with self._lock:
+            data = self._read()
+            conn = data.get(CONNECTION_KEY)
+            if not isinstance(conn, dict):
+                return
+            cp = dict(conn.get("clientProjects") or {})
+            if cp.pop(scope_key(client), None) is not None:
+                conn["clientProjects"] = cp
+                self._write(data)
+
+    def _client_name(self, client: str, session_client: str = "") -> str:
+        try:
+            label = (self._client_label(client) or "").strip()
+        except Exception:
+            label = ""
+        return (label or (session_client or "").strip() or client)[:120]
+
+    def _project_for_client(
+        self,
+        conn: Dict[str, Any],
+        hub_url: str,
+        token: str,
+        client: str,
+        *,
+        session_client: str = "",
+        create: bool = True,
+        timeout_s: float = _HTTP_TIMEOUT_S,
+    ) -> str:
+        """The hub project a client's meetings go to: the one it used last,
+        else the workspace's active project with the client's name, else
+        (when create) a new project with that name."""
+        cached = (conn.get("clientProjects") or {}).get(scope_key(client))
+        if isinstance(cached, dict) and (cached.get("projectId") or "").strip():
+            return cached["projectId"].strip()
+        ws_id = (conn.get("workspaceId") or "").strip()
+        name = self._client_name(client, session_client)
+        scope = CONNECTION_KEY if create else None
+        with self._session_lock(f"client:{scope_key(client)}"):
+            # Another push may have resolved it while this one waited.
+            with self._lock:
+                fresh = (self._read().get(CONNECTION_KEY) or {})
+            cached = (fresh.get("clientProjects") or {}).get(scope_key(client))
+            if isinstance(cached, dict) and (cached.get("projectId") or "").strip():
+                return cached["projectId"].strip()
+            want = _norm_name(name)
+            for pid, pname in self._list_projects(
+                hub_url, token, ws_id, timeout_s=timeout_s, scope=scope
+            ):
+                if _norm_name(pname) == want:
+                    self._remember_client_project(client, pid, pname)
+                    return pid
+            if not create:
+                return ""
+            reply = self._call_mcp_tool(
+                hub_url, token, "use_tool",
+                {"name": "upsert_project", "arguments": {
+                    "workspace_id": ws_id,
+                    "name": name,
+                    "description": (
+                        f"Meetings recorded for {name} with Meeting Recorder: "
+                        "summaries, open action items and decisions."
+                    ),
+                }},
+                scope=CONNECTION_KEY,
+            )
+            for pid, pname in self._list_projects(
+                hub_url, token, ws_id, scope=CONNECTION_KEY
+            ):
+                if _norm_name(pname) == want:
+                    self._remember_client_project(client, pid, pname)
+                    return pid
+            m = re.search(r"\bP-[1-9][0-9]*\b", reply or "")
+            if not m:
+                raise HubPermanent(
+                    f"Context Hub created no project named {name!r}"
+                )
+            self._remember_client_project(client, m.group(0), name)
+            return m.group(0)
+
     def _resolve_scope(
         self, client_key: str, project_key: str = ""
     ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
@@ -559,6 +907,9 @@ class HubPushService:
         return out
 
     def should_push(self, client_key: str, project_key: str = "") -> bool:
+        # A meeting with no client has no hub project to go to.
+        if not (client_key or "").strip():
+            return False
         scope, binding = self._resolve_scope(client_key, project_key)
         if not (scope and binding and binding.get("enabled") and not binding.get("broken")):
             return False
@@ -866,9 +1217,45 @@ class HubPushService:
             )
 
         ws_id = (binding.get("workspaceId") or "").strip()
-        proj_id = (binding.get("projectId") or "").strip()
+        is_conn = scope == CONNECTION_KEY
+        hub_url = ""
+        token = ""  # noqa: S105  # nosec B105 - filled from the keychain below
+
+        def _credentials() -> Tuple[str, str]:
+            url = (binding.get("hubUrl") or self._get_hub_url() or "").strip().rstrip("/")
+            err = _base_url_error(url)
+            if err:
+                raise HubPermanent(f"Context Hub URL {err}")
+            tok = secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)) or ""
+            if not tok:
+                raise HubPermanent(
+                    "no Context Hub token on this device: enter it in Settings, Context Hub"
+                )
+            return url, tok
+
+        if is_conn:
+            # Every client shares the connection; the client picks the
+            # hub project (named after it, created on first push).
+            cached = (binding.get("clientProjects") or {}).get(scope_key(client))
+            proj_id = (
+                (cached.get("projectId") or "").strip()
+                if isinstance(cached, dict) else ""
+            )
+            if not proj_id:
+                hub_url, token = _credentials()
+                proj_id = self._project_for_client(
+                    binding, hub_url, token, client,
+                    session_client=getattr(session, "client", "") or "",
+                )
+        else:
+            proj_id = (binding.get("projectId") or "").strip()
         if not ws_id or not proj_id:
             raise HubPermanent("Context Hub binding is missing workspaceId or projectId")
+        # The hub project is the client, so the recorder project it was
+        # filed under travels with the record.
+        recorder_project = (
+            (getattr(session, "project", "") or "").strip() if is_conn else ""
+        )
 
         open_items = [
             item for item in (getattr(session, "action_items_struct", None) or [])
@@ -882,6 +1269,11 @@ class HubPushService:
         ][:_MAX_MEMORIES_PER_SESSION]
 
         session_args = _build_session_payload(session, ws_id, proj_id)
+        if recorder_project:
+            session_args["goal"] = (
+                f"Meeting ({recorder_project}): "
+                + session_args["goal"].removeprefix("Meeting: ")
+            )[:500]
         session_fp = _payload_fingerprint(session_args)
         progress = self._ledger_for(
             binding, sid,
@@ -925,22 +1317,21 @@ class HubPushService:
                 "memories_created": 0,
             }
 
-        hub_url = (binding.get("hubUrl") or self._get_hub_url() or "").strip().rstrip("/")
-        err = _base_url_error(hub_url)
-        if err:
-            raise HubPermanent(f"Context Hub URL {err}")
-
-        token = secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)) or ""
         if not token:
-            raise HubPermanent(
-                "no Context Hub token on this device — paste the connection block once to push from it"
-            )
+            hub_url, token = _credentials()
 
         session_pushed = False
         if send_session:
-            self._call_mcp_tool(
-                hub_url, token, "record_session", session_args, scope=scope
-            )
+            try:
+                self._call_mcp_tool(
+                    hub_url, token, "record_session", session_args, scope=scope
+                )
+            except HubPermanent:
+                # The client's project may have been deleted or archived
+                # on the hub: look it up afresh on the retry.
+                if is_conn:
+                    self._forget_client_project(client)
+                raise
             progress["session"] = session_fp
             session_pushed = True
             self._save_step_progress(scope, sid, progress)
@@ -958,6 +1349,8 @@ class HubPushService:
                 "tags": ["meeting-action"],
             }
             desc_parts = []
+            if recorder_project:
+                desc_parts.append(f"Project: {recorder_project}")
             if owner:
                 desc_parts.append(f"Owner: {owner}")
             if sid:
@@ -997,6 +1390,7 @@ class HubPushService:
         self._record_result(scope, ok=True, note=note, session_id=sid or None)
         with self._ctx_lock:
             self._ctx_cache.pop(scope, None)
+            self._ctx_cache.pop(f"{scope}:{scope_key(client)}", None)
         logger.info(f"context hub push {scope}: {note}")
         return {
             "skipped": False,
@@ -1035,7 +1429,9 @@ class HubPushService:
         if not token:
             return ""
 
-        cache_key = scope
+        cache_key = (
+            f"{scope}:{scope_key(client_key)}" if scope == CONNECTION_KEY else scope
+        )
         now = time.monotonic()
         with self._ctx_lock:
             cached = self._ctx_cache.get(cache_key)
@@ -1044,7 +1440,23 @@ class HubPushService:
                 return raw_cached[:max_chars].strip() if max_chars > 0 else raw_cached
 
         ws_id = (binding.get("workspaceId") or "").strip()
-        proj_id = (binding.get("projectId") or "").strip()
+        if scope == CONNECTION_KEY:
+            # Never creates a project: a client with none yet has no
+            # context to read.
+            try:
+                proj_id = self._project_for_client(
+                    binding, hub_url, token, (client_key or "").strip().lower(),
+                    create=False, timeout_s=_PULL_TIMEOUT_S,
+                )
+            except Exception as e:
+                logger.debug(f"Context Hub project lookup failed: {e}")
+                proj_id = ""
+            if not proj_id:
+                with self._ctx_lock:
+                    self._ctx_cache[cache_key] = (now, _PULL_FAILURE_CACHE_TTL_S, "")
+                return ""
+        else:
+            proj_id = (binding.get("projectId") or "").strip()
         if not ws_id or not proj_id:
             return ""
         args: Dict[str, Any] = {

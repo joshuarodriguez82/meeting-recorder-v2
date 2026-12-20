@@ -742,12 +742,37 @@ def render_hub_binding(
         else:
             scopes = {}
 
+    conn = bindings.get("@connection")
+    if isinstance(conn, dict):
+        # One connection in Settings serves every client; each client's
+        # meetings go to the hub project named after the client.
+        mapped = (conn.get("clientProjects") or {}).get(c) or {}
+        proj_id = mapped.get("projectId") or (
+            "(none yet: created on the client's first pushed meeting)")
+        lines = [
+            f"AI Context Hub project for {client}"
+            + (f" / {project}" if project else "") + ":",
+            "",
+            f"- workspaceId: {conn.get('workspaceId') or '(none)'}",
+            f"- projectId: {proj_id}",
+        ]
+        if mapped.get("projectName"):
+            lines.append(f"- projectName: {mapped['projectName']}")
+        lines.append(f"- hubUrl: {conn.get('hubUrl') or '(none)'}")
+        if conn.get("broken"):
+            lines.append(
+                f"- WARNING: the connection is marked broken "
+                f"({conn.get('broken_reason') or 'token rejected'})."
+            )
+        lines.append(f"- tokenPresent: {bool(conn.get('token_present'))}")
+        return "\n".join(lines)
+
     if not scopes:
         where = f"{client} / {project}" if project else client
         return (
-            f"{where} is NOT BOUND to an AI Context Hub project. This is an "
-            f"empty result, not a failure to read: bind it from Settings by "
-            f"pasting the Context Hub connection block."
+            f"{where} is NOT BOUND to an AI Context Hub project, and no "
+            f"Context Hub connection is set up. This is an empty result, not "
+            f"a failure to read: set it up in Settings, Context Hub."
         )
 
     lines = [

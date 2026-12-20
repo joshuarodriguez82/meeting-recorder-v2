@@ -16,6 +16,7 @@ import {
 import { GpuAccelerationCard } from "./gpu-acceleration-card";
 import { KnownSpeakersSection } from "./known-speakers-section";
 import { SemanticIndexSection } from "./semantic-index-section";
+import { HubConnectionCard } from "./hub-connection-card";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -791,6 +792,9 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
           </p>
         </CardContent>
       </Card>
+
+      {/* AI Context Hub: one connection for every client */}
+      <HubConnectionCard />
 
       {/* Email */}
       <Card>
