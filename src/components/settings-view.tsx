@@ -196,6 +196,13 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
   // a folder change shows up without the user having to leave the tab
   // and come back.
   const [settingsSavedAt, setSettingsSavedAt] = useState(0);
+  // Save Settings also saves the Context Hub card, which keeps its own
+  // state because its token goes to the keychain, not to config.env.
+  const hubSave = useRef<(() => Promise<string | null>) | null>(null);
+  const registerHubSave = useCallback(
+    (fn: (() => Promise<string | null>) | null) => { hubSave.current = fn; },
+    [],
+  );
   const [cleaning, setCleaning] = useState(false);
   const [ghostCount, setGhostCount] = useState<number | null>(null);
   const [purging, setPurging] = useState(false);
@@ -264,7 +271,16 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
     setSaving(true);
     try {
       await api.saveSettings(settings);
-      toast.success("Settings saved. Restart for API/model changes to take effect.");
+      const hub = hubSave.current ? await hubSave.current() : null;
+      if (hub && hub !== "ok") {
+        toast.error(`Settings saved, but Context Hub did not connect: ${hub}`);
+      } else {
+        toast.success(
+          hub === "ok"
+            ? "Settings saved and Context Hub connected."
+            : "Settings saved. Restart for API/model changes to take effect.",
+        );
+      }
       // Let the parent re-pull settings so toggles that affect the shell
       // (e.g. the Today tab's visibility) reflect immediately without a
       // restart or focus event.
@@ -794,7 +810,7 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
       </Card>
 
       {/* AI Context Hub: one connection for every client */}
-      <HubConnectionCard />
+      <HubConnectionCard onRegisterSave={registerHubSave} />
 
       {/* Email */}
       <Card>

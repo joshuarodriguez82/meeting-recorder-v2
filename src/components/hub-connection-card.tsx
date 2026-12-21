@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type HubConnection } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import { toast } from "sonner";
@@ -22,13 +22,38 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
  *
  * The token is sent once, kept in the OS keychain by the backend, and
  * never shown again; leaving the field blank on a later save keeps it.
+ *
+ * The page's Save Settings button saves this card too (through
+ * onRegisterSave): a card on the Settings page that ignored that button
+ * left the fields looking saved when nothing was. A failure stays on
+ * the card, not only in a toast that is gone in a few seconds.
  */
-export function HubConnectionCard() {
+// The backend's reason, without the "400: {"detail": ...}" wrapping a
+// plain error response arrives in.
+function reasonOf(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const m = msg.match(/^\d{3}: (\{[\s\S]*\})$/);
+  if (m) {
+    try {
+      const detail = (JSON.parse(m[1]) as { detail?: unknown }).detail;
+      if (typeof detail === "string" && detail) return detail;
+    } catch { /* not JSON: show it as it came */ }
+  }
+  return msg;
+}
+
+export function HubConnectionCard({ onRegisterSave }: {
+  // Settings passes a setter; the card hands it a function that saves
+  // pending changes and resolves to null (nothing to save), "ok", or
+  // the reason it failed.
+  onRegisterSave?: (fn: (() => Promise<string | null>) | null) => void;
+} = {}) {
   const [conn, setConn] = useState<HubConnection | null>(null);
   const [hubUrl, setHubUrl] = useState("");
   const [token, setToken] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
   const [busy, setBusy] = useState<"" | "save" | "sync" | "disconnect">("");
+  const [error, setError] = useState("");
 
   const reload = useCallback(async () => {
     try {
@@ -48,9 +73,17 @@ export function HubConnectionCard() {
   const connected = !!conn?.connected;
   const tokenSaved = connected && !!conn?.token_present;
   const canSave = !!hubUrl.trim() && (!!token.trim() || tokenSaved);
+  // Anything typed that the backend does not hold yet.
+  const dirty = !!token.trim()
+    || hubUrl.trim().replace(/\/+$/, "") !== (connected ? conn?.hub_url || "" : "")
+    || workspaceId.trim() !== (connected ? conn?.workspace_id || "" : "");
 
-  const save = async () => {
+  // Resolves to "ok" or the reason it failed; never throws.
+  const connect = async (): Promise<string> => {
+    if (!hubUrl.trim()) return "Enter the hub address";
+    if (!token.trim() && !tokenSaved) return "Enter your personal access token";
     setBusy("save");
+    setError("");
     try {
       const res = await api.hubConnect({
         hub_url: hubUrl.trim(),
@@ -58,17 +91,40 @@ export function HubConnectionCard() {
         workspace_id: workspaceId.trim(),
       });
       setConn(res.connection);
+      setHubUrl(res.connection.hub_url || "");
       setWorkspaceId(res.connection.workspace_id || "");
       setToken("");
-      toast.success(
-        `Connected to ${res.connection.workspace_name || res.connection.workspace_id}`,
-      );
+      return "ok";
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      const why = reasonOf(e);
+      setError(why);
+      return why;
     } finally {
       setBusy("");
     }
   };
+
+  const save = async () => {
+    const result = await connect();
+    if (result === "ok") toast.success("Context Hub connected");
+    else {
+      setError(result);
+      toast.error(`Context Hub not connected: ${result}`);
+    }
+  };
+
+  // Save Settings saves this card when it has changes.
+  const pending = useRef<() => Promise<string | null>>(async () => null);
+  pending.current = async () => {
+    if (!dirty || (!hubUrl.trim() && !token.trim() && !workspaceId.trim())) return null;
+    const result = await connect();
+    if (result !== "ok") setError(result);
+    return result;
+  };
+  useEffect(() => {
+    onRegisterSave?.(() => pending.current());
+    return () => onRegisterSave?.(null);
+  }, [onRegisterSave]);
 
   const syncAll = async () => {
     setBusy("sync");
@@ -83,7 +139,7 @@ export function HubConnectionCard() {
           : `No processed meetings with a client to send.${skipped}`,
       );
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      toast.error(reasonOf(e));
     } finally {
       setBusy("");
     }
@@ -98,10 +154,11 @@ export function HubConnectionCard() {
     try {
       await api.hubDisconnect();
       setToken("");
+      setError("");
       await reload();
       toast.success("Context Hub disconnected");
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e));
+      toast.error(reasonOf(e));
     } finally {
       setBusy("");
     }
@@ -201,22 +258,36 @@ export function HubConnectionCard() {
             {busy === "save" && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
             {connected ? "Save" : "Connect"}
           </Button>
+          <Button
+            variant="outline"
+            onClick={syncAll}
+            disabled={!!busy || !connected || !conn?.token_present || !!conn?.broken}
+            title={connected ? undefined : "Connect first to send past meetings"}
+          >
+            {busy === "sync" && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+            Send past meetings
+          </Button>
           {connected && (
-            <>
-              <Button
-                variant="outline"
-                onClick={syncAll}
-                disabled={!!busy || !conn?.token_present || !!conn?.broken}
-              >
-                {busy === "sync" && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-                Send past meetings
-              </Button>
-              <Button variant="ghost" onClick={disconnect} disabled={!!busy}>
-                Disconnect
-              </Button>
-            </>
+            <Button variant="ghost" onClick={disconnect} disabled={!!busy}>
+              Disconnect
+            </Button>
           )}
         </div>
+        {error ? (
+          <p className="flex items-start gap-2 text-sm text-destructive" role="alert">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            Not connected: {error}
+          </p>
+        ) : !connected ? (
+          <p className="text-xs text-muted-foreground">
+            Not connected yet. Click Connect (or Save Settings) to connect;
+            Send past meetings becomes available once it is.
+          </p>
+        ) : dirty ? (
+          <p className="text-xs text-muted-foreground">
+            Unsaved changes. Click Save (or Save Settings) to apply them.
+          </p>
+        ) : null}
       </CardContent>
     </Card>
   );
