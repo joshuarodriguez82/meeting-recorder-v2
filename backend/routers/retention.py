@@ -7,6 +7,7 @@ import asyncio
 from typing import Optional
 from fastapi import HTTPException
 from pydantic import BaseModel
+from services.ghost_sessions import clear
 from services.retention_service import cleanup as run_retention_cleanup, folder_stats
 
 from routers import RouteTable, srv
@@ -72,8 +73,8 @@ class GhostSessionDeleteRequest(BaseModel):
 @routes.delete("/ghost-sessions")
 async def delete_ghost_sessions(req: GhostSessionDeleteRequest):
     """Bulk-delete ghost session JSONs (and their sidecar files).
-    Refuses to touch a session JSON whose audio_path EXISTS on disk —
-    that would be deleting a real recording, not a ghost.
+    Refuses to touch a session with audio or anything else in it: that
+    would be deleting a real meeting, not a ghost.
 
     Accepts either an explicit ``session_ids`` list (what the UI picker
     sends) or a ``min_age_days`` cutoff (the auto-purge path uses 14)."""
@@ -103,30 +104,15 @@ async def delete_ghost_sessions(req: GhostSessionDeleteRequest):
     for c in candidates:
         json_path = _P(c["json_path"])
         sid = c["session_id"]
-        # Defence in depth: re-check audio_path doesn't exist now (the
-        # scan was on a worker thread; a parallel sync could have
-        # hydrated it). Refuse the delete if the WAV actually exists.
-        audio = c.get("audio_path") or ""
-        if audio and _P(audio).exists():
-            errors.append({
-                "session_id": sid,
-                "error": "audio file exists now — not deleting",
-            })
-            continue
-        # Delete the JSON + every sidecar (session_<id>.commitments.json,
-        # session_<id>.item_status.json, etc.)
-        stem = f"session_{sid}"
         try:
-            for sidecar in json_path.parent.glob(f"{stem}.*"):
-                try:
-                    sidecar.unlink()
-                except OSError as e:
-                    errors.append({
-                        "session_id": sid,
-                        "error": f"sidecar {sidecar.name}: {e}",
-                    })
-            deleted.append(sid)
-        except Exception as e:
+            if await asyncio.to_thread(clear, json_path):
+                deleted.append(sid)
+            else:
+                errors.append({
+                    "session_id": sid,
+                    "error": "no longer empty, so it was kept",
+                })
+        except OSError as e:
             errors.append({"session_id": sid, "error": str(e)})
 
     logger.info(

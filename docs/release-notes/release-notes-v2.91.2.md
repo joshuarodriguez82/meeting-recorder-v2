@@ -34,9 +34,14 @@ App-only. The Chrome extension stays at **1.25.0**.
 
 ## Update before the next launch of an older version
 
-Anyone with automatic audio clean-up turned on should install this
-version. Copy the `session_*.json` files from the recordings folder to
-another folder first: opening an older version once more can still delete
+Everyone should install this version. It matters most if you:
+
+- have automatic audio clean-up turned on, or have used **Clean up now**
+- deleted recordings (`.wav` files) by hand
+- moved the recordings folder, or share it with another computer
+
+Copy the `session_*.json` files from the recordings folder to another
+folder first: opening an older version once more can still delete
 meetings.
 
 ## What was wrong
@@ -52,18 +57,30 @@ meetings.
   the next launch. The **Delete ghost sessions** button in Settings did
   the same without the 14 days.
 
-Audio clean-up is off by default. Meetings that still have their audio
-were not affected.
+Audio clean-up is off by default. Two other cases were affected without
+it, and these could lose the audio as well:
+
+- meetings from before the recordings folder was moved, or from another
+  computer that shares it
+- a recording cut short by a crash, when the app was next opened 14 days
+  or more later: clearing the row could delete the recording while it was
+  being recovered
 
 ## What changed
 
 - A session is cleared only when it has no audio **and** nothing in it:
   no transcript, summary, notes, screenshots, extracted items or recorded
-  length. The button in Settings follows the same rule and says so.
+  length, no file beside it with something in it, and no raw recording
+  still waiting to be recovered. The button in Settings follows the same
+  rule and says so.
+- Each session is checked again at the moment it is deleted.
+- At launch, recovering a cut-off recording now finishes before old empty
+  rows are cleared.
 - A sync client's conflict copy of a session no longer causes the
   original to be deleted.
-- At launch, sessions recorded on another computer that shares the folder
-  are left alone.
+- Sessions recorded into another folder path are left alone, by the
+  button too. If two computers record into the same shared folder under
+  the same path, let both finish syncing before using the button.
 
 ## Looking for a meeting that is already gone
 

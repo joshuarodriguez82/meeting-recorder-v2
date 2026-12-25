@@ -322,7 +322,7 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
     if (!confirm(
       `Delete ${ghostCount} empty session row(s)?\n\n` +
       "They have no audio, transcript, summary or notes. " +
-      "Recordings whose audio is still syncing down from the cloud will be SKIPPED automatically."
+      "If another computer records into the same folder, let it finish syncing first."
     )) return;
     setPurging(true);
     try {

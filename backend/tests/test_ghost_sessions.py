@@ -27,7 +27,8 @@ import pytest
 import importlib.util
 import sys
 
-from services.ghost_sessions import expected_here, is_stub
+from services import ghost_sessions
+from services.ghost_sessions import clear, is_stub
 
 
 def _load_scan_helper():
@@ -252,8 +253,83 @@ def test_a_session_file_that_is_not_a_session_is_skipped(
     assert _scan_ghost_sessions(str(recordings_dir)) == []
 
 
-def test_only_this_machines_stubs_go_on_their_own():
-    assert expected_here("/rec/session_A.wav", "/rec")
-    assert expected_here("/rec/session_A.wav", "/rec/")
-    assert not expected_here("/another/machine/session_A.wav", "/rec")
-    assert not expected_here("C:\\Recordings\\session_A.wav", "/rec")
+@pytest.mark.parametrize("audio_path", [
+    "/another/machine/session_AAAA1111.wav",
+    "C:\\Recordings\\session_AAAA1111.wav"])
+def test_a_session_recorded_into_another_folder_is_not_a_ghost(
+        recordings_dir: Path, audio_path: str):
+    """Its audio may still be on its way from the other computer."""
+    _write_session_json(
+        recordings_dir / "session_AAAA1111.json", "AAAA1111", audio_path)
+    assert _scan_ghost_sessions(str(recordings_dir)) == []
+
+
+@pytest.fixture
+def stub(recordings_dir: Path) -> Path:
+    path = recordings_dir / "session_AAAA1111.json"
+    _write_session_json(
+        path, "AAAA1111", str(recordings_dir / "session_AAAA1111.wav"))
+    return path
+
+
+@pytest.fixture
+def capture_dir(tmp_path: Path, monkeypatch) -> Path:
+    folder = tmp_path / "capture"
+    folder.mkdir()
+    monkeypatch.setattr(ghost_sessions, "_local_capture_dir", lambda: folder)
+    return folder
+
+
+@pytest.mark.parametrize("name", [
+    "_recording_AAAA1111.wav", "_loopback_AAAA1111.wav"])
+@pytest.mark.parametrize("where", ["capture_dir", "recordings_dir"])
+def test_a_recording_running_or_not_yet_recovered_is_kept(
+        request, stub: Path, capture_dir: Path, name: str, where: str):
+    """The raw capture is all there is of it, and recovery needs the
+    session file for the title, the client and who was there."""
+    folder = request.getfixturevalue(where)
+    (folder / name).write_bytes(b"\x00" * 2048)
+    assert _scan_ghost_sessions(str(stub.parent)) == []
+    assert not clear(stub) and stub.exists()
+
+
+@pytest.mark.parametrize("name, contents", [
+    ("session_AAAA1111.m4a", "sound"),
+    ("session_AAAA1111.commitments.json", '[{"description": "Send it"}]'),
+    ("session_AAAA1111.sync-conflict-20261216.json", '{"summary": "Done"}'),
+    ("session_AAAA1111.item_status.json", "{ cut off"),
+    ("session_AAAA1111.embeddings.npz", "x")])
+def test_a_file_beside_it_with_something_in_it_keeps_a_session(
+        stub: Path, name: str, contents: str):
+    beside = stub.parent / name
+    beside.write_text(contents, encoding="utf-8")
+    assert _scan_ghost_sessions(str(stub.parent)) == []
+    assert not clear(stub) and stub.exists() and beside.exists()
+
+
+def test_clearing_a_stub_takes_its_log_and_nothing_of_another(stub: Path):
+    folder = stub.parent
+    own = [folder / "session_AAAA1111.log",
+           folder / "session_AAAA1111.commitments.json"]
+    own[0].write_text("[start] ...", encoding="utf-8")
+    own[1].write_text("[]", encoding="utf-8")
+    others = [folder / "session_AAAA11112.json", folder / "notes.txt"]
+    for other in others:
+        other.write_text("{}", encoding="utf-8")
+    assert clear(stub)
+    assert sorted(folder.iterdir()) == sorted(others)
+
+
+def test_what_came_back_since_the_list_was_made_is_kept(stub: Path):
+    assert _scan_ghost_sessions(str(stub.parent)), "listed first"
+    audio = stub.with_suffix(".wav")
+    audio.write_bytes(b"\x00" * 2048)
+    assert not clear(stub)
+    assert stub.exists() and audio.exists()
+
+
+def test_clearing_what_is_gone_or_unreadable_does_nothing(recordings_dir: Path):
+    broken = recordings_dir / "session_AAAA1111.json"
+    assert not clear(broken)
+    broken.write_text("{ cut off", encoding="utf-8")
+    assert not clear(broken) and broken.exists()

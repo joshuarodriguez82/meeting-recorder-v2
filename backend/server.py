@@ -4852,8 +4852,8 @@ _retention_routes.register(app)
 
 
 def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
-    """Enumerate session_*.json files with no audio on disk and nothing
-    in them (services/ghost_sessions.is_stub).
+    """Enumerate session_*.json files with no audio and nothing in them
+    (services/ghost_sessions.is_stub).
 
     "Ghost sessions" are JSON stubs that v2.11.1's start-of-recording
     write left behind when the backend crashed mid-recording or
@@ -4883,7 +4883,7 @@ def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
             continue
         # An empty audio_path means the session was created but never
         # paired with a WAV; the recover_orphans path handles those.
-        if not isinstance(data, dict) or not is_stub(data, json_path):
+        if not is_stub(data, json_path):
             continue
         audio_path = data["audio_path"]
         try:
