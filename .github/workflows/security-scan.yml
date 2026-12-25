@@ -100,7 +100,7 @@ jobs:
         # clean pass — "couldn't read it" must never render as "nothing there".
         run: |
           bandit -c scripts/ci/bandit.yaml -f json -o bandit-report.json -q \
-            -r backend scripts tools setup.py zip-bundle.py make_shortcut.py || true
+            -r backend mcp-server/meeting_recorder_mcp mcp-server/scripts mcp-server/run_mcp_server.py scripts tools setup.py zip-bundle.py make_shortcut.py || true
           test -s bandit-report.json || { echo "::error::bandit produced no report — the scan did not run"; exit 1; }
       - name: Compare against baseline
         run: |
@@ -149,7 +149,7 @@ jobs:
             --config=p/owasp-top-ten \
             --metrics=off \
             --json -o semgrep-report.json \
-            backend src chrome-extension mobile scripts tools src-tauri || true
+            backend mcp-server/meeting_recorder_mcp mcp-server/scripts mcp-server/run_mcp_server.py src chrome-extension mobile scripts tools src-tauri || true
           test -s semgrep-report.json || { echo "::error::semgrep produced no report — the scan did not run"; exit 1; }
       - name: Compare against baseline
         run: |

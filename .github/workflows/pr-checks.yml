@@ -7,10 +7,7 @@
 #
 #   - frontend: `next build` — the same step release runs via
 #                tauri-prebuild. It typechecks against the strict
-#                tsconfig. No standalone eslint: the repo has ~39
-#                pre-existing lint errors unrelated to any one change
-#                and release doesn't lint, so a lint gate would just
-#                block every PR on inherited debt.
+#                tsconfig. Plus eslint over src/, errors only.
 #   - backend:  byte-compile every Python module (catches syntax errors
 #                in the FastAPI sidecar without installing the heavy
 #                ML deps).
@@ -51,13 +48,10 @@ jobs:
           node-version: 20
           cache: npm
       - name: Install dependencies
-        run: npm install
-      # No standalone `eslint` step: the repo carries ~39 pre-existing
-      # lint errors (newer eslint-config-next ruleset) in files unrelated
-      # to any given change, and the release pipeline doesn't lint. A
-      # blocking lint gate here would red-flag every PR for debt it
-      # didn't introduce. `next build` is what actually ships and it
-      # typechecks against the strict tsconfig — that's the real gate.
+        # `ci`, as the release does: what the lock file says, or a failure.
+        run: npm ci
+      - name: Lint
+        run: npm run lint -- --quiet
       # Runs before the build: it is seconds, and a failure here is a
       # more precise message than a build error. Added with the harness
       # itself — v2.72.0 shipped a Windows-hostile config snippet that
@@ -76,8 +70,8 @@ jobs:
         run: npm run build
       # A SMALL LINT GATE, FOR CRASHES ONLY.
       #
-      # Still no blanket eslint step, for the reason above. But the
-      # 2026-09-11 field repro was a const read one line before its
+      # The step above covers src/. This one also covers the extension
+      # and the scripts. The 2026-09-11 field repro was a const read one line before its
       # useState — every render of the Speakers tab threw and the whole
       # window showed WebView2's "This page couldn't load". `next build`
       # passed: tsc will not flag a reference inside a closure, because
@@ -135,6 +129,8 @@ jobs:
         run: pip install numpy scipy soundfile pytest fastapi httpx olefile av==18.1.0 python-dotenv==1.2.3
       - name: Run backend tests
         run: python -m pytest backend/tests -q
+      - name: Run the AI review script's tests
+        run: python scripts/ci/test_ai_code_review.py
       # The MCP server is a standalone package (its own pyproject, no
       # imports from backend/) and its suite was running NOWHERE — a
       # genuinely failing test sat green-by-absence on main until

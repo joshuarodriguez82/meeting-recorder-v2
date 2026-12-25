@@ -132,6 +132,16 @@ jobs:
             echo "::error file=src-tauri/tauri.conf.json::Tag $TAG points at a tree whose tauri.conf.json says $CONF_VERSION. Either bump tauri.conf.json on this ref first, or re-fire workflow_dispatch with input tag=v$CONF_VERSION."
             exit 1
           fi
+          # The other two places that say which version this is. Cargo.toml
+          # had said 2.28.0 for sixty releases.
+          for V in \
+            "package.json=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")" \
+            "src-tauri/Cargo.toml=$(python3 -c "import tomllib; print(tomllib.load(open('src-tauri/Cargo.toml','rb'))['package']['version'])")"; do
+            if [ "${V#*=}" != "$TAG_VERSION" ]; then
+              echo "::error file=${V%%=*}::${V%%=*} says ${V#*=}, and the release is $TAG_VERSION. Bump it on this ref first."
+              exit 1
+            fi
+          done
           echo "Version gate passed."
       - name: Create or move tag at current SHA (workflow_dispatch + publish)
         if: github.event_name == 'workflow_dispatch' && steps.compute.outputs.publish == 'true'
@@ -240,7 +250,7 @@ jobs:
       # libssl-dev / etc. — we don't build Linux here so skipping.
 
       - name: Install npm dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build the app
         # `npx tauri build` runs `beforeBuildCommand` from tauri.conf.json,
@@ -294,7 +304,9 @@ jobs:
         # ChromeExtensionCard for the user-facing setup UI.
         run: |
           if (Test-Path chrome-extension) {
-            Compress-Archive -Path chrome-extension\* -DestinationPath artifacts\chrome-extension.zip -Force
+            # Without its tests, which are for this repository only.
+            $files = Get-ChildItem chrome-extension\* -Exclude tests
+            Compress-Archive -Path $files.FullName -DestinationPath artifacts\chrome-extension.zip -Force
             Write-Host "Created artifacts\chrome-extension.zip"
             Get-ChildItem artifacts
           } else {

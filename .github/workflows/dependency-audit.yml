@@ -90,6 +90,10 @@ jobs:
           - requirements: backend/requirements-mac.txt
             platform: ubuntu-latest
             label: requirements-mac.txt / macOS+Linux
+          # A package of its own: its dependencies are in its pyproject.
+          - requirements: mcp-server
+            platform: ubuntu-latest
+            label: mcp-server
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -103,7 +107,9 @@ jobs:
         shell: bash
         run: |
           set +e
-          OUT="$(pip-audit -r "${{ matrix.requirements }}" --format markdown 2>pip-audit-stderr.log)"
+          MANIFEST="${{ matrix.requirements }}"
+          if [ -d "$MANIFEST" ]; then SOURCE=("$MANIFEST"); else SOURCE=(-r "$MANIFEST"); fi
+          OUT="$(pip-audit "${SOURCE[@]}" --format markdown 2>pip-audit-stderr.log)"
           RC=$?
           {
             echo "### Python — \`${{ matrix.requirements }}\` (${{ matrix.platform }})"
