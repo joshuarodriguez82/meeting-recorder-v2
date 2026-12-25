@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import dotenv  # noqa: F401  before a test file puts a stand-in there for all
 import numpy as np
 import pytest
 import soundfile as sf

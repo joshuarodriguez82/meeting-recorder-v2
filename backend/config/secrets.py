@@ -21,6 +21,7 @@ This is a one-shot migration; subsequent reads come from the keychain.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Optional
 
@@ -84,20 +85,14 @@ def set_secret(name: str, value: str) -> bool:
         return False
 
 
-def _address_entry(name: str) -> str:
-    return name + "::address"
-
-
 def set_token(name: str, token: str, address: str) -> bool:
     """Keep ``token`` for use with ``address`` and no other. False when
     the keychain did not take it."""
-    return (set_secret(_address_entry(name), address)
-            and set_secret(name, token))
+    return set_secret(name, json.dumps({"address": address, "token": token}))
 
 
 def forget_token(name: str) -> None:
     set_secret(name, "")
-    set_secret(_address_entry(name), "")
 
 
 def get_token(name: str, address: str) -> Optional[str]:
@@ -107,20 +102,23 @@ def get_token(name: str, address: str) -> Optional[str]:
     Which address a portal or hub binding uses is in a file beside the
     recordings, and that folder can be synced or shared. Someone else who
     can write to it could name their own server there and be sent the
-    token. So the address is kept in the keychain too, and a binding with
-    another one needs its token entered again.
+    token. So the address is kept with the token, in one entry: with two,
+    the token was still found when reading its address failed. A binding
+    with another address needs its token entered again.
 
     A token from a version that kept no address is good for the one its
-    binding has when it is first read here."""
-    token = get_secret(name)
-    if not token or not address:
+    binding has when it is first read here, once that has been noted."""
+    entry = get_secret(name)
+    if not entry or not address:
         return None
-    kept_for = get_secret(_address_entry(name))
-    if not kept_for:
-        set_secret(_address_entry(name), address)
-        return token
-    if same_origin(kept_for, address):
-        return token
+    try:
+        kept = json.loads(entry)
+    except ValueError:
+        kept = None
+    if not isinstance(kept, dict):
+        return entry if set_token(name, entry, address) else None
+    if same_origin(str(kept.get("address") or ""), address):
+        return kept.get("token") or None
     log.warning("The token for %s was entered for another address than the "
                 "one its binding has now; not using it", name)
     return None

@@ -74,6 +74,29 @@ def test_a_token_of_an_older_version_gets_the_address_in_use(keychain):
     assert secrets.get_token("t", "https://hub.example") == TOKEN
 
 
+def test_a_token_is_not_used_when_the_keychain_fails(keychain, monkeypatch):
+    """The address was an entry of its own. When only that one could not
+    be read, the token passed for one of an older version: it was sent to
+    the address in the file, and kept for it from then on."""
+    secrets.set_token("t", TOKEN, "https://hub.example")
+    assert len(keychain) == 1, "nothing to read separately"
+    monkeypatch.setattr(secrets, "get_secret", lambda name: None)
+    assert secrets.get_token("t", "https://evil.example") is None
+
+
+def test_an_old_token_waits_until_its_address_is_noted(keychain, monkeypatch):
+    keychain["t"] = TOKEN
+    monkeypatch.setattr(secrets, "set_secret", lambda name, value: False)
+    assert secrets.get_token("t", "https://evil.example") is None
+
+
+def test_a_refused_new_token_leaves_the_old_one_working(keychain, monkeypatch):
+    secrets.set_token("t", TOKEN, "https://hub.example")
+    monkeypatch.setattr(secrets, "set_secret", lambda name, value: False)
+    assert not secrets.set_token("t", "new", "https://other.example")
+    assert secrets.get_token("t", "https://hub.example") == TOKEN
+
+
 def test_a_forgotten_token_leaves_nothing(keychain):
     secrets.set_token("t", TOKEN, "https://hub.example")
     secrets.forget_token("t")
@@ -119,6 +142,13 @@ def test_a_portal_token_does_not_follow_a_changed_address(
 
     _bind_portal(portal, "https://portal.example")
     assert portal.should_push("acme", "rollout"), "pasted again, it works"
+
+
+def test_a_portal_token_is_not_kept_without_an_address(tmp_path, keychain):
+    svc = pps.PortalPushService(tmp_path, get_portal_url=lambda: "")
+    with pytest.raises(ValueError, match="address is missing"):
+        _bind_portal(svc, "")
+    assert keychain == {}
 
 
 # ── The hub ─────────────────────────────────────────────────────────

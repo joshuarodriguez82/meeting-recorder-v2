@@ -4,6 +4,7 @@ POST /settings).
 """
 
 import asyncio
+import tempfile
 from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -318,20 +319,21 @@ async def save_settings(payload: SettingsDTO):
         (svc.settings.session_archive_dir or "").strip() if svc.settings else ""
     )
 
-    # The app cannot start without its recordings folder, so a new one is
-    # made before it is saved: saved first, a folder that cannot be made
-    # left the app failing at every start, with no Settings to fix it in.
-    if payload.recordings_dir != prev_recordings_dir:
-        try:
-            Path(payload.recordings_dir or ".").mkdir(
-                parents=True, exist_ok=True)
-        except (OSError, ValueError) as e:
-            raise HTTPException(
-                status_code=400,
-                detail=("The recordings folder cannot be used: "
-                        f"{payload.recordings_dir} ({e}). "
-                        "Nothing was saved."),
-            ) from e
+    # The app cannot start without a recordings folder it can write to.
+    # Saved first, one it can't left the app failing at every start, with
+    # no Settings to change it in.
+    try:
+        folder = Path(payload.recordings_dir or ".")
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except (OSError, ValueError) as e:
+        raise HTTPException(
+            status_code=400,
+            detail=("The recordings folder cannot be used: "
+                    f"{payload.recordings_dir} ({e}). "
+                    "Nothing was saved."),
+        ) from e
 
     # Validate the Session Archive folder BEFORE writing it. Deliberately
     # does NOT mkdir a missing path — this setting exists specifically to

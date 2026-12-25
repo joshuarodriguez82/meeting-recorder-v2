@@ -114,10 +114,12 @@ async def qa_inline_stream(req: QAInlineRequest):
     import json as _json
 
     svc.load_settings()
-    if not svc.qa_svc or svc.summarizer is None:
+    # The words of a running call go where the Live Co-Pilot's go, and
+    # nowhere else: that can be a model on the user's own network.
+    if not svc.qa_svc or svc.live_summarizer is None:
         raise HTTPException(
             status_code=409,
-            detail=svc.no_ai(),
+            detail=svc.no_ai(live=True),
         )
     if not (req.query or "").strip():
         raise HTTPException(status_code=400, detail="query cannot be empty")
@@ -126,7 +128,7 @@ async def qa_inline_stream(req: QAInlineRequest):
         try:
             yield ": connected\n\n"
             async for fragment in svc.qa_svc.stream_inline_answer(
-                req.query, req.context,
+                req.query, req.context, svc.live_summarizer,
             ):
                 yield "data: " + _json.dumps({"text": fragment}) + "\n\n"
             yield "event: done\ndata: \n\n"

@@ -1145,6 +1145,9 @@ class Services:
                     logger.warning(f"Summarizer init failed: {e}")
                     self.summarizer = None
                     self.ai_problem = str(e)
+            else:
+                # Not the one from before: its key was just removed.
+                self.summarizer = None
             # Live Co-Pilot override summarizer. When `live_ai_provider`
             # is set we build a second Summarizer pointing at whatever
             # cheap/free model the user picked for live ticks (local

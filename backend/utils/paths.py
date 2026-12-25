@@ -8,8 +8,27 @@ else, or right on another machine only.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Iterable, Optional
+
+_WINDOWS = os.name == "nt"
+
+
+def on_unknown_host(raw: object, folders: Iterable[Path]) -> bool:
+    """Whether ``raw`` is a Windows network path (``\\\\host\\share``) to
+    a place none of ``folders`` is in. Only to look whether such a file is
+    there, Windows signs in to that host as the user, so this goes by the
+    text and has to come first."""
+    if not _WINDOWS:
+        return False
+
+    def plain(path: object) -> str:
+        return str(path).replace("/", "\\").lower()
+    path = plain(raw)
+    return path.startswith("\\\\") and not any(
+        path.startswith(plain(folder).rstrip("\\") + "\\")
+        for folder in folders)
 
 
 def resolve_within(raw: object, folders: Iterable[Path]) -> Optional[Path]:
@@ -19,6 +38,8 @@ def resolve_within(raw: object, folders: Iterable[Path]) -> Optional[Path]:
     if not raw or not isinstance(raw, (str, Path)):
         return None
     folders = list(folders)
+    if on_unknown_host(raw, folders):
+        return None
     try:
         path = Path(raw).expanduser().resolve()
         if any(path.is_relative_to(folder) for folder in folders):

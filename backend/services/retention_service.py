@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from utils.logger import get_logger
-from utils.paths import resolve_within
+from utils.paths import on_unknown_host, resolve_within
 
 logger = get_logger(__name__)
 
@@ -119,21 +119,29 @@ def _base_name(data: dict) -> str:
     return f"session_{data.get('session_id') or ''}"
 
 
-def _own_audio(path: Path, session_id: str, folders: List[Path]) -> bool:
+def _own_audio(
+    path: Path, session_id: str, export_name: str,
+    recordings_dir: Path, client_folders: List[Path],
+) -> bool:
     """Whether ``path``, as named by that session's file, may be deleted.
 
     Session files are synced between machines, so one can be damaged,
     out of date or not written by this app, and whatever it names was
-    deleted. Only audio counts, and only in the recordings folder and
-    the clients' Designated Folders. Elsewhere, such as a recordings
-    folder used earlier, the name has to be one the recorder gives.
-    Another session's recording is never this one's to delete: that
+    deleted. Only audio counts, and only in the recordings folder. In a
+    client's Designated Folder, which is named in a synced file as well,
+    it has to be called what this meeting's export is called; elsewhere,
+    such as in a recordings folder used earlier, what the recorder calls
+    it. Another session's recording is never this one's to delete: that
     meeting may not have been transcribed yet."""
     if path.suffix.lower() not in _AUDIO_EXTS:
         return False
-    if re.fullmatch(r"session_[0-9a-fA-F]{4,}", path.stem):
-        return path.stem.lower() == f"session_{session_id}".lower()
-    return resolve_within(path, folders) is not None
+    recorded = re.fullmatch(
+        r"(?:session|_recording|_loopback)_([0-9a-fA-F]{4,})", path.stem)
+    if recorded:
+        return recorded[1].lower() == session_id.lower()
+    return (resolve_within(path, [recordings_dir]) is not None
+            or (path.stem == export_name
+                and resolve_within(path, client_folders) is not None))
 
 
 def cleanup(
@@ -173,8 +181,9 @@ def cleanup(
     processed_deleted = 0
     unprocessed_deleted = 0
     orphans_deleted = 0
-    own_folders = [Path(d).expanduser().resolve()
-                   for d in [recordings_dir, *(client_export_dirs or [])] if d]
+    own_folder = path.expanduser().resolve()
+    client_folders = [Path(d).expanduser().resolve()
+                      for d in client_export_dirs or [] if d]
 
     # 1. Walk session JSONs and delete their WAV based on processing status
     for json_path in path.glob("session_*.json"):
@@ -197,10 +206,11 @@ def cleanup(
             continue
 
         def owned(p: Path) -> bool:
-            if not p.is_file():
+            if (on_unknown_host(p, [own_folder, *client_folders])
+                    or not p.is_file()):
                 return False
             if not _own_audio(p, json_path.stem.removeprefix("session_"),
-                              own_folders):
+                              _base_name(data), own_folder, client_folders):
                 logger.warning(
                     "Retention: %s names a file that is not this app's "
                     "audio; left alone", json_path.name)
