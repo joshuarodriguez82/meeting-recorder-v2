@@ -36,7 +36,9 @@ Design notes:
     couple of minutes between re-imports is still recognized as one we
     already handled. We only auto-start a given event once per backend
     lifetime; if the user manually stops the recording mid-meeting we
-    don't immediately re-start it.
+    don't immediately re-start it. A start that FAILED is not one of
+    those: it is tried again on the next polls (MAX_START_ATTEMPTS), so
+    a headset switched on a minute late still gets its meeting recorded.
   - Manual recordings always win. If `recording_svc.is_recording` is
     True when our window fires, we mark the event as "handled" so we
     don't pounce the moment the user hits Stop.
@@ -79,6 +81,8 @@ def _is_all_day(meeting: dict) -> bool:
 
 class AutoRecordService:
     POLL_INTERVAL_S = 30
+    #: Polls spent on a meeting whose recording will not start: 5 minutes.
+    MAX_START_ATTEMPTS = 10
 
     def __init__(
         self,
@@ -89,6 +93,7 @@ class AutoRecordService:
         is_enabled: Callable[[], bool],
         get_todays_meetings: Optional[Callable[[], Any]] = None,
         is_blocked: Optional[Callable[[dict], bool]] = None,
+        on_start_failed: Optional[Callable[[dict, Exception], None]] = None,
     ):
         # Both meeting getters may be either a blocking callable (run on
         # a worker thread, the original contract — Outlook COM must
@@ -113,6 +118,13 @@ class AutoRecordService:
         # (permanent skip — survives restarts, matches recurring series
         # by subject). Default: nothing is blocked.
         self._is_blocked = is_blocked or (lambda _m: False)
+        # Told of every failed start, so the user can be. Until this, a
+        # recording that did not start was a line in the log.
+        self._on_start_failed = on_start_failed or (lambda _m, _e: None)
+        # Failed starts of the meetings still being tried:
+        # (dedup key, attempts).
+        self._failed: List[Tuple[Tuple[str, Optional[_dt.datetime]],
+                                 int]] = []
         self._task: Optional[asyncio.Task] = None
         # (normalized subject, start) pairs we've already attempted in
         # this backend lifetime — the "don't re-record" ledger. NOT a
@@ -246,7 +258,6 @@ class AutoRecordService:
                     f"auto-record: '{m.get('subject')}' is in window but a "
                     f"recording is already active; skipping.")
                 continue
-            self._mark_handled(m)
             logger.info(
                 f"auto-record: starting '{m.get('subject')}' "
                 f"(source={m.get('source') or 'outlook'}, "
@@ -254,7 +265,9 @@ class AutoRecordService:
             try:
                 await asyncio.to_thread(self._start_recording, m)
             except Exception as e:
-                logger.exception(f"auto-record start failed: {e}")
+                self._start_failed(m, e)
+                continue
+            self._mark_handled(m)
             # Only one auto-start per tick; if two events somehow
             # overlap we'll catch the next one on the following poll.
             break
@@ -337,15 +350,40 @@ class AutoRecordService:
         re-imported the same meeting a minute off" both resolve to ONE
         auto-start.
         """
+        return any(self._same(seen, m) for seen in self._handled)
+
+    def _same(self, seen: Tuple[str, Optional[_dt.datetime]],
+              m: dict) -> bool:
         key, start = self._dedup_key(m)
-        for seen_key, seen_start in self._handled:
-            if seen_key != key:
-                continue
-            if start is None or seen_start is None:
-                return True
-            if abs(start - seen_start) <= DEDUP_TOLERANCE:
-                return True
-        return False
+        seen_key, seen_start = seen
+        if seen_key != key:
+            return False
+        return (start is None or seen_start is None
+                or abs(start - seen_start) <= DEDUP_TOLERANCE)
+
+    def _start_failed(self, m: dict, error: Exception) -> None:
+        """Try again on the next poll, unless it is pointless."""
+        if self._is_recording():
+            # A manual start got there first, and the devices with it.
+            self._mark_handled(m)
+            return
+        attempts = 1 + next(
+            (n for key, n in self._failed if self._same(key, m)), 0)
+        self._failed = [(key, n) for key, n in self._failed
+                        if not self._same(key, m)]
+        if attempts < self.MAX_START_ATTEMPTS:
+            self._failed.append((self._dedup_key(m), attempts))
+            logger.warning(
+                f"auto-record: could not start (attempt {attempts}/"
+                f"{self.MAX_START_ATTEMPTS}, trying again): {error}")
+        else:
+            self._mark_handled(m)
+            logger.error(f"auto-record: giving up on this meeting after "
+                         f"{attempts} attempts: {error}")
+        try:
+            self._on_start_failed(m, error)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"auto-record: failure not reported: {e}")
 
     def _mark_handled(self, m: dict) -> None:
         if self._already_handled(m):
@@ -361,5 +399,9 @@ class AutoRecordService:
         cutoff = now - _dt.timedelta(days=1)
         self._handled = [
             (k, s) for k, s in self._handled
+            if s is None or s >= cutoff
+        ]
+        self._failed = [
+            ((k, s), n) for (k, s), n in self._failed
             if s is None or s >= cutoff
         ]

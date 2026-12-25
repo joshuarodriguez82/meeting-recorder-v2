@@ -34,16 +34,23 @@ import datetime
 import json
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Union
 
 from models.session import Session
 from services.session_service import SessionService
+from utils.atomic_io import replace_with_retry
 from utils.audio_utils import (
-    finalize_recording_streaming,
+    PARTIAL_SUFFIX,
+    merge_is_too_short,
+    merged_wav_problem,
+    repair_truncated_wav_header,
     wav_byte_implied_duration,
 )
+from utils.finalize_gate import finalize_slot
+from utils.finalize_runner import run_finalize_subprocess
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -86,19 +93,25 @@ def scan_orphans(
             final_wav = recs_path / f"session_{sid}.wav"
             final_json = recs_path / f"session_{sid}.json"
             lb_temp = scan_dir / f"_loopback_{sid}.wav"
-            # "Already finalized" means the merged session WAV exists
-            # AND a non-stub session JSON is present. A stub JSON
-            # (audio_path set but the WAV file doesn't exist yet) means
-            # finalize never completed — recovery still needs to run.
-            audio_complete = final_wav.exists()
-            json_complete = (
-                final_json.exists() and audio_complete
-            )
+            # "Already finalized" means the session JSON is there AND the
+            # merged WAV reads back as the whole recording. Its mere
+            # existence is not enough: a merge that died part-way in an
+            # older version left a file under the final name, and this
+            # flag is what lets the raw capture be deleted.
+            already_finalized = False
+            if final_json.exists() and final_wav.exists():
+                problem = merged_wav_problem(str(final_wav), str(mic_temp))
+                already_finalized = problem is None
+                if problem:
+                    logger.warning(
+                        f"session_{sid}.wav is not the whole recording "
+                        f"({problem}) — merging it again from the raw "
+                        f"capture")
             orphans_by_sid[sid] = {
                 "session_id": sid,
                 "mic": str(mic_temp),
                 "loopback": str(lb_temp) if lb_temp.exists() else "",
-                "already_finalized": bool(audio_complete and json_complete),
+                "already_finalized": already_finalized,
             }
 
     _add_from(Path(recordings_dir))
@@ -118,6 +131,16 @@ ACTIVE_CAPTURE_WINDOW_S = 120.0
 
 #: Status recover_orphans() reports for a temp it skipped as live.
 STATUS_SKIPPED_ACTIVE = "skipped_active"
+
+
+def _capture_scratch_files(parent: Path, sid: str = "") -> List[Path]:
+    """The intermediates a finalize writes to the capture dir, for one
+    session or, with no ``sid``, for all of them."""
+    if not parent.exists():
+        return []
+    tail = f"session_{sid}*.tmp.wav" if sid else "*.tmp.wav"
+    return [f for kind in ("_lb16k_", "_aecmic_")
+            for f in parent.glob(f"{kind}{tail}")]
 
 
 def _seconds_since_write(paths: List[str], now: float) -> Optional[float]:
@@ -140,6 +163,33 @@ def _seconds_since_write(paths: List[str], now: float) -> Optional[float]:
     return max(0.0, now - newest)
 
 
+_recheck_timer: Optional[threading.Timer] = None
+_recheck_lock = threading.Lock()
+
+
+def schedule_recheck(delay_s: float, sweep: Callable[[], None]) -> None:
+    """Run ``sweep`` once, ``delay_s`` from now, in the background. A new
+    call replaces one that has not run yet."""
+    global _recheck_timer
+    timer = threading.Timer(delay_s, sweep)
+    timer.daemon = True
+    with _recheck_lock:
+        if _recheck_timer is not None:
+            _recheck_timer.cancel()
+        _recheck_timer = timer
+    timer.start()
+
+
+def cancel_recheck() -> None:
+    """Drop a scheduled sweep. Called at shutdown, so a sweep cannot start
+    merging and deleting files in a backend that is going away."""
+    global _recheck_timer
+    with _recheck_lock:
+        if _recheck_timer is not None:
+            _recheck_timer.cancel()
+        _recheck_timer = None
+
+
 def recover_orphans(
     recordings_dir: str,
     session_svc: SessionService,
@@ -148,7 +198,8 @@ def recover_orphans(
     capture_dir: Optional[str] = None,
     active_window_s: float = ACTIVE_CAPTURE_WINDOW_S,
     now: Optional[float] = None,
-    active_session_ids: Optional[set] = None,
+    active_session_ids: Union[
+        Iterable[str], Callable[[], Iterable[str]], None] = None,
 ) -> List[Dict[str, str]]:
     """
     Merge orphan temp WAVs into real sessions and write a stub JSON so each
@@ -157,6 +208,12 @@ def recover_orphans(
 
     Returns a list of `{session_id, audio_path, duration_s, status}` for
     every orphan encountered.
+
+    ``active_session_ids`` names the sessions this process is recording or
+    finalizing right now; they are left alone whatever their files look
+    like. Pass a callable when that can change while the sweep runs: a
+    sweep that merges a long recording takes minutes, and a meeting that
+    started and stopped meanwhile must not be taken for a stuck one.
     """
     results: List[Dict[str, str]] = []
     recs_path = Path(recordings_dir)
@@ -164,7 +221,14 @@ def recover_orphans(
         return results
 
     now_ts = time.time() if now is None else now
-    active_sids = set(active_session_ids or ())
+
+    def _active_now() -> set:
+        ids = (active_session_ids() if callable(active_session_ids)
+               else active_session_ids)
+        return set(ids or ())
+
+    active_sids = _active_now()
+    cap_path = Path(capture_dir) if capture_dir else _local_capture_dir()
 
     # Every session_id this pass touches — used below to find sessions
     # left marked "finalizing" that scan_orphans() didn't even see (no
@@ -194,13 +258,19 @@ def recover_orphans(
         # capture dir; merging and unlinking a live temp leaves the real
         # recorder writing into a deleted file, and its stop then finds
         # nothing to save. Checked before every branch below, because
-        # each of them can unlink the temps. The in-progress session
-        # WAV is included so a finalize that is still writing its output
-        # is not treated as abandoned either.
-        idle_s = _seconds_since_write(
-            [mic, lb or "", str(recs_path / f"session_{sid}.wav")],
-            now_ts,
-        )
+        # each of them can unlink the temps. Everything a finalize
+        # writes counts too — its two intermediates and the output it is
+        # building — so one that is still running in another process
+        # (a child outlives a backend that was killed) is not treated as
+        # abandoned either.
+        finalize_files = [str(recs_path / f"session_{sid}.wav")]
+        finalize_files += [str(f) for f in recs_path.glob(
+            f"session_{sid}.*{PARTIAL_SUFFIX}")]
+        for parent in {recs_path, cap_path, Path(mic).parent}:
+            finalize_files += [
+                str(f) for f in _capture_scratch_files(parent, sid)]
+        idle_s = _seconds_since_write([mic, lb or "", *finalize_files],
+                                      now_ts)
         if idle_s is not None and idle_s < active_window_s:
             logger.info(
                 f"Capture temps for session {sid} were written "
@@ -241,6 +311,10 @@ def recover_orphans(
             continue
 
         final_wav = str(recs_path / f"session_{sid}.wav")
+        # Merged under a side name and moved into place only after the
+        # length check below, so a poor merge never replaces a file that
+        # is already there.
+        merged_wav = str(recs_path / f"session_{sid}.recovered.tmp.wav")
         try:
             logger.info(
                 f"Recovering orphan session {sid} "
@@ -249,13 +323,20 @@ def recover_orphans(
                    if lb else "")
                 + ")"
             )
-            duration_s, _ = finalize_recording_streaming(
-                mic_wav_path=mic,
-                loopback_wav_path=lb,
-                output_wav_path=final_wav,
-                target_sr=target_sr,
-            )
+            # In a child process, like a normal stop: a capture that
+            # crashes the merge natively must cost one session, not take
+            # the backend down on every launch. And inside the finalize
+            # slot, so it never competes with a stop's own finalize.
+            with finalize_slot():
+                duration_s, _, _ = run_finalize_subprocess(
+                    mic_wav_path=mic,
+                    loopback_wav_path=lb,
+                    output_wav_path=merged_wav,
+                    target_sr=target_sr,
+                    loopback_start_offset_s=None,
+                )
         except Exception as e:
+            _safe_unlink(merged_wav)
             logger.error(
                 f"Could not merge orphan session {sid}: {e} — temp files "
                 f"left on disk for manual recovery"
@@ -276,14 +357,14 @@ def recover_orphans(
         # that would have saved session 191D826D: 20+ min of mic bytes,
         # a 1-min merge, source deleted.
         mic_implied_s = wav_byte_implied_duration(mic)
-        if mic_implied_s > 5.0 and duration_s < mic_implied_s * 0.9 - 1.0:
+        if merge_is_too_short(duration_s, mic_implied_s):
             logger.error(
                 f"Merged {sid}.wav is {duration_s:.1f}s but the mic temp's "
                 f"bytes imply {mic_implied_s:.1f}s — refusing to discard the "
                 f"source. KEEPING temp files for manual recovery; dropping "
                 f"the truncated merge."
             )
-            _safe_unlink(final_wav)
+            _safe_unlink(merged_wav)
             _mark_finalize_failed_if_stuck(
                 session_svc, sid,
                 "The backend restarted mid-finalize and the recovered "
@@ -294,6 +375,16 @@ def recover_orphans(
                 "session_id": sid,
                 "status": "kept_source_duration_mismatch",
             })
+            continue
+
+        try:
+            replace_with_retry(merged_wav, final_wav)
+        except OSError as e:
+            logger.error(
+                f"Merged session {sid} but could not put it in place: {e} "
+                f"— temp files left on disk for the next launch")
+            _safe_unlink(merged_wav)
+            results.append({"session_id": sid, "status": f"merge_failed: {e}"})
             continue
 
         # Build a stub Session so SessionService.save writes JSON in the
@@ -389,6 +480,9 @@ def recover_orphans(
     #     failed (with a reason) instead of leaving it stuck.
     _IN_FLIGHT_STATES = ("finalizing", "queued")
     try:
+        # Before the listing, so a session listed as finalizing is either
+        # in this set or was not started by this process.
+        handled_sids |= _active_now()
         for row in session_svc.list_sessions():
             sid = row.get("session_id")
             if not sid or sid in handled_sids:
@@ -400,7 +494,14 @@ def recover_orphans(
             if session is None or session.finalize_status not in _IN_FLIGHT_STATES:
                 continue
             audio_path = session.audio_path
+            # Readable and with audio in it, not merely present. A merge
+            # an older version left unclosed has its samples but a header
+            # that says zero, so that is repaired first.
+            audio_problem = "missing"
             if audio_path and Path(audio_path).exists():
+                repair_truncated_wav_header(str(audio_path))
+                audio_problem = merged_wav_problem(str(audio_path), "")
+            if audio_problem is None:
                 logger.warning(
                     f"Session {sid} was left marked "
                     f"'{session.finalize_status}' by a backend restart, "
@@ -421,7 +522,7 @@ def recover_orphans(
                     f"Session {sid} was left marked "
                     f"'{session.finalize_status}' by a backend restart "
                     f"and no audio was recoverable (no orphan temp "
-                    f"found, no completed WAV on disk) — marking "
+                    f"found; session WAV {audio_problem}) — marking "
                     f"finalize failed instead of leaving it stuck."
                 )
                 session.finalize_status = "failed"
@@ -438,19 +539,22 @@ def recover_orphans(
     except Exception as e:
         logger.exception(f"Stuck-finalizing sweep failed: {e}")
 
-    # Also clean up ancient orphan `_lb16k_*.tmp.wav` files from aborted
-    # pre-resample passes — they're always disposable. Scan both
-    # legacy (recordings_dir) and current (%TEMP%) locations; the temp
-    # moved to %TEMP% in v2.11.1 alongside the segfault fix.
-    cap_path = Path(capture_dir) if capture_dir else _local_capture_dir()
-    for parent in (recs_path, cap_path):
-        if not parent.exists():
+    # Also clean up what aborted finalizes left behind: the two
+    # intermediates and half-written outputs. Always disposable, once
+    # nothing is writing them and their session is not being finalized
+    # here: an echo-cancellation pass can go minutes between writes.
+    leftovers = [f for parent in (recs_path, cap_path)
+                 for f in _capture_scratch_files(parent)]
+    leftovers += recs_path.glob(f"session_*{PARTIAL_SUFFIX}")
+    leftovers += recs_path.glob("session_*.recovered.tmp.wav")
+    busy = _active_now()
+    for leftover in leftovers:
+        if any(f"session_{sid}." in leftover.name for sid in busy):
             continue
-        for leftover in parent.glob("_lb16k_*.tmp.wav"):
-            idle_s = _seconds_since_write([str(leftover)], now_ts)
-            if idle_s is not None and idle_s < active_window_s:
-                continue
-            _safe_unlink(str(leftover))
+        idle_s = _seconds_since_write([str(leftover)], now_ts)
+        if idle_s is not None and idle_s < active_window_s:
+            continue
+        _safe_unlink(str(leftover))
 
     # One structured line for the whole sweep, plus one per session that
     # actually needed recovering. The human log only prints a count when

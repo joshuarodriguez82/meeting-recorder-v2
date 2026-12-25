@@ -391,7 +391,8 @@ from pydantic import BaseModel
 from config.settings import Settings, USER_DATA_DIR
 from core.model_status import ModelStatus, describe_unavailable, wait_for_models
 from core.audio_capture import (
-    list_input_devices, list_output_devices, probe_mic_device, refresh_devices,
+    fallback_output_device, list_input_devices, list_output_devices,
+    probe_mic_device, refresh_devices,
 )
 from core._precision import no_invented_precision
 from services.template_service import TemplateService
@@ -462,7 +463,9 @@ from services.retention_service import cleanup as run_retention_cleanup, folder_
 from services.recovery_service import (
     ACTIVE_CAPTURE_WINDOW_S,
     STATUS_SKIPPED_ACTIVE,
+    cancel_recheck,
     recover_orphans,
+    schedule_recheck,
 )
 from services.commitments_service import (
     CommitmentsService, extract_commitments_from_session,
@@ -482,6 +485,7 @@ from services.speaker_profile_service import (
 )
 from utils import events
 from utils import diagnostics_bundle
+from utils.atomic_io import copy_atomic
 from utils.logger import get_logger
 
 # Heavy ML imports deferred to avoid blocking startup. These load torch +
@@ -1841,7 +1845,11 @@ _model_load_routes.register(app)
 _recording_routes.register(app)
 
 
-def _start_recording_sync(req: StartRecordingRequest):
+def _start_recording_sync(req: StartRecordingRequest,
+                          missing_output: str = ""):
+    """Start a recording. ``missing_output`` names an output device the
+    user records from that is not there, so that the recording says it
+    is microphone-only by accident."""
     # Parse scheduled_end_iso into a datetime if present. Bad values
     # silently degrade to None so the watchdog's overrun trigger
     # doesn't fire — better than an opaque error from the start path.
@@ -1865,6 +1873,7 @@ def _start_recording_sync(req: StartRecordingRequest):
         output_device_index=output_idx,
         scheduled_end=scheduled_end,
         conference_room_mode=req.conference_room_mode,
+        **({"missing_output": missing_output} if missing_output else {}),
     )
     session.display_name = req.meeting_name or ""
     session.template = req.template or "General"
@@ -1885,6 +1894,10 @@ def _start_recording_sync(req: StartRecordingRequest):
                                           session.organizer)
     except Exception as e:
         logger.debug(f"Live roster not applied: {e}")
+    # The stub on disk was written before any of the above was known. A
+    # crash from here on is recovered from that file, so write it again:
+    # otherwise the recovered session has lost its name, client and invite.
+    svc.recording_svc.save_session_stub(session)
     svc.current_session = session
     svc.record_started_at = datetime.now()
     return session
@@ -2088,8 +2101,36 @@ def _auto_record_start(meeting: dict) -> None:
     # skip the meeting and surface a clear reason — silently recording
     # nothing is the worst possible failure mode.
     saved = _read_last_devices()
-    mic_idx = _input_index_for_name(saved.get("mic_name", ""))
-    out_idx = _output_index_for_name(saved.get("output_name", ""))
+    saved_mic = str(saved.get("mic_name") or "")
+    saved_out = str(saved.get("output_name") or "")
+    mic_idx = _input_index_for_name(saved_mic)
+    out_idx = _output_index_for_name(saved_out)
+    if ((saved_mic and mic_idx is None) or (saved_out and out_idx is None)):
+        # The device list is from the app's launch. A headset connected
+        # since then is only found by looking again.
+        refresh_devices()
+        mic_idx = _input_index_for_name(saved_mic)
+        out_idx = _output_index_for_name(saved_out)
+    missing_output = ""
+    if saved_out and out_idx is None:
+        # Recording only the microphone here would lose everyone else,
+        # and calling it conference-room mode hid that it had happened.
+        fallback = fallback_output_device()
+        if fallback is not None:
+            out_idx = fallback["index"]
+            logger.warning(
+                f"auto-record: '{saved_out}' is not connected; recording "
+                f"system audio from '{fallback['name']}' instead")
+        else:
+            missing_output = saved_out
+            logger.warning(
+                f"auto-record: '{saved_out}' is not connected; recording "
+                f"the microphone only")
+    if mic_idx is None and saved_mic:
+        # Raised, not returned: the next poll tries again.
+        raise RuntimeError(
+            f"your microphone ({saved_mic}) is not connected. Connect it, "
+            f"or start the recording yourself with another one.")
     if mic_idx is None:
         reason = (
             "Auto-record skipped — no microphone configured. Start a "
@@ -2139,8 +2180,9 @@ def _auto_record_start(meeting: dict) -> None:
         scheduled_end_iso=end_iso,
         mic_device_index=mic_idx,
         output_device_index=out_idx,
-        # Empty saved output name → conference-room mode (no loopback).
-        conference_room_mode=(out_idx is None),
+        # Conference-room mode is what the user last chose, not what is
+        # plugged in: it means "everyone is in the room".
+        conference_room_mode=not saved_out,
     )
 
     # Stamp the meeting subject so the frontend can show
@@ -2157,7 +2199,15 @@ def _auto_record_start(meeting: dict) -> None:
             and svc.settings.live_transcription_enabled
             and not svc.models_ready and not svc.models_loading):
         threading.Thread(target=svc.ensure_models_loaded, daemon=True).start()
-    _start_recording_sync(req)
+    _start_recording_sync(
+        req, **({"missing_output": missing_output} if missing_output else {}))
+    svc.auto_record_skip_reason = None
+
+
+def _auto_record_start_failed(_meeting: dict, error: Exception) -> None:
+    """Tell the user a meeting is not being recorded, and why."""
+    svc.auto_record_subject = None
+    svc.auto_record_skip_reason = f"Auto-record could not start: {error}"
 
 
 def want_safe_mode() -> bool:
@@ -2206,6 +2256,7 @@ def _ensure_auto_record_service() -> None:
             is_blocked=lambda m: bool(
                 svc.auto_record_blocklist_svc
                 and svc.auto_record_blocklist_svc.is_blocked(m)),
+            on_start_failed=_auto_record_start_failed,
         )
     # SAFE MODE. The Rust supervisor sets this after several backends
     # died before finishing startup (see SAFE_MODE in src-tauri/src/
@@ -2336,7 +2387,11 @@ def merge_recording_notes(current: str, base: Optional[str], incoming: str) -> s
     return f"{incoming}{sep}{extra}"
 
 
-def _stop_recording_sync():
+def _stop_recording_sync(expected_session_id: Optional[str] = None):
+    """Stop, finalize and save the running recording.
+
+    Returns None when there was nothing to stop, which includes the
+    recording named by ``expected_session_id`` having ended already."""
     # In-flight indicator, same mechanism as process_session/process_full
     # — see Services._end_processing. This runs off the event loop (via
     # asyncio.to_thread from every call site), and finalize itself can
@@ -2350,10 +2405,15 @@ def _stop_recording_sync():
     # stops the instant finalize is actually done, whichever way it ends.
     svc._begin_processing()
     try:
-        session = svc.recording_svc.stop_recording()
+        session = svc.recording_svc.stop_recording(expected_session_id)
         if session:
             svc.current_session = session
             svc.session_svc.save(session)
+            if getattr(session, "finalize_status", None) == "failed":
+                # Otherwise the run below ends as a completed one, over a
+                # recording whose audio was not saved.
+                svc.pipeline.fail(session.finalize_error
+                                  or "The recording could not be saved")
             # No enqueue here: v2.19+ never copies the raw WAV to the
             # network folder (that was the Drive-stall culprit). At stop
             # time there are also no text artifacts yet — those arrive when
@@ -2547,6 +2607,9 @@ def _maybe_auto_process(session) -> None:
     asyncio.create_task), i.e. after the to_thread(_stop_recording_sync)
     returns, not inside it."""
     if session is None:
+        return
+    if getattr(session, "finalize_status", None) == "failed":
+        # There is no audio to process. The session already says why.
         return
     s = svc.settings
     if not s or not getattr(s, "auto_process_after_stop", False):
@@ -3434,7 +3497,10 @@ def _archive_session(session_id: str) -> None:
                 continue
         except OSError:
             pass  # can't stat the destination — just attempt the copy
-        shutil.copy2(src, dst)
+        # In one step: an interrupted copy left half a file that was
+        # newer than its source, so the check above skipped it for good
+        # and the other machines read half a session.
+        copy_atomic(src, dst)
         copied += 1
     if copied:
         logger.info(
@@ -4262,6 +4328,7 @@ def _raise_if_finalizing_dict(data: dict) -> None:
     fake = Session(session_id=data.get("session_id", ""))
     fake.finalize_status = status
     fake.finalize_error = data.get("finalize_error")
+    fake.finalize_aec_requested = data.get("finalize_aec_requested")
     started = data.get("finalize_started_at")
     if started:
         try:
@@ -5520,7 +5587,8 @@ async def _watchdog_loop():
                     f"Watchdog (timer-driven) auto-stopping recording: "
                     f"{reason}")
                 try:
-                    session = await asyncio.to_thread(_stop_recording_sync)
+                    session = await asyncio.to_thread(
+                        _stop_recording_sync, decision.get("session_id"))
                     # Auto-process the watchdog-stopped session too — this
                     # is the path that silently skipped processing before
                     # (auto-recorded meeting that auto-stops on silence /
@@ -5969,8 +6037,11 @@ async def _parent_pid_watchdog():
                 # pick it up, but a clean stop is better.
                 try:
                     if svc.recording_svc and svc.recording_svc.is_recording:
-                        await asyncio.to_thread(
-                            svc.recording_svc.stop_recording)
+                        # The same stop every other path uses. Calling
+                        # the recording service directly skipped the save
+                        # that follows a finalize, so the session stayed
+                        # "finalizing" on disk with its warnings lost.
+                        await asyncio.to_thread(_stop_recording_sync)
                 except Exception as e:
                     logger.exception(
                         f"Parent-PID watchdog: clean stop failed: {e}")

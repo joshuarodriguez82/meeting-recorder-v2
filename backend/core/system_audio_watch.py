@@ -79,6 +79,8 @@ class StreamWatch:
         self._attempts = 0            # reopen attempts in this outage
         self._not_before = 0.0        # earliest time of the next attempt
         self._opening_at: Optional[float] = None
+        self._acting_on: Optional[str] = None   # the stop being reopened
+        self._down = False            # known to be down, however briefly
         self._lost_s = 0.0            # outages that have ended
         #: Reopens that succeeded / attempts that failed, whole recording.
         self.restarts = 0
@@ -91,8 +93,9 @@ class StreamWatch:
         """A block of audio arrived."""
         with self._lock:
             gap = now - self._last_block_at
-            if self._attempts or gap >= self._stall_after_s:
+            if self._out(gap):
                 self._lost_s += max(0.0, gap)
+            self._down = False
             self._attempts = 0
             self._not_before = 0.0
             self._last_block_at = now
@@ -103,6 +106,7 @@ class StreamWatch:
         with self._lock:
             self._stop_reason = text
             self.last_stop_reason = text
+            self._down = True
 
     # ── from the watching thread ─────────────────────────────────────
     def due(self, now: float) -> Optional[str]:
@@ -122,14 +126,19 @@ class StreamWatch:
         block the new stream delivered from one that came before it."""
         with self._lock:
             self._opening_at = now
+            # From here a stop notice is about the new stream.
+            self._acting_on, self._stop_reason = self._stop_reason, None
+            self._down = True
 
     def reopened(self, now: float, ok: bool) -> None:
         """A reopen was attempted."""
         with self._lock:
             opening_at, self._opening_at = self._opening_at, None
+            acting_on, self._acting_on = self._acting_on, None
             if ok:
                 self.restarts += 1
-                self._stop_reason = None
+                if opening_at is None:
+                    self._stop_reason = None
                 if (opening_at is not None
                         and self._last_block_at >= opening_at):
                     # The new stream delivered before its open returned.
@@ -139,11 +148,13 @@ class StreamWatch:
                     return
             else:
                 self.failures += 1
+                self._stop_reason = self._stop_reason or acting_on
             self._attempts += 1
             delay = self._delays[min(self._attempts, len(self._delays) - 1)]
-            if ok:
+            if ok and not self._stop_reason:
                 # A new stream gets a full stall window to deliver its
-                # first block before it is judged.
+                # first block before it is judged, unless macOS has
+                # already ended that one too.
                 delay = max(delay, self._stall_after_s)
             self._not_before = now + delay
 
@@ -152,6 +163,11 @@ class StreamWatch:
         stream was down, an outage still open at ``now`` included."""
         with self._lock:
             open_gap = now - self._last_block_at
-            still_out = self._attempts or open_gap >= self._stall_after_s
             return round(self._lost_s + (max(0.0, open_gap)
-                                         if still_out else 0.0), 3)
+                                         if self._out(open_gap) else 0.0), 3)
+
+    def _out(self, gap: float) -> bool:
+        """Was the stream down during ``gap`` seconds without a block?
+        A short gap counts only when the stream is known to have been."""
+        return bool(self._down or self._attempts
+                    or gap >= self._stall_after_s)

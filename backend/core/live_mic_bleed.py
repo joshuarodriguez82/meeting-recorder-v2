@@ -60,6 +60,11 @@ HISTORY_S = 180.0
 ACTIVE_ABOVE_FLOOR_DB = 15.0
 ABSOLUTE_FLOOR_DB = -55.0
 
+#: Added to a frame's power before taking its level, and the level that
+#: gives digital silence.
+_POWER_FLOOR = 1e-12
+SILENCE_DB = -120.0
+
 #: Mic speech judged over this many recent seconds of it.
 WINDOW_MIC_S = 120.0
 
@@ -117,10 +122,25 @@ class MicBleedGate:
             for i in range(n_frames):
                 f = data[i * self._frame:(i + 1) * self._frame]
                 ms = float(np.mean(f.astype(np.float64) ** 2))
-                db = 10.0 * np.log10(ms + 1e-12)
+                db = 10.0 * np.log10(ms + _POWER_FLOOR)
                 self._frames.append((t0 + i * FRAME_S, db))
             self._carry = data[n_frames * self._frame:].copy()
             self._lb_samples += len(block)
+
+    def skip(self, samples: int) -> None:
+        """``samples`` of silence went by that the system-audio stream
+        did not deliver. Same result as feeding that many zeros, without
+        building them: a quiet stretch can last an hour."""
+        lead = min(samples, -len(self._carry) % self._frame)
+        self.push_loopback(np.zeros(lead, dtype=np.float32))
+        frames, rest = divmod(samples - lead, self._frame)
+        with self._lock:
+            t0 = self._lb_samples / self._sr
+            for i in range(max(0, frames - (self._frames.maxlen or 0)),
+                           frames):
+                self._frames.append((t0 + i * FRAME_S, SILENCE_DB))
+            self._lb_samples += frames * self._frame
+        self.push_loopback(np.zeros(rest, dtype=np.float32))
 
     def _playing(self, start_s: float, end_s: float) -> float:
         """Share of [start_s, end_s) the far end was playing; 0.0 when

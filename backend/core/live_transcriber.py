@@ -148,6 +148,29 @@ VAD_HARD_CEILING_S = 8.0
 # the first phoneme of a fast talker isn't clipped by the VAD boundary.
 VAD_PRE_ROLL_S = 0.2
 
+# ── Keeping both streams on the recording's clock ───────────────────
+#
+# A silence reported by the capture (skip()) that is shorter than this is
+# put into the buffer as zeros: it is a pause inside a turn. A longer one
+# ends the turn, and only moves the clock.
+GAP_ENDS_TURN_S = 1.0
+# A stream that has delivered nothing for this long is not in the middle
+# of a sentence. Windows system audio stops arriving the moment nothing
+# plays, so the last thing said never gets the trailing silence that
+# closes an utterance, and used to stay unshown until the far end spoke
+# again.
+STREAM_IDLE_S = 1.0
+# How far apart the two streams' first blocks must be before the later
+# one's clock is moved. Below this it is ordinary start-up jitter.
+MIN_START_OFFSET_S = 0.2
+# Untranscribed audio held per stream, and what is kept when that is
+# exceeded. Reached when transcription cannot keep up (CPU, a large
+# model): the oldest audio goes, so the preview stays near the present
+# and the process does not grow by hundreds of MB an hour. The recording
+# itself is unaffected.
+MAX_BACKLOG_S = 120.0
+KEEP_BACKLOG_S = 60.0
+
 # Speaker labels published on each segment. The frontend uses them to
 # render a "You" / "Them" / "Room" badge. Stable string constants so
 # the JSON contract with the frontend is explicit.
@@ -183,12 +206,52 @@ class VadChunk(NamedTuple):
     consumed_s: float
 
 
+class _Run:
+    """Audio that arrived without a break, and the silence after it."""
+
+    __slots__ = ("chunks", "samples", "gap")
+
+    def __init__(self) -> None:
+        self.chunks: Deque[np.ndarray] = deque()
+        self.samples = 0
+        #: Silent samples that follow; None while audio may still be added.
+        self.gap: Optional[int] = None
+
+    def append(self, block: np.ndarray) -> None:
+        self.chunks.append(block)
+        self.samples += len(block)
+
+    def peek(self, n: int) -> np.ndarray:
+        """The first ``n`` samples, or all of them if there are fewer."""
+        parts: List[np.ndarray] = []
+        need = n
+        for block in self.chunks:
+            if need <= 0:
+                break
+            parts.append(block[:need])
+            need -= len(parts[-1])
+        if not parts:
+            return np.zeros(0, dtype=np.float32)
+        return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+    def drop(self, n: int) -> None:
+        """Remove the first ``n`` samples."""
+        self.samples -= min(n, self.samples)
+        while n > 0 and self.chunks:
+            block = self.chunks[0]
+            if len(block) > n:
+                self.chunks[0] = block[n:]
+                return
+            self.chunks.popleft()
+            n -= len(block)
+
+
 class _SourceBuffer:
     """One independent audio buffer, keyed by speaker label.
 
-    Owns its own ring of numpy chunks, its own window-start counter,
-    and its own lock. Doesn't run a worker — the parent LiveTranscriber
-    drives a single shared worker that alternates between sources.
+    Owns its audio, its own clock (``next_window_start``) and its own
+    lock. Doesn't run a worker — the parent LiveTranscriber drives a
+    single shared worker that alternates between sources.
 
     Supports two chunking strategies, selected by `vad_enabled`:
       - VAD mode (default): `try_vad_chunk()` flushes on a detected
@@ -200,6 +263,11 @@ class _SourceBuffer:
     `vad_enabled` is mutable so a runtime VAD failure can downgrade a
     single source to the fixed-window path for the rest of the
     recording without touching the other source or restarting anything.
+
+    push() and skip() are called by the capture thread, and for the mic
+    that is the audio driver's own callback: they must return at once.
+    Everything else is called by the worker. The lock is therefore held
+    only to move samples, never during speech detection.
     """
 
     def __init__(self, label: str, samplerate: int, vad_enabled: bool = True):
@@ -207,75 +275,167 @@ class _SourceBuffer:
         self.sr = samplerate
         self.vad_enabled = vad_enabled
         self.window_samples = int(samplerate * WINDOW_SECONDS)
-        self._chunks: List[np.ndarray] = []
+        # Oldest first. The last run is always open (gap is None).
+        self._runs: Deque[_Run] = deque([_Run()])
         self._chunk_samples = 0
         self._lock = threading.Lock()
         # Global timestamp where the next window/chunk starts, in
         # seconds since recording start. Whisper hands back
         # window-relative timings; we add this to get absolute timing
-        # on every published segment.
+        # on every published segment. Only the worker moves it.
         self.next_window_start: float = 0.0
-        # Whether any audio has ever been pushed. Used at tail-flush time
-        # so a never-used loopback buffer (mic-only sessions) doesn't
-        # generate a spurious tail flush.
-        self._received_audio = False
+        # Samples shed by push(), for the worker to add to the clock, and
+        # how often that happened, so the worker can tell that the audio
+        # it was looking at is no longer at the front.
+        self._shed_samples = 0
+        self._shed_count = 0
+        # Set once this stream's clock has been lined up with the other's
+        # (LiveTranscriber._line_up).
+        self.lined_up = False
+        self._last_push_at = time.monotonic()
         self._push_count = 0
 
     def push(self, chunk: np.ndarray) -> None:
         if chunk.ndim > 1:
             chunk = chunk.mean(axis=1)
         block = np.ascontiguousarray(chunk, dtype=np.float32)
+        shed = 0
         with self._lock:
-            self._chunks.append(block)
+            self._runs[-1].append(block)
             self._chunk_samples += len(block)
-            self._received_audio = True
+            self._last_push_at = time.monotonic()
             self._push_count += 1
-            if self._push_count % 200 == 0:
-                logger.info(
-                    f"Live [{self.label}] chunks pushed: {self._push_count}, "
-                    f"buffer={self._chunk_samples} samples")
+            count, buffered = self._push_count, self._chunk_samples
+            if self._chunk_samples > MAX_BACKLOG_S * self.sr:
+                shed = self._shed_oldest()
+        if shed:
+            logger.warning(
+                f"Live [{self.label}] transcription is behind: skipped "
+                f"{shed / self.sr:.0f}s of the live preview. The recording "
+                f"is complete.")
+        if count % 200 == 0:
+            logger.info(
+                f"Live [{self.label}] chunks pushed: {count}, "
+                f"buffer={buffered} samples")
+
+    def skip(self, samples: int) -> None:
+        """``samples`` of silence went by without being delivered."""
+        if samples <= 0:
+            return
+        with self._lock:
+            run = self._runs[-1]
+            if samples < GAP_ENDS_TURN_S * self.sr:
+                run.append(np.zeros(samples, dtype=np.float32))
+                self._chunk_samples += samples
+                return
+            run.gap = samples
+            self._runs.append(_Run())
+
+    def _shed_oldest(self) -> int:
+        """Drop audio from the front until KEEP_BACKLOG_S is left.
+        Returns the samples of audio dropped. Caller holds the lock."""
+        excess = self._chunk_samples - int(KEEP_BACKLOG_S * self.sr)
+        dropped = 0
+        while dropped < excess:
+            run = self._runs[0]
+            take = min(run.samples, excess - dropped)
+            run.drop(take)
+            dropped += take
+            if run.samples == 0 and run.gap is not None:
+                self._shed_samples += run.gap
+                self._runs.popleft()
+        self._chunk_samples -= dropped
+        self._shed_samples += dropped
+        self._shed_count += 1
+        return dropped
+
+    def _settle(self) -> _Run:
+        """Move the clock over everything that is already gone from the
+        front of the buffer, and return the run now at the front. Caller
+        holds the lock."""
+        moved = self._shed_samples
+        self._shed_samples = 0
+        while self._runs[0].samples == 0 and self._runs[0].gap is not None:
+            moved += self._runs.popleft().gap or 0
+        self.next_window_start += moved / self.sr
+        return self._runs[0]
+
+    def _take(self, run: _Run, samples: int) -> None:
+        run.drop(samples)
+        self._chunk_samples -= samples
 
     def drain_window(self) -> Optional[np.ndarray]:
-        """Return the next full window if one's ready, else None."""
+        """Return the next full window if one's ready, else None. Shorter
+        than a window when the stream went silent before filling it. The
+        caller moves ``next_window_start`` past what it was given."""
         with self._lock:
-            if self._chunk_samples < self.window_samples:
-                return None
-            audio = (np.concatenate(self._chunks)
-                     if self._chunks else np.zeros(0, dtype=np.float32))
-            window = audio[: self.window_samples].copy()
-            tail = audio[self.window_samples:]
-            self._chunks = [tail] if len(tail) else []
-            self._chunk_samples = len(tail)
-        return window
+            while True:
+                run = self._settle()
+                if run.gap is None and run.samples < self.window_samples:
+                    return None
+                window = run.peek(self.window_samples).copy()
+                self._take(run, len(window))
+                if len(window) >= MIN_TAIL_SECONDS * self.sr:
+                    return window
+                self.next_window_start += len(window) / self.sr
 
     def try_vad_chunk(self) -> Optional[VadChunk]:
         """VAD-driven chunk emission. Returns a ready-to-transcribe
         chunk, or None if nothing is ready yet (still waiting for
         trailing silence, or the buffer is empty/pure silence).
 
-        Never emits a chunk that is pure silence — if the buffer has no
-        detected speech at all and has grown past the hard ceiling, we
-        drop it (a muted participant's dead air must not grow this
-        buffer forever) rather than hand Whisper a clip with nothing in
-        it, which tends to hallucinate text on silence.
+        Looks at no more than the hard ceiling at a time, so a chunk
+        never grows past it however far behind the worker is.
+
+        Never emits a chunk that is pure silence — if there is no
+        detected speech at all by the hard ceiling, we drop it (a muted
+        participant's dead air must not grow this buffer forever) rather
+        than hand Whisper a clip with nothing in it, which tends to
+        hallucinate text on silence.
         """
-        with self._lock:
-            if self._chunk_samples == 0:
-                return None
-            audio = (np.concatenate(self._chunks)
-                     if len(self._chunks) > 1 else self._chunks[0])
+        ceiling_samples = int(self.sr * VAD_HARD_CEILING_S)
+        pre_roll_samples = int(self.sr * VAD_PRE_ROLL_S)
+        trailing_samples = int(self.sr * VAD_TRAILING_SILENCE_S)
+        min_speech_samples = int(self.sr * VAD_MIN_SPEECH_S)
+        while True:
+            with self._lock:
+                run = self._settle()
+                if run.samples == 0:
+                    return None
+                audio = run.peek(ceiling_samples)
+                # Nothing can follow this audio directly, so there is no
+                # trailing silence to wait for.
+                ended = run.samples == len(audio) and (
+                    run.gap is not None
+                    or time.monotonic() - self._last_push_at > STREAM_IDLE_S)
+                shed_count = self._shed_count
+
             n = len(audio)
-
             utterances = find_utterances(audio, self.sr)
+            full = n >= ceiling_samples
+            chunk_start, chunk_end = 0, n
+            if utterances:
+                last_end = utterances[-1][1]
+                closed = (
+                    n - last_end >= trailing_samples
+                    and sum(e - s for s, e in utterances)
+                    >= min_speech_samples)
+                if not (closed or full or ended):
+                    return None
+                chunk_start = max(0, utterances[0][0] - pre_roll_samples)
+                chunk_end = min(n, last_end + trailing_samples)
+            elif not (full or ended):
+                return None
 
-            ceiling_samples = int(self.sr * VAD_HARD_CEILING_S)
-            if not utterances:
-                if n >= ceiling_samples:
+            with self._lock:
+                if self._shed_count != shed_count:
+                    # push() shed this audio while it was being looked at.
+                    return None
+                self._take(run, chunk_end)
+                if not utterances:
                     logger.debug(
                         f"Live [{self.label}] dropped {n/self.sr:.1f}s "
-                        f"of pure silence at the VAD hard ceiling")
-                    self._chunks = []
-                    self._chunk_samples = 0
+                        f"of pure silence")
                     # The silence happened: the clock moves past it.
                     # Without this every later chunk on this stream was
                     # stamped earlier by the silence dropped so far —
@@ -284,67 +444,28 @@ class _SourceBuffer:
                     # mic-bleed check (core/live_mic_bleed) against the
                     # wrong stretch of system audio.
                     self.next_window_start += n / self.sr
-                return None
+                    continue
 
-            pre_roll_samples = int(self.sr * VAD_PRE_ROLL_S)
-            trailing_samples = int(self.sr * VAD_TRAILING_SILENCE_S)
-            min_speech_samples = int(self.sr * VAD_MIN_SPEECH_S)
-
-            first_start = utterances[0][0]
-            last_end = utterances[-1][1]
-            total_speech = sum(e - s for s, e in utterances)
-            trailing_available = n - last_end
-
-            closed = (trailing_available >= trailing_samples
-                      and total_speech >= min_speech_samples)
-            force_flush = n >= ceiling_samples
-
-            if not closed and not force_flush:
-                return None
-
-            chunk_start = max(0, first_start - pre_roll_samples)
-            if closed:
-                chunk_end = min(n, last_end + trailing_samples)
-            else:
-                # Hard-ceiling flush of a continuous talker who never
-                # paused long enough to close an utterance naturally —
-                # take everything buffered so far.
-                chunk_end = n
-
-            chunk = audio[chunk_start:chunk_end].copy()
-            tail = audio[chunk_end:]
-            self._chunks = [tail] if len(tail) else []
-            self._chunk_samples = len(tail)
-
-        return VadChunk(
-            audio=chunk,
-            start_offset_s=chunk_start / self.sr,
-            consumed_s=chunk_end / self.sr,
-        )
+            return VadChunk(
+                audio=audio[chunk_start:chunk_end].copy(),
+                start_offset_s=chunk_start / self.sr,
+                consumed_s=chunk_end / self.sr,
+            )
 
     def drain_tail(self) -> Optional[np.ndarray]:
-        """Return whatever's left, or None if too short to be worth
-        transcribing or if this source never received audio."""
+        """The next stretch of what is left at stop, or None once nothing
+        worth transcribing remains. Call until None; the caller moves
+        ``next_window_start`` past each stretch."""
         with self._lock:
-            if not self._received_audio:
-                return None
-            if self._chunk_samples < int(self.sr * MIN_TAIL_SECONDS):
-                self._chunks = []
-                self._chunk_samples = 0
-                return None
-            audio = (np.concatenate(self._chunks)
-                     if self._chunks else np.zeros(0, dtype=np.float32))
-            self._chunks = []
-            self._chunk_samples = 0
-        return audio
-
-    def clear(self) -> None:
-        with self._lock:
-            self._chunks = []
-            self._chunk_samples = 0
-        self.next_window_start = 0.0
-        self._received_audio = False
-        self._push_count = 0
+            while True:
+                run = self._settle()
+                if run.samples == 0:
+                    return None
+                audio = run.peek(self.window_samples).copy()
+                self._take(run, len(audio))
+                if len(audio) >= MIN_TAIL_SECONDS * self.sr:
+                    return audio
+                self.next_window_start += len(audio) / self.sr
 
 
 class LiveTranscriber:
@@ -387,11 +508,7 @@ class LiveTranscriber:
         # core.speaker_embeddings' lazy torch/speechbrain probe — at
         # import time; only `assign()` is ever called on it, duck-typed.
         self._speaker_tracker = speaker_tracker
-        # Decode settings for the CURRENT recording. Set in start(),
-        # not here: this object is constructed once and reused for every
-        # subsequent recording (see RecordingService), so reading
-        # Settings at construction would pin the first recording's
-        # language and glossary for the life of the process.
+        # Decode settings for the CURRENT recording, set in start().
         self._language: str = "en"
         self._initial_prompt: str = ""
         # Every published segment carries an id, so a later correction
@@ -404,6 +521,10 @@ class LiveTranscriber:
         # once the mic is shown to hear the call. core/live_mic_bleed.
         self._bleed = MicBleedGate(samplerate)
         self._bleed_announced = False
+        # When the first block of either stream arrived: 0.0 on the
+        # recording's clock.
+        self._clock_t0: Optional[float] = None
+        self._clock_lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
@@ -413,13 +534,6 @@ class LiveTranscriber:
     def speaker_tracker(self) -> Optional[object]:
         """The live speaker tracker in use, or None."""
         return self._speaker_tracker
-
-    def set_speaker_tracker(self, tracker: Optional[object]) -> None:
-        """Swap the speaker tracker. Called before start() for each
-        recording: this object outlives recordings, so a tracker built
-        once at the first recording kept the Settings toggle (on or off)
-        of that first recording until the app restarted."""
-        self._speaker_tracker = tracker
 
     def start(
         self,
@@ -446,9 +560,8 @@ class LiveTranscriber:
         from Settings.live_vad_enabled by recording_service.py.
 
         language ("auto" or an ISO code) and initial_prompt (the
-        glossary bias) are read per recording rather than at
-        construction, because this object outlives any one meeting.
-        Before they existed the live path was hardcoded to English and
+        glossary bias) are read when the recording starts. Before they
+        existed the live path was hardcoded to English and
         got no glossary at all, so it mis-heard the very terms the
         glossary exists to correct while the batch transcript got them
         right — two transcripts of one meeting, disagreeing.
@@ -467,6 +580,7 @@ class LiveTranscriber:
         self._deduper.reset()
         self._bleed = MicBleedGate(samplerate)
         self._bleed_announced = False
+        self._clock_t0 = None
         if self._speaker_tracker is not None:
             # Fresh meeting, fresh speakers — "Speaker 1" from a
             # previous recording must not bleed into this one. Known
@@ -537,6 +651,7 @@ class LiveTranscriber:
         """Append mic audio (mono float32 at self._sr) to the You buffer."""
         if not self._running:
             return
+        self._mic.skip(self._line_up(self._mic))
         self._mic.push(chunk)
 
     def push_loopback(self, chunk: np.ndarray) -> None:
@@ -545,11 +660,50 @@ class LiveTranscriber:
         different transcription pass."""
         if not self._running:
             return
+        self._skip_loopback(self._line_up(self._loopback))
         self._loopback.push(chunk)
         try:
             self._bleed.push_loopback(chunk)
         except Exception as e:
             logger.debug(f"Live mic-bleed timeline update failed: {e}")
+
+    def skip_loopback(self, samples: int) -> None:
+        """``samples`` of silence (at self._sr) belong between the last
+        system-audio block and the next one, and were never delivered:
+        Windows sends nothing while nothing plays, and a macOS stream
+        that stopped leaves a hole until it is reopened. The recording
+        writes silence there; without the same here the far end's clock
+        fell behind the mic's by every quiet stretch so far, and its
+        lines dropped out of the window the co-pilot reads."""
+        if not self._running or not self._loopback.lined_up:
+            # Before the first block there is nothing to be behind of:
+            # _line_up places that one by the wall clock.
+            return
+        self._skip_loopback(samples)
+
+    def _skip_loopback(self, samples: int) -> None:
+        if samples <= 0:
+            return
+        self._loopback.skip(samples)
+        try:
+            self._bleed.skip(samples)
+        except Exception as e:
+            logger.debug(f"Live mic-bleed timeline update failed: {e}")
+
+    def _line_up(self, source: _SourceBuffer) -> int:
+        """Silent samples to put before ``source``'s first block, so that
+        both streams count from the moment the first of them started. 0
+        after the first block. System audio can start minutes after the
+        mic: Windows sends none until something plays."""
+        if source.lined_up:
+            return 0
+        now = time.monotonic()
+        with self._clock_lock:
+            source.lined_up = True
+            if self._clock_t0 is None:
+                self._clock_t0 = now
+            late_s = now - self._clock_t0
+        return int(late_s * self._sr) if late_s >= MIN_START_OFFSET_S else 0
 
     def subscribe(self, max_pending: int = 256) -> queue.Queue:
         """Return a Queue that will receive published segment dicts.
@@ -571,7 +725,7 @@ class LiveTranscriber:
 
     def all_segments(self) -> List[dict]:
         """Snapshot of every segment published during the current
-        recording (subject to the rolling history cap of 2000 entries).
+        recording (subject to the HISTORY_MAX_SEGMENTS cap).
         Used by the live-transcript rehydrate endpoint so the UI panel
         can repopulate after the user navigates away from the Record
         tab and back — without this, the panel resets to empty and
@@ -589,7 +743,9 @@ class LiveTranscriber:
             snapshot = list(self._history)
         if not snapshot:
             return []
-        cutoff = snapshot[-1].get("end", 0.0) - last_seconds
+        # The latest end, not the last entry's: the two streams are
+        # transcribed in turn, so the list is not in time order.
+        cutoff = max(s.get("end", 0.0) for s in snapshot) - last_seconds
         return [s for s in snapshot if s.get("end", 0.0) >= cutoff]
 
     # ── Worker internals ─────────────────────────────────────────────
@@ -685,6 +841,7 @@ class LiveTranscriber:
             logger.debug(
                 f"Live window dropped [{source.label}] — engine not ready")
             return 0
+        pending: List[dict] = []
         try:
             # Decode options come from core.decode_options, the same
             # place the batch pass gets them (core/transcription.py).
@@ -703,25 +860,26 @@ class LiveTranscriber:
                     live=True,
                 ),
             )
+            # Inside the try: transcribe() only prepares the audio. The
+            # model runs as this is iterated, so this is where running
+            # out of GPU memory, for one, is raised.
+            for s in segments_iter:
+                text = (s.text or "").strip()
+                if not text:
+                    continue
+                segment = {
+                    "id": self._next_id,
+                    "start": float(s.start) + window_start,
+                    "end": float(s.end) + window_start,
+                    "text": text,
+                    "speaker": source.label,
+                }
+                self._next_id += 1
+                pending.append(segment)
         except Exception as e:
+            # This chunk only. Whatever was decoded before it is shown.
             logger.exception(
                 f"Live transcribe call raised [{source.label}]: {e}")
-            return 0
-
-        pending: List[dict] = []
-        for s in segments_iter:
-            text = (s.text or "").strip()
-            if not text:
-                continue
-            segment = {
-                "id": self._next_id,
-                "start": float(s.start) + window_start,
-                "end": float(s.end) + window_start,
-                "text": text,
-                "speaker": source.label,
-            }
-            self._next_id += 1
-            pending.append(segment)
         if not pending:
             return 0
 
@@ -854,7 +1012,7 @@ class LiveTranscriber:
         if window is None:
             return False
         start = source.next_window_start
-        source.next_window_start += WINDOW_SECONDS
+        source.next_window_start += len(window) / source.sr
         t0 = time.time()
         count = self._transcribe_window(
             source, window, start,
@@ -877,58 +1035,77 @@ class LiveTranscriber:
         tail flush against both buffers."""
         mic = mic if mic is not None else self._mic
         loopback = loopback if loopback is not None else self._loopback
-        try:
-            while self._running and self._loopback is loopback:
-                worked = False
-                # Mic first, then loopback — but if both have full
-                # windows we'll come back around immediately and process
-                # the other on the next iteration without sleeping.
-                if self._try_drain_one(mic, loopback_source=loopback,
-                                       tracker=tracker):
-                    worked = True
-                if self._try_drain_one(loopback, loopback_source=loopback,
-                                       tracker=tracker):
-                    worked = True
-                if not worked:
-                    # Half a second is short enough to feel responsive,
-                    # long enough to avoid a busy-wait spin.
-                    time.sleep(0.5)
-        finally:
-            for source in (mic, loopback):
-                tail = source.drain_tail()
-                if tail is None:
-                    continue
-                if source.vad_enabled:
-                    # Same "never transcribe pure silence" rule as the
-                    # live chunking path — a tail that's entirely quiet
-                    # (e.g. the user stopped recording mid-pause) would
-                    # otherwise hand Whisper a silent clip and risk a
-                    # hallucinated line landing in the live preview's
-                    # last moment. Best-effort: if VAD itself raises on
-                    # this one-off tail clip, just transcribe it anyway
-                    # rather than lose the tail over a detector bug.
-                    try:
-                        if not find_utterances(tail, source.sr):
-                            logger.info(
-                                f"Live tail [{source.label}] — pure "
-                                f"silence, skipping "
-                                f"({len(tail)/source.sr:.1f}s)")
-                            continue
-                    except Exception as e:
-                        logger.debug(
-                            f"Tail VAD check failed [{source.label}], "
-                            f"transcribing anyway: {e}")
-                start = source.next_window_start
-                logger.info(
-                    f"Live tail [{source.label}] @ {start:.1f}s "
-                    f"({len(tail)/source.sr:.1f}s of audio)")
+        def drain_one(source: _SourceBuffer) -> bool:
+            """Nothing one chunk does may end the live transcript for the
+            rest of the meeting: an exception that escaped this thread
+            left it dead while the recording, and the buffers filling up
+            behind it, went on."""
+            try:
+                return self._try_drain_one(
+                    source, loopback_source=loopback, tracker=tracker)
+            except Exception as e:
+                logger.exception(
+                    f"Live chunk failed [{source.label}], skipped: {e}")
+                return False
+
+        while self._running and self._loopback is loopback:
+            # Mic first, then loopback — but if both have full windows
+            # we'll come back around immediately and process the other on
+            # the next iteration without sleeping.
+            worked = drain_one(mic)
+            worked = drain_one(loopback) or worked
+            if not worked:
+                # Half a second is short enough to feel responsive,
+                # long enough to avoid a busy-wait spin.
+                time.sleep(0.5)
+
+        for source in (mic, loopback):
+            try:
+                self._flush_tail(source, loopback, tracker)
+            except Exception as e:
+                logger.exception(
+                    f"Tail transcribe failed [{source.label}]: {e}")
+
+    def _flush_tail(
+        self, source: _SourceBuffer, loopback: _SourceBuffer,
+        tracker: Optional[object],
+    ) -> None:
+        """Transcribe what ``source`` still holds after stop()."""
+        while self._try_drain_one(
+                source, loopback_source=loopback, tracker=tracker):
+            pass
+        while True:
+            tail = source.drain_tail()
+            if tail is None:
+                return
+            start = source.next_window_start
+            source.next_window_start += len(tail) / source.sr
+            if source.vad_enabled:
+                # Same "never transcribe pure silence" rule as the
+                # live chunking path — a tail that's entirely quiet
+                # (e.g. the user stopped recording mid-pause) would
+                # otherwise hand Whisper a silent clip and risk a
+                # hallucinated line landing in the live preview's
+                # last moment. Best-effort: if VAD itself raises on
+                # this one-off tail clip, just transcribe it anyway
+                # rather than lose the tail over a detector bug.
                 try:
-                    self._transcribe_window(
-                        source, tail, start,
-                        loopback_source=loopback, tracker=tracker)
+                    if not find_utterances(tail, source.sr):
+                        logger.info(
+                            f"Live tail [{source.label}] — pure "
+                            f"silence, skipping "
+                            f"({len(tail)/source.sr:.1f}s)")
+                        continue
                 except Exception as e:
-                    logger.exception(
-                        f"Tail transcribe failed [{source.label}]: {e}")
+                    logger.debug(
+                        f"Tail VAD check failed [{source.label}], "
+                        f"transcribing anyway: {e}")
+            logger.info(
+                f"Live tail [{source.label}] @ {start:.1f}s "
+                f"({len(tail)/source.sr:.1f}s of audio)")
+            self._transcribe_window(
+                source, tail, start,
+                loopback_source=loopback, tracker=tracker)
 
 
 def _level_dbfs(audio: np.ndarray) -> float:

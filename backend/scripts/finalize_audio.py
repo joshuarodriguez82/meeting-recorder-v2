@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -85,6 +86,17 @@ def _emit(line: str) -> None:
     """Write a result line to stdout, flushed immediately so the parent
     can read it even if Python is killed right after."""
     print(line, flush=True)
+
+
+def _lower_priority(increment: int) -> None:
+    """Best effort: a priority hint that cannot be applied must never
+    stop the merge from running."""
+    if increment <= 0 or not hasattr(os, "nice"):
+        return
+    try:
+        os.nice(increment)
+    except OSError:
+        pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -136,7 +148,16 @@ def main(argv: list[str] | None = None) -> int:
               "speaking. Recorded in the sidecar as an explicit "
               "stand-down reason."),
     )
+    parser.add_argument(
+        "--nice", type=int, default=0,
+        help=("Lower this process's CPU priority by this much before "
+              "the merge starts (macOS / Linux). Done here, after exec, "
+              "rather than with subprocess's preexec_fn: that runs "
+              "Python between fork and exec, which can deadlock when "
+              "the parent has other threads."),
+    )
     args = parser.parse_args(argv)
+    _lower_priority(args.nice)
 
     try:
         offset: float | None

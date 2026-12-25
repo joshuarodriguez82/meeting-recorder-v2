@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import HTTPException
 from pydantic import BaseModel
 from config.settings import Settings
+from services.recording_service import RecordingInProgressError
 
 from routers import RouteTable, srv
 
@@ -170,7 +171,8 @@ async def recording_status():
                 # the audio file finalises cleanly. Off-loop because
                 # stop_recording does I/O.
                 try:
-                    session = await asyncio.to_thread(_stop_recording_sync)
+                    session = await asyncio.to_thread(
+                        _stop_recording_sync, decision.get("session_id"))
                     # Same backend-owned auto-process as every other stop
                     # path. Idempotent per session, so if the timer-driven
                     # watchdog already fired for this session this is a
@@ -268,6 +270,10 @@ async def start_recording(req: StartRecordingRequest):
         except Exception as e:
             logger.warning(f"could not persist last devices: {e}")
         return {"session_id": session.session_id}
+    except RecordingInProgressError as e:
+        # Lost a race with another start (a double click, or the calendar
+        # auto-recorder). Same answer as the check above.
+        raise HTTPException(status_code=409, detail="Already recording") from e
     except Exception as e:
         logger.exception("Start recording failed")
         raise HTTPException(status_code=500, detail=str(e))
@@ -931,16 +937,22 @@ async def stop_recording():
         # loopback audio, and saves the final file. Can take 10-30s for
         # long meetings. Must run off the event loop or polling from the
         # frontend gets blocked and fetch() eventually gives up.
+        running = svc.recording_svc.current_session
         svc.record_started_at = None  # set immediately so status reflects stopped
         svc.auto_record_subject = None  # recording is ending; clear the auto label
-        session = await asyncio.to_thread(_stop_recording_sync)
+        session = await asyncio.to_thread(
+            _stop_recording_sync, running.session_id if running else None)
         if session:
             # Backend-owned auto-process: fires for ANY stop that reaches
             # this endpoint (Record view button, sidebar pill). The
             # frontend no longer triggers processing itself.
             _maybe_auto_process(session)
             return {"session_id": session.session_id, "audio_path": session.audio_path}
-        raise HTTPException(status_code=500, detail="Stop returned no session")
+        # Another stop (the watchdog, or a second click) got there first
+        # and is finishing this recording.
+        raise HTTPException(status_code=409, detail="Not recording")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("Stop recording failed")
         raise HTTPException(status_code=500, detail=str(e))

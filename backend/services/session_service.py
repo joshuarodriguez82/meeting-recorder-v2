@@ -15,6 +15,7 @@ from typing import List, Optional
 from models.session import Session
 from services._cloud_sync import CloudFileNotReadyError, read_text_hydrated
 from services.session_index import SessionIndex
+from utils.atomic_io import replace_with_retry
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -228,7 +229,7 @@ class SessionService:
                     f.write(data)
                     f.flush()
                     os.fsync(f.fileno())  # Flush OS buffers before rename
-                os.replace(tmp_path, final_path)  # Atomic on POSIX & Windows
+                replace_with_retry(tmp_path, final_path)
             except Exception:
                 # Clean up temp file if rename or write fails
                 try:

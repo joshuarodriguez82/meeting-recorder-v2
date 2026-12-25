@@ -60,6 +60,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import write_sine_wav
 from tests._app_import import _stub_optional_modules
 
 _stub_optional_modules()
@@ -163,7 +164,8 @@ def _succeeding_finalize(calls, *, during=None):
             during()
         Path(kwargs["output_wav_path"]).parent.mkdir(
             parents=True, exist_ok=True)
-        Path(kwargs["output_wav_path"]).write_bytes(b"RIFF" + b"\0" * 64)
+        write_sine_wav(Path(kwargs["output_wav_path"]),
+                       duration_s=60.0, samplerate=16000)
         return (60.0, False, None)
     return staticmethod(_fake)
 

@@ -33,18 +33,21 @@
 #![cfg(target_os = "macos")]
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
-use objc2::runtime::Bool;
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::runtime::{Bool, NSObjectProtocol};
+use objc2::sel;
 use objc2_event_kit::{
     EKAuthorizationStatus, EKEntityType, EKEvent, EKEventStore,
 };
 use objc2_foundation::{NSArray, NSDate, NSError};
 use serde::Serialize;
+
+use crate::answer::Answer;
 
 const CACHE_FILENAME: &str = "calendar_cache.json";
 const POLL_INTERVAL_SECS: u64 = 300; // 5 minutes
@@ -110,7 +113,7 @@ fn polling_loop() {
     // string), the user clicks Allow, the grant is recorded for
     // com.joshuarodriguez.meeting-recorder, and every subsequent
     // EventKit call from this binary picks it up.
-    if !request_access_blocking(&store) {
+    if !autoreleasepool(|_| request_access_blocking(&store)) {
         log::warn!(
             "calendar_macos: full-access request returned false; \
              writing empty cache and giving up. User can re-enable \
@@ -131,36 +134,39 @@ fn polling_loop() {
     // returning empty and we'll write empty caches — Python falls
     // back to whatever it had cached too.
     loop {
-        let events = fetch_events(&store, FETCH_HOURS);
-        let auth = unsafe {
-            EKEventStore::authorizationStatusForEntityType(EKEntityType::Event)
-        }.0 as i64;
-        write_cache(events, auth);
+        // This thread never returns to a run loop, so nothing else would
+        // ever free what EventKit autoreleases: a week of events, every
+        // five minutes, for as long as the app is open.
+        autoreleasepool(|_| {
+            let events = fetch_events(&store, FETCH_HOURS);
+            write_cache(events, access_status().0 as i64);
+        });
         thread::sleep(Duration::from_secs(POLL_INTERVAL_SECS));
     }
 }
 
-/// Synchronous wrapper around `requestFullAccessToEventsWithCompletion:`.
-/// EventKit's API is async-callback; we bridge it to a blocking call
-/// using a Mutex<Option<bool>> the block fills in.
-fn request_access_blocking(store: &EKEventStore) -> bool {
-    let result: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
-    let signal = Arc::new((std::sync::Condvar::new(), Mutex::new(false)));
+fn access_status() -> EKAuthorizationStatus {
+    unsafe {
+        EKEventStore::authorizationStatusForEntityType(EKEntityType::Event)
+    }
+}
 
-    let result_cb = result.clone();
-    let signal_cb = signal.clone();
+/// Ask for calendar access and wait for the user's decision, however
+/// long they take: this thread has nothing else to do, and giving up
+/// left the calendar empty until the app was restarted.
+fn request_access_blocking(store: &EKEventStore) -> bool {
+    let answer = Arc::new(Answer::new());
+
+    let answer_cb = answer.clone();
     let block = RcBlock::new(move |granted: Bool, error: *mut NSError| {
         if !error.is_null() {
             // Best-effort: log the error description.
             let err: &NSError = unsafe { &*error };
             log::warn!(
-                "calendar_macos: requestFullAccess error: {}",
+                "calendar_macos: access request error: {}",
                 err.localizedDescription());
         }
-        *result_cb.lock().unwrap() = Some(granted.as_bool());
-        let (cv, m) = &*signal_cb;
-        *m.lock().unwrap() = true;
-        cv.notify_one();
+        answer_cb.give(granted.as_bool());
     });
 
     unsafe {
@@ -169,22 +175,39 @@ fn request_access_blocking(store: &EKEventStore) -> bool {
         // shared reference to a raw mut pointer, so we cast explicitly.
         // Safe because the completion handler doesn't mutate the block.
         let block_ptr = &*block as *const _ as *mut _;
-        store.requestFullAccessToEventsWithCompletion(block_ptr);
+        // macOS 14 split calendar access into full and write-only and
+        // added this method. The app also supports 12 and 13, where
+        // sending it is an unknown-selector exception that ends the app.
+        if store.respondsToSelector(
+            sel!(requestFullAccessToEventsWithCompletion:))
+        {
+            store.requestFullAccessToEventsWithCompletion(block_ptr);
+        } else {
+            #[allow(deprecated)]
+            store.requestAccessToEntityType_completion(
+                EKEntityType::Event, block_ptr);
+        }
     }
 
-    // Wait up to 60s for the user to click Allow / Don't Allow.
-    let (cv, m) = &*signal;
-    let mut done = m.lock().unwrap();
-    let timeout = Duration::from_secs(60);
-    let (done_after, wait_result) = cv.wait_timeout(done, timeout).unwrap();
-    done = done_after;
-    if wait_result.timed_out() {
-        log::warn!("calendar_macos: permission dialog timed out");
-        return false;
+    let mut waited = false;
+    loop {
+        if let Some(granted) = answer.wait(Duration::from_secs(60)) {
+            return granted;
+        }
+        // No callback yet. The dialog may still be open, or the choice
+        // may have been made in System Settings instead.
+        match access_status() {
+            EKAuthorizationStatus::FullAccess => return true,
+            EKAuthorizationStatus::Denied
+            | EKAuthorizationStatus::Restricted => return false,
+            _ => {}
+        }
+        if !waited {
+            waited = true;
+            log::info!("calendar_macos: still waiting for the calendar \
+                        permission to be answered");
+        }
     }
-    drop(done);
-    let r = result.lock().unwrap();
-    r.unwrap_or(false)
 }
 
 /// Read events in `[now, now + hours)`. Returns an empty Vec on any

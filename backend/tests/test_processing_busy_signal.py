@@ -218,7 +218,8 @@ def test_overlapping_process_session_and_stop_dont_clear_indicator_early(monkeyp
         server.svc, "recording_svc",
         SimpleNamespace(
             process_session=fake_process_session_blocking,
-            stop_recording=lambda: SimpleNamespace(session_id="S2"),
+            stop_recording=lambda expected_session_id=None:
+                SimpleNamespace(session_id="S2"),
             # /process's still-recording guard (the 409) reads these
             # before the pipeline call; the stub models the interface.
             is_recording=False, current_session=None,

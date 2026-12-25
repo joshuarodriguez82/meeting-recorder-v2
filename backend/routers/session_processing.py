@@ -253,6 +253,11 @@ async def process_session(session_id: str):
         except Exception as e:
             logger.exception("Process failed")
             raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException as e:
+        # Said before `finally` runs: with no error recorded, ending the
+        # run marks it complete, and a failed one showed as finished.
+        svc.pipeline.fail(str(e.detail))
+        raise
     finally:
         svc._end_processing()
 

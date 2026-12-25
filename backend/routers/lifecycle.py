@@ -9,6 +9,7 @@ from datetime import datetime
 
 from routers import RouteTable, srv
 from services.ghost_sessions import clear
+from utils.session_activity import busy_session_ids
 
 routes = RouteTable()
 
@@ -39,6 +40,7 @@ async def startup():
     _watchdog_loop = srv()._watchdog_loop
     logger = srv().logger
     recover_orphans = srv().recover_orphans
+    schedule_recheck = srv().schedule_recheck
     svc = srv().svc
     want_safe_mode = srv().want_safe_mode
     try:
@@ -138,6 +140,9 @@ async def startup():
             results = recover_orphans(
                 recordings_dir=svc.settings.recordings_dir,
                 session_svc=svc.session_svc,
+                # Read as the sweep goes, not once: it can run for
+                # minutes, and a meeting may start and stop meanwhile.
+                active_session_ids=busy_session_ids,
             )
             recovered = [r for r in results if r.get("status") == "recovered"]
             if recovered:
@@ -155,13 +160,9 @@ async def startup():
             skipped = [r for r in results
                        if r.get("status") == STATUS_SKIPPED_ACTIVE]
             if skipped and recheck_skipped:
-                timer = _t.Timer(
+                schedule_recheck(
                     ACTIVE_CAPTURE_WINDOW_S + 30,
-                    _recover_orphans,
-                    kwargs={"recheck_skipped": False},
-                )
-                timer.daemon = True
-                timer.start()
+                    lambda: _recover_orphans(recheck_skipped=False))
         except Exception as e:
             logger.exception(f"Crash recovery pass failed: {e}")
 
@@ -400,4 +401,5 @@ async def _shutdown_event_log():
     goes missing. This handler does not run on a 0xC0000005 — that is
     exactly what makes its absence informative."""
     _emit_backend_stop = srv()._emit_backend_stop
+    srv().cancel_recheck()
     _emit_backend_stop("shutdown_event")

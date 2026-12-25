@@ -7,8 +7,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::Manager;
 
+mod answer;
 #[cfg(target_os = "macos")]
 mod calendar_macos;
+mod turnover;
 
 struct BackendProcess(Mutex<Option<Child>>);
 
@@ -242,6 +244,10 @@ fn get_backend_token() -> String {
 /// first launch). The watchdog respects this so it doesn't try to
 /// "respawn" a backend that hasn't been spawned yet.
 static BOOTSTRAPPING: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the watchdog, `restart_backend` and closing the window from
+/// replacing the backend at the same time. See turnover.rs.
+static TURNOVER: turnover::Turnover = turnover::Turnover::new();
 
 /// True while a recording is in progress, set by the frontend via
 /// `set_recording_active`.
@@ -1559,6 +1565,7 @@ pub fn run() {
             let spawn_handle = app.handle().clone();
             std::thread::spawn(move || {
                 BOOTSTRAPPING.store(true, Ordering::Relaxed);
+                let _claim = TURNOVER.claim();
                 let result = spawn_python_backend(&spawn_handle);
                 BOOTSTRAPPING.store(false, Ordering::Relaxed);
                 match result {
@@ -1601,7 +1608,6 @@ pub fn run() {
                 let mut unhealthy_streak: u32 = 0;
                 // Backoff applies ONLY to genuinely failed spawn attempts.
                 let mut respawn_backoff_secs: u64 = 5;
-                let mut last_spawn = std::time::Instant::now();
                 // Consecutive backends that died before finishing
                 // startup. Reset by any process that survives the
                 // window. See SAFE_MODE.
@@ -1609,12 +1615,16 @@ pub fn run() {
 
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(5));
+                    if TURNOVER.is_closing() {
+                        return;
+                    }
                     if BOOTSTRAPPING.load(Ordering::Relaxed) {
                         unhealthy_streak = 0;
                         respawn_backoff_secs = 5;
-                        last_spawn = std::time::Instant::now();
                         continue;
                     }
+                    // Everything decided below is about this backend.
+                    let seen = TURNOVER.current();
 
                     let child_alive = if let Some(state) = app_handle.try_state::<BackendProcess>() {
                         if let Ok(mut guard) = state.0.lock() {
@@ -1646,7 +1656,7 @@ pub fn run() {
                     // not "unhealthy" — it's booting. Skip the probe
                     // entirely so importing/model-loading can't build a
                     // streak against it.
-                    if child_alive && last_spawn.elapsed() < SPAWN_GRACE {
+                    if child_alive && TURNOVER.since_start() < SPAWN_GRACE {
                         unhealthy_streak = 0;
                         continue;
                     }
@@ -1700,13 +1710,16 @@ pub fn run() {
                             continue;
                         }
                         WatchdogAction::KillThenRespawn => {
+                            let Some(_claim) = TURNOVER.claim_for(seen) else {
+                                unhealthy_streak = 0;
+                                continue;
+                            };
                             rlog(&format!(
                                 "Backend alive but unreachable for ~{}s — killing it \
                                  so it can be replaced",
                                 unhealthy_streak * 5));
                             kill_backend_process(&app_handle);
                             unhealthy_streak = 0;
-                            last_spawn = std::time::Instant::now();
                             // Port likely still held for a moment; next
                             // tick handles the respawn.
                             continue;
@@ -1714,17 +1727,23 @@ pub fn run() {
                         WatchdogAction::Respawn => {}
                     }
                     unhealthy_streak = 0;
+                    let Some(claim) = TURNOVER.claim_for(seen) else {
+                        // A restart took this one away and is starting,
+                        // or has started, the next.
+                        continue;
+                    };
 
                     // Did the process that just died ever finish
                     // starting? A death inside the startup window is a
                     // reproducible crash on a startup path, not a
                     // flake — and respawning it identically cannot
                     // produce a different outcome. See SAFE_MODE.
-                    if last_spawn.elapsed().as_secs() < SAFE_MODE_MIN_UPTIME_SECS {
+                    let lived_secs = TURNOVER.since_start().as_secs();
+                    if lived_secs < SAFE_MODE_MIN_UPTIME_SECS {
                         crash_streak += 1;
                         rlog(&format!(
                             "Backend died {}s after spawn (streak {}/{})",
-                            last_spawn.elapsed().as_secs(), crash_streak,
+                            lived_secs, crash_streak,
                             SAFE_MODE_CRASH_STREAK));
                         if crash_streak >= SAFE_MODE_CRASH_STREAK
                             && !SAFE_MODE.load(std::sync::atomic::Ordering::Relaxed)
@@ -1743,12 +1762,9 @@ pub fn run() {
                     match spawn_python_backend(&app_handle) {
                         Ok(_) => {
                             respawn_backoff_secs = 5;
-                            // Fresh process: restart the grace window so
-                            // its import + model load isn't judged.
-                            last_spawn = std::time::Instant::now();
-                            unhealthy_streak = 0;
                         }
                         Err(e) => {
+                            drop(claim);
                             // Never give up permanently — back off and
                             // keep trying. A transient failure (AV lock,
                             // disk pressure) must not brick recovery for
@@ -1768,11 +1784,18 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 rlog("Window close requested — killing backend");
+                // First, so the watchdog does not replace it.
+                TURNOVER.close();
                 if let Some(state) = window.try_state::<BackendProcess>() {
                     if let Ok(mut guard) = state.0.lock() {
                         if let Some(mut child) = guard.take() {
                             match child.kill() {
-                                Ok(_) => rlog("Backend killed cleanly"),
+                                Ok(_) => {
+                                    // Reap it, so its port and audio
+                                    // devices are free for a relaunch.
+                                    let _ = child.wait();
+                                    rlog("Backend killed cleanly");
+                                }
                                 Err(e) => rlog(&format!("Failed to kill backend: {}", e)),
                             }
                         }
@@ -1787,12 +1810,16 @@ pub fn run() {
 /// Tauri command: kill the current Python sidecar and spawn a fresh one.
 /// Used by the GPU toggle UI to activate a newly-installed torch flavour
 /// without forcing the user to close and reopen the whole app.
-#[tauri::command]
+///
+/// Off the main thread (`async`): it can wait for the watchdog, and may
+/// have packages to install, and the window must stay responsive.
+#[tauri::command(async)]
 fn restart_backend(
     state: tauri::State<'_, BackendProcess>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     rlog("restart_backend command invoked");
+    let _claim = TURNOVER.claim().ok_or("The app is closing")?;
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut child) = guard.take() {
             match child.kill() {
@@ -2394,7 +2421,18 @@ fn spawn_python_backend(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error
     assign_child_to_new_job(&child);
 
     if let Some(state) = app.try_state::<BackendProcess>() {
-        *state.0.lock().unwrap() = Some(child);
+        let mut guard = state.0.lock().unwrap_or_else(|p| p.into_inner());
+        if TURNOVER.is_closing() {
+            // The window closed while this one was starting, and found
+            // no process to kill.
+            let mut child = child;
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("The app is closing".into());
+        }
+        *guard = Some(child);
+        // A new process gets its startup time before it is judged.
+        TURNOVER.record_start();
     }
     Ok(())
 }

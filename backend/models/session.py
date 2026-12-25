@@ -279,7 +279,7 @@ class Session:
         # happening. `aec_outcome` cannot serve this: it exists only
         # after finalize returns, which is precisely when the progress
         # banner is no longer shown.
-        self.finalize_aec_requested: bool = False
+        self.finalize_aec_requested: Optional[bool] = False
         self.finalize_started_at: Optional[datetime.datetime] = None
         # Human-readable reason the finalize subprocess failed. Only set
         # when finalize_status == "failed"; None otherwise.
@@ -438,12 +438,12 @@ class Session:
         session.finalize_duration_s = data.get("finalize_duration_s")
         session.aec_outcome = data.get("aec_outcome") or None
         session.finalize_status = data.get("finalize_status")
-        # Absent on every session written before this field existed,
-        # which reads as False — i.e. "do not claim AEC is running".
-        # The safe direction: a banner that under-claims is a cosmetic
-        # miss, one that over-claims is what produced the bug report.
-        session.finalize_aec_requested = bool(
-            data.get("finalize_aec_requested") or False) or None
+        # None = written before this field existed: the reader falls
+        # back to the current setting. False is an answer and stays one;
+        # reading it as None let the setting claim that echo cancellation
+        # was running on a finalize that had none.
+        aec = data.get("finalize_aec_requested")
+        session.finalize_aec_requested = None if aec is None else bool(aec)
         finalize_started = data.get("finalize_started_at")
         if finalize_started:
             try:
