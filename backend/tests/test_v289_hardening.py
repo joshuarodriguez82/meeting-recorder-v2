@@ -464,7 +464,9 @@ def test_stickiness_does_not_drop_valid_match_or_trigger_phantom():
 
 def test_nan_embedding_never_matches_profile_or_tracker(tmp_path):
     svc = SpeakerProfileService(tmp_path / "profiles.json")
-    svc.create("Alice", np.array([float("nan"), 0.0, 0.0], dtype=np.float32), "s1")
+    # As an earlier version could save it; create() refuses one now.
+    svc.create("Alice", _unit([1.0, 0.0, 0.0]), "s1").embedding = [
+        float("nan"), 0.0, 0.0]
     svc.create("Bob", _unit([1.0, 0.0, 0.0]), "s2")
     match = svc.find_match(_unit([1.0, 0.0, 0.0]), threshold=0.75, margin=0.08)
     assert match is not None and match[0].display_name == "Bob"

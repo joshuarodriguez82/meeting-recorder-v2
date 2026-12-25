@@ -71,11 +71,13 @@ AMBIGUOUS_DB = 3.0
 #: Recent chunk levels kept per source for the median.
 LEVEL_HISTORY = 30
 
-_WORD = re.compile(r"[a-z0-9']+")
+#: Letters of any alphabet: with a-z only, a line in Greek had no words
+#: and "déjà" had two.
+_WORD = re.compile(r"(?:[^\W_]|')+")
 
 
 def words(text: str) -> List[str]:
-    return _WORD.findall((text or "").lower())
+    return _WORD.findall((text or "").casefold())
 
 
 def _coverage(needle: Sequence[str], haystack: Sequence[str]) -> float:
@@ -124,9 +126,15 @@ class CrossStreamDeduper:
         self._levels.clear()
 
     def _relative(self, source: str, level_db: float) -> float:
-        hist = self._levels.setdefault(source, deque(maxlen=LEVEL_HISTORY))
-        hist.append(level_db)
-        return level_db - statistics.median(hist)
+        return level_db - statistics.median(
+            [*self._levels.get(source, ()), level_db])
+
+    def _remember_level(self, source: str, level_db: float) -> None:
+        """What this stream normally sounds like. Leaked copies are not
+        that: counted in, a run of them pulls the median down to their own
+        level and the next one passes for normal speech."""
+        self._levels.setdefault(
+            source, deque(maxlen=LEVEL_HISTORY)).append(level_db)
 
     def observe(self, source: str, segment_ids: List[int], text: str,
                 level_db: float) -> Decision:
@@ -151,7 +159,16 @@ class CrossStreamDeduper:
                 # The other stream's chunks that hold these words.
                 matched = [c for c in others
                            if _coverage(c.words, chunk.words) >= 0.5]
-                if matched:
+                # And a longer one that has the whole of this chunk in it:
+                # a few leaked words of a long sentence. It can show this
+                # copy up as the leak, but is never taken back for it: that
+                # would lose the rest of the sentence.
+                longer = [c for c in others if c not in matched
+                          and _coverage(chunk.words, c.words) >= self._coverage]
+                if longer and chunk.rel_db < min(
+                        c.rel_db for c in longer) - self._ambiguous_db:
+                    decision.drop = True
+                elif matched:
                     loudest = max(c.rel_db for c in matched)
                     quietest = min(c.rel_db for c in matched)
                     if chunk.rel_db > loudest + self._ambiguous_db:
@@ -166,4 +183,5 @@ class CrossStreamDeduper:
 
         if not decision.drop:
             self._recent.append(chunk)
+            self._remember_level(source, level_db)
         return decision

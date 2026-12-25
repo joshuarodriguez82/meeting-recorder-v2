@@ -103,6 +103,19 @@ def llm_base_url_error(url: str) -> Optional[str]:
     return None
 
 
+def is_local(url: str) -> bool:
+    """True for a server on this machine or the user's own network, by
+    its address or by a name only such a network gives out."""
+    parts = _parse(url or "")
+    host = ((parts.hostname if parts else "") or "").lower()
+    if not host:
+        return False
+    if _clear_text_allowed(host):
+        return True
+    return ("." not in host and ":" not in host) or host.endswith(
+        (".local", ".lan", ".internal", ".home.arpa"))
+
+
 def is_host(url: str, host: str) -> bool:
     """True when ``url`` names exactly this host. The name standing
     somewhere in the URL is not enough."""

@@ -6,6 +6,7 @@ pipeline for a session, and follow-up email drafts
 """
 
 import asyncio
+import os
 from fastapi import HTTPException
 from pydantic import BaseModel
 
@@ -199,7 +200,13 @@ async def process_full(session_id: str, req: ProcessFullRequest):
         # re-run — it just stops being the default for everything.
         from core.prompt_version import extraction_fingerprint
 
-        fingerprint = extraction_fingerprint(transcript, notes, req.template)
+        fingerprint = extraction_fingerprint(
+            transcript, notes, req.template, context=(
+                await asyncio.to_thread(_template_text, svc, req.template),
+                str(getattr(svc.summarizer, "_provider", "")),
+                str(getattr(svc.summarizer, "_model", "")),
+                *(os.path.basename(p) for p in images or ()),
+            ))
         already = (getattr(session, "extraction_fingerprint", "") or "")
         if (already and already == fingerprint and not req.force
                 and session.summary):
@@ -443,6 +450,15 @@ async def process_full(session_id: str, req: ProcessFullRequest):
         raise
     finally:
         svc._end_processing()
+
+
+def _template_text(svc, name: str) -> str:
+    """The template's prompt, to notice an edited one. "" when it can't be
+    read: writing the summary then says so."""
+    try:
+        return svc.template_svc.get_prompt(name) or ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 class FollowUpDraftsRequest(BaseModel):

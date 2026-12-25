@@ -65,7 +65,12 @@ def _get_classifier():
         # had odd numerical drift on this specific model — stick with CPU
         # on Mac until we have a chance to verify embeddings match across
         # devices. ECAPA is fast enough on CPU (~50ms per 1s of audio).
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        # Someone who keeps speaker detection off the graphics card means
+        # this part of it too.
+        from config.settings import Settings
+        setting = getattr(Settings.from_env(), "diarization_device", "auto")
+        device = ("cuda" if setting != "cpu" and torch.cuda.is_available()
+                  else "cpu")
 
         # Cache dir under the user data location so the download survives
         # app updates and never needs admin perms. ~/.cache is the
@@ -74,11 +79,20 @@ def _get_classifier():
         cache_dir = Path(USER_DATA_DIR) / "models" / "ecapa-voxceleb"
         cache_dir.mkdir(parents=True, exist_ok=True)
 
-        _classifier = EncoderClassifier.from_hparams(
-            source="speechbrain/spkrec-ecapa-voxceleb",
-            savedir=str(cache_dir),
-            run_opts={"device": device},
-        )
+        def load(where: str):
+            return EncoderClassifier.from_hparams(
+                source="speechbrain/spkrec-ecapa-voxceleb",
+                savedir=str(cache_dir),
+                run_opts={"device": where},
+            )
+        try:
+            _classifier = load(device)
+        except Exception as e:
+            if device == "cpu":
+                raise
+            logger.warning(f"ECAPA did not load on {device} ({e}); using CPU")
+            device = "cpu"
+            _classifier = load(device)
         logger.info(f"ECAPA speaker encoder loaded on {device}")
         return _classifier
 
@@ -332,10 +346,8 @@ def embed_utterance(
     for a raw numpy array clipped straight out of the live audio buffer,
     with no intermediate file.
 
-    `samplerate` is accepted for API clarity but not resampled against —
-    callers must already be at whatever rate the ECAPA model expects
-    (16 kHz; this matches TARGET_SR throughout the live-transcription
-    path, so no caller needs to resample before calling this).
+    `samplerate` is the clip's rate; anything but the model's 16 kHz is
+    resampled (the live path is at 16 kHz already).
 
     Returns None (never raises) on any failure — the caller degrades to
     "no fingerprint for this utterance" rather than losing the live
@@ -353,7 +365,11 @@ def embed_utterance(
         arr = np.asarray(pcm, dtype=np.float32)
         if arr.ndim > 1:
             arr = arr.mean(axis=1)
-        tensor = torch.from_numpy(np.ascontiguousarray(arr)).unsqueeze(0)
+        tensor = _at_ecapa_rate(
+            torch.from_numpy(np.ascontiguousarray(arr)).unsqueeze(0),
+            samplerate)
+        if tensor is None:
+            return None
         with torch.no_grad():
             emb = classifier.encode_batch(tensor).squeeze().cpu().numpy()
     except Exception as e:

@@ -85,7 +85,10 @@ def find_utterances(
     """
     if pcm is None or samplerate is None or samplerate <= 0:
         return []
-    pcm = np.asarray(pcm, dtype=np.float32).reshape(-1)
+    # One NaN makes the noise floor NaN, and nothing is above that: the
+    # whole buffer would count as silence.
+    pcm = np.nan_to_num(np.asarray(pcm, dtype=np.float32).reshape(-1),
+                        nan=0.0, posinf=0.0, neginf=0.0)
     n = len(pcm)
     if n == 0:
         return []

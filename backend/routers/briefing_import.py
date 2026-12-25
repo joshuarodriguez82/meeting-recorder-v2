@@ -39,7 +39,7 @@ async def import_daily_briefing(req: BriefingImportRequest):
     # often a cheap Ollama / OpenRouter free-tier model picked because
     # ticks fire constantly). Fall back to live_summarizer only if the
     # user hasn't configured a main provider at all.
-    summ = svc.summarizer or svc.live_summarizer
+    summ = srv()._briefing_ai()
     if summ is None:
         raise HTTPException(
             status_code=400,
@@ -200,7 +200,7 @@ async def import_briefing_from_extension(req: ExtensionImportRequest):
             # from server-side state alone (field report chain
             # culminating 2026-08-14).
             fallback_reason = describe_structured_source(req.calendar_events)
-            summ = svc.summarizer or svc.live_summarizer
+            summ = srv()._briefing_ai()
             if summ is None:
                 raise HTTPException(
                     status_code=400,
@@ -289,7 +289,7 @@ async def import_briefing_from_extension(req: ExtensionImportRequest):
             "kept_events": len(cal_kept),
         }
 
-    summ = svc.summarizer or svc.live_summarizer
+    summ = srv()._briefing_ai()
     if summ is None:
         raise HTTPException(
             status_code=400,

@@ -40,7 +40,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from core._precision import json_timing_note, no_invented_precision
 from services.owner_service import AliasIndex, resolve_owners
@@ -415,6 +415,8 @@ async def extract_commitments_from_session(
     summarizer,
     session,
     customer_hint: str = "",
+    notes: str = "",
+    call: Optional[Callable] = None,
 ) -> List[Commitment]:
     """Run a Claude pass over the session's transcript to produce a
     list of commitments. Caller persists via
@@ -423,8 +425,15 @@ async def extract_commitments_from_session(
     Returns [] when:
       - The session has no transcript yet
       - The summarizer is None / unavailable
-      - Claude produced no parseable JSON
       - The transcript genuinely contained no commitments
+
+    Raises when the model could not be asked or its answer could not be
+    read. An empty list then would replace the commitments the session
+    already has with nothing.
+
+    ``notes`` are the notes every other extractor gets (they say when only
+    one side of the call was recorded). ``call(make_coroutine, name)``
+    makes the request, with whatever retries the app uses.
     """
     if summarizer is None:
         return []
@@ -435,19 +444,55 @@ async def extract_commitments_from_session(
     if not transcript.strip():
         return []
 
-    today = datetime.now()
-    prompt = COMMITMENTS_EXTRACTION_PROMPT.format(
-        today_iso=today.date().isoformat(),
-        customer_hint=customer_hint or "the customer organization",
-        transcript=transcript[:80000],  # safety cap on prompt size
-    )
+    # "By Friday" is the Friday after the meeting, not after today: an old
+    # meeting can be processed any time later.
+    today = getattr(session, "started_at", None) or datetime.now()
+    parts = _transcript_parts(transcript)
+    items: list = []
+    for number, part in enumerate(parts, 1):
+        prompt = COMMITMENTS_EXTRACTION_PROMPT.format(
+            today_iso=today.date().isoformat(),
+            customer_hint=customer_hint or "the customer organization",
+            transcript=part,
+        )
+        if notes.strip():
+            prompt += f"\n\n=== NOTES ON THIS MEETING ===\n{notes.strip()}\n"
+        if len(parts) > 1:
+            prompt += (f"\n(This is part {number} of {len(parts)} of the "
+                       f"transcript.)\n")
 
-    try:
-        raw = await summarizer._chat(prompt, max_tokens=2048, timeout=120.0)
-    except Exception as e:
-        logger.warning(f"Commitment extraction call failed: {e}")
-        return []
+        def ask(prompt=prompt):
+            return summarizer._chat(
+                prompt, max_tokens=summarizer._budget(4096), timeout=120.0)
+        raw = await (call(ask, "commitments") if call else ask())
+        items.extend(_commitment_items(raw))
+    return _commitments_from(items, session, today)
 
+
+#: The most transcript one request carries. A longer meeting is read in
+#: parts; its end used to be left out without a word.
+_MAX_PART_CHARS = 80_000
+
+
+def _transcript_parts(transcript: str) -> List[str]:
+    parts: List[str] = []
+    current: List[str] = []
+    size = 0
+    for line in transcript.splitlines(keepends=True):
+        # One line longer than a whole part: cut it, there is no better place.
+        for i in range(0, len(line), _MAX_PART_CHARS):
+            piece = line[i:i + _MAX_PART_CHARS]
+            if current and size + len(piece) > _MAX_PART_CHARS:
+                parts.append("".join(current))
+                current, size = [], 0
+            current.append(piece)
+            size += len(piece)
+    if current:
+        parts.append("".join(current))
+    return parts
+
+
+def _commitment_items(raw: str) -> list:
     # Strip code fences and any prose surrounding the JSON. Claude is
     # generally good at "output ONLY JSON" but the strip is cheap
     # insurance.
@@ -468,11 +513,15 @@ async def extract_commitments_from_session(
         logger.warning(
             f"Commitment extraction: JSON parse failed ({e}); "
             f"first 300 chars: {text[:300]!r}")
-        return []
+        raise ValueError(
+            "The AI model's list of commitments could not be read.") from e
     if not isinstance(items, list):
-        logger.warning("Commitment extraction returned non-list")
-        return []
+        raise ValueError("The AI model did not answer with a list.")
+    return items
 
+
+def _commitments_from(items: list, session, today: datetime,
+                      ) -> List[Commitment]:
     out: List[Commitment] = []
     now_iso = datetime.now().isoformat()
     for raw_item in items:

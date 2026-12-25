@@ -82,8 +82,25 @@ class TranscriptionEngine:
                 raise
         logger.info(
             f"faster-whisper model loaded on {device} ({compute_type})")
+        self._model_name = model_name
         self._device = device
         self._compute_type = compute_type
+
+    def _move_to_cpu(self, error: Exception) -> bool:
+        """After a failure on the graphics card: the model again, on CPU.
+        False when it was on CPU already. Loading can succeed and the
+        first use fail, for want of a CUDA library or of memory. Stays on
+        CPU until the app restarts; the live transcript uses it too."""
+        if self._device == "cpu":
+            return False
+        logger.warning(
+            f"Transcription failed on {self._device} ({error}); "
+            f"trying again on CPU")
+        from faster_whisper import WhisperModel
+        self._model = WhisperModel(
+            self._model_name, device="cpu", compute_type="int8")
+        self._device, self._compute_type = "cpu", "int8"
+        return True
 
     @property
     def device(self) -> str:
@@ -128,28 +145,33 @@ class TranscriptionEngine:
         loop = asyncio.get_event_loop()
         opts = decode_options.build(
             language=language, initial_prompt=initial_prompt, live=False)
+
+        def run() -> list:
+            segments, _info = self._model.transcribe(audio_path, **opts)
+            return [
+                {
+                    "start": s.start,
+                    "end": s.end,
+                    "text": s.text.strip(),
+                    # Carried for assign_speakers, which uses word
+                    # boundaries to split a segment that spans a
+                    # speaker hand-off. Absent on any model or
+                    # version that did not return them, and that
+                    # path degrades to whole-segment attribution.
+                    "words": _word_spans(s),
+                }
+                for s in segments if s.text.strip()
+            ]
+
+        def run_or_on_cpu() -> list:
+            try:
+                return run()
+            except Exception as e:  # noqa: BLE001
+                if not self._move_to_cpu(e):
+                    raise
+            return run()
         try:
-            segments, info = await loop.run_in_executor(
-                None,
-                lambda: self._model.transcribe(audio_path, **opts),
-            )
-            segment_list = await loop.run_in_executor(
-                None,
-                lambda: [
-                    {
-                        "start": s.start,
-                        "end": s.end,
-                        "text": s.text.strip(),
-                        # Carried for assign_speakers, which uses word
-                        # boundaries to split a segment that spans a
-                        # speaker hand-off. Absent on any model or
-                        # version that did not return them, and that
-                        # path degrades to whole-segment attribution.
-                        "words": _word_spans(s),
-                    }
-                    for s in segments if s.text.strip()
-                ],
-            )
+            segment_list = await loop.run_in_executor(None, run_or_on_cpu)
         except Exception as e:
             raise RuntimeError(f"Transcription failed: {e}") from e
         finally:

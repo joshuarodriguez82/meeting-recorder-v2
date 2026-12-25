@@ -277,6 +277,64 @@ def test_hot_ticks_only_when_a_hot_interval_is_set():
     assert r.due(state["deps"]) is True
 
 
+def test_an_answer_for_a_finished_call_stays_off_the_next_one():
+    """The model can take half a minute; the next recording can start
+    meanwhile. Its board got the last meeting's suggestions."""
+    first, second = _session("S1"), _session("S2")
+
+    class Slow(_Coach):
+        async def coach_tick(self, **kw):
+            state["deps"].session = second
+            assert r.state()["board"] == []     # the panel, on the new call
+            return {"risks": ["Said about the first meeting only"]}
+    r, state, _ = _runner(Slow([]), session=first)
+    assert asyncio.run(r.tick()) is None
+    assert r.board.items == []
+    assert not second.copilot_board and not second.copilot_ticks
+
+
+def test_a_kept_tick_does_not_carry_the_whole_board():
+    """It did: every tick held a copy of everything before it."""
+    coach = _Coach([{"risks": ["Q3 cutover leaves no time for UAT"]}])
+    r, _, session = _runner(coach)
+    payload = asyncio.run(r.tick())
+    assert payload["board"]
+    assert "board" not in session.copilot_ticks[0]
+    assert len(session.copilot_board) == 1
+
+
+def test_silence_is_not_paid_for():
+    clock = _Clock()
+    coach = _Coach([{}, {}, {}])
+    r, state, _ = _runner(coach, clock=clock)
+    asyncio.run(r.step())
+    for _ in range(4):
+        clock.t += 46
+        asyncio.run(r.step())
+    assert len(coach.calls) == 1, "nobody spoke after the first tick"
+    assert r.seconds_to_next(state["deps"]) == 45
+
+    lines = [{"speaker": "them", "text": "One more thing.", "id": 9}]
+    state["deps"].transcriber.recent_segments = lambda last_seconds: lines
+    clock.t += 46
+    asyncio.run(r.step())
+    assert len(coach.calls) == 2
+    # A refresh the user asks for is always made.
+    asyncio.run(r.tick())
+    assert len(coach.calls) == 3
+
+
+def test_a_tick_that_failed_is_tried_again():
+    clock = _Clock()
+    coach = _Coach([{"error": "timeout"}, {}])
+    r, _, _ = _runner(coach, clock=clock)
+    asyncio.run(r.step())
+    for _ in range(2):
+        clock.t += 46
+        asyncio.run(r.step())
+    assert len(coach.calls) == 2
+
+
 # ── Through the real endpoints ──────────────────────────────────────
 
 @pytest.fixture

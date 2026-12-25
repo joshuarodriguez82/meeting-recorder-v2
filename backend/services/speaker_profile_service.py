@@ -58,6 +58,19 @@ class SpeakerProfile:
     sessions_seen_in: List[str] = field(default_factory=list)
 
 
+def _unit(vector: np.ndarray) -> Optional[np.ndarray]:
+    """The vector at length 1, or None when it is no voiceprint: not a
+    number somewhere, or all zeros. JSON would store a NaN, and every
+    later average with it is NaN too."""
+    v = np.asarray(vector, dtype=np.float32).reshape(-1)
+    if not np.all(np.isfinite(v)):
+        return None
+    norm = float(np.linalg.norm(v.astype(np.float64)))
+    if not np.isfinite(norm) or norm < 1e-8:
+        return None
+    return (v / norm).astype(np.float32)
+
+
 class SpeakerProfileService:
     def __init__(self, data_dir: Path):
         self.path = Path(data_dir) / "speaker_profiles.json"
@@ -126,6 +139,9 @@ class SpeakerProfileService:
         runner-up among those candidates by at least that much, whatever
         the runner-up scored: with many saved voices, two similar ones
         both clearing the bar is how one person got the other's name.
+        A saved voice that is not allowed still counts as evidence: when
+        it fits better than the best allowed one, the speaker is that
+        person, uninvited, and nobody's name is given.
         The defaults keep the post-stop behaviour unchanged."""
         if not self._profiles:
             return None
@@ -133,15 +149,17 @@ class SpeakerProfileService:
             return None
         best: Optional[Tuple[SpeakerProfile, float]] = None
         scored: List[Tuple[SpeakerProfile, float]] = []
+        excluded: List[Tuple[SpeakerProfile, float]] = []
         with self._lock:
             for p in self._profiles:
-                if allow is not None and not allow(p):
-                    continue
                 stored = np.asarray(p.embedding, dtype=np.float32)
                 if stored.shape != embedding.shape or not np.all(np.isfinite(stored)):
                     continue  # different dimensionality or corrupt — skip
                 sim = float(np.dot(embedding, stored))
                 if not np.isfinite(sim):
+                    continue
+                if allow is not None and not allow(p):
+                    excluded.append((p, sim))
                     continue
                 scored.append((p, sim))
                 if best is None or sim > best[1]:
@@ -152,6 +170,13 @@ class SpeakerProfileService:
         # DIFFERENT person, so two saved profiles for the same display
         # name do not withhold that person's own name.
         best_key = (best[0].display_name or "").strip().casefold()
+        for p, sim in excluded:
+            if (sim > best[1]
+                    and (p.display_name or "").strip().casefold() != best_key):
+                logger.info(
+                    f"Profile match withheld: a saved voice not on the "
+                    f"invite fits better ({sim:.3f} over {best[1]:.3f})")
+                return None
         runner_up = -1.0
         for p, sim in scored:
             if p is best[0]:
@@ -179,12 +204,17 @@ class SpeakerProfileService:
         Called when the user manually renames SPEAKER_XX → "John" in a
         session whose centroid we've already computed but that didn't
         match anything in the store.
+
+        Raises ValueError for an embedding that is not a voiceprint.
         """
+        unit = _unit(embedding)
+        if unit is None:
+            raise ValueError("the voice sample gave no usable voiceprint")
         now = datetime.now().isoformat()
         profile = SpeakerProfile(
             profile_id=uuid.uuid4().hex,
             display_name=display_name.strip(),
-            embedding=[float(x) for x in embedding.tolist()],
+            embedding=[float(x) for x in unit.tolist()],
             created_at=now,
             updated_at=now,
             confirmation_count=0,
@@ -205,27 +235,35 @@ class SpeakerProfileService:
     ) -> Optional[SpeakerProfile]:
         """User confirmed an auto-match. Refine the centroid via running
         mean and bump the confirmation count, so the profile gets MORE
-        accurate the more times the user labels it."""
+        accurate the more times the user labels it. The sample a profile
+        was made from has weight too: it is one voice heard, on top of
+        the ones confirmed."""
+        unit = _unit(embedding)
         with self._lock:
             for p in self._profiles:
                 if p.profile_id != profile_id:
                     continue
-                n = max(1, p.confirmation_count + 1)
-                stored = np.asarray(p.embedding, dtype=np.float32)
-                if stored.shape != embedding.shape:
+                heard = max(0, p.confirmation_count) + 1
+                stored = _unit(p.embedding)
+                if unit is None:
+                    logger.warning(
+                        f"No usable voiceprint to refine {profile_id} with; "
+                        f"keeping the old one")
+                elif stored is None:
+                    # Saved damaged by an earlier version: start again
+                    # from the voice just confirmed.
+                    p.embedding = [float(x) for x in unit.tolist()]
+                elif stored.shape != unit.shape:
                     # Should not happen, but if it does, just keep the
                     # existing centroid rather than crash.
                     logger.warning(
                         f"Embedding shape mismatch refining {profile_id}; "
                         f"keeping old centroid")
-                    p.confirmation_count = n
                 else:
-                    new_centroid = (stored * (n - 1) + embedding) / n
-                    norm = float(np.linalg.norm(new_centroid))
-                    if norm > 1e-8:
-                        new_centroid = new_centroid / norm
-                        p.embedding = [float(x) for x in new_centroid.tolist()]
-                    p.confirmation_count = n
+                    refined = _unit((stored * heard + unit) / (heard + 1))
+                    if refined is not None:
+                        p.embedding = [float(x) for x in refined.tolist()]
+                p.confirmation_count = heard
                 p.updated_at = datetime.now().isoformat()
                 if session_id and session_id not in p.sessions_seen_in:
                     p.sessions_seen_in.append(session_id)
@@ -276,18 +314,27 @@ class SpeakerProfileService:
             weights: list[float] = []
             sessions: set[str] = set()
             confirms = 0
-            for p in to_merge:
-                w = float(max(1, p.confirmation_count))
-                weights.append(w)
-                stored = np.asarray(p.embedding, dtype=np.float32)
-                embs.append(stored * w)
+            # The best-confirmed usable voiceprint sets the size; one of
+            # another size or a damaged one gives its history, no voice.
+            size = None
+            for p in sorted(to_merge, key=lambda p: -p.confirmation_count):
                 sessions.update(p.sessions_seen_in)
                 confirms += p.confirmation_count
-
-            merged = np.sum(np.stack(embs), axis=0) / sum(weights)
-            norm = float(np.linalg.norm(merged))
-            if norm > 1e-8:
-                merged = merged / norm
+                stored = _unit(p.embedding)
+                if stored is None or (size is not None
+                                      and stored.shape != size):
+                    logger.warning(
+                        f"Merging {p.profile_id} without its voiceprint")
+                    continue
+                size = stored.shape
+                w = float(max(0, p.confirmation_count) + 1)
+                weights.append(w)
+                embs.append(stored * w)
+            merged = (_unit(np.sum(np.stack(embs), axis=0) / sum(weights))
+                      if embs else None)
+            if merged is None:
+                logger.warning("Nothing to merge: no usable voiceprint")
+                return None
             now = datetime.now().isoformat()
             new_profile = SpeakerProfile(
                 profile_id=uuid.uuid4().hex,

@@ -44,7 +44,7 @@ from _app_import import import_app
 import_app()  # sets MEETING_RECORDER_SKIP_DEP_REPAIR + stubs BEFORE server
 import server  # noqa: E402
 
-from core.prompt_version import extraction_fingerprint  # noqa: E402
+from core import prompt_version  # noqa: E402
 
 
 def _install(monkeypatch, *, transcript="hello there", notes="",
@@ -105,6 +105,12 @@ def _install(monkeypatch, *, transcript="hello there", notes="",
                         SimpleNamespace(get_prompt=lambda name: "prompt"))
     session._saved = saved
     return session, calls
+
+
+def extraction_fingerprint(transcript, notes, template, prompt="prompt"):
+    """As process_full makes it with the services below."""
+    return prompt_version.extraction_fingerprint(
+        transcript, notes, template, context=(prompt, "", ""))
 
 
 def _run(**kw):
@@ -231,3 +237,18 @@ def test_a_failed_summary_does_not_stamp(monkeypatch):
     # Best-effort preserved: the other four still ran.
     assert calls["action_items"] == 1 and calls["structured"] == 1
     assert session.extraction_fingerprint == ""
+
+
+def test_an_edited_template_or_another_model_defeats_the_skip(monkeypatch):
+    """The template's name stays the same when its text is edited."""
+    edited = extraction_fingerprint("hello there", "", "default",
+                                    prompt="the text before the edit")
+    _s, calls = _install(monkeypatch, fingerprint=edited, summary="old")
+    assert _run(template="default").get("skipped") is not True
+    assert calls["summarize"] == 1
+
+    same = extraction_fingerprint("hello there", "", "default")
+    _s, calls = _install(monkeypatch, fingerprint=same, summary="old")
+    server.svc.summarizer._model = "another-model"
+    assert _run(template="default").get("skipped") is not True
+    assert calls["summarize"] == 1

@@ -204,7 +204,12 @@ class DiarizationEngine:
                 # the app's answer was a Settings dropdown asking the
                 # user to switch to CPU by hand, after the crash, in a
                 # panel served by the process that crashed.
-                if not self._retry_on_cpu(first_error):
+                #
+                # Off the event loop: moving the models takes seconds.
+                # What the failed attempt holds is let go first.
+                await loop.run_in_executor(None, cleanup_ml_memory)
+                if not await loop.run_in_executor(
+                        None, self._retry_on_cpu, first_error):
                     raise
                 diarization = await loop.run_in_executor(
                     None, self._run_pipeline, audio_path)

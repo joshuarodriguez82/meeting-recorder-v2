@@ -103,10 +103,18 @@ async def extract_session_commitments(session_id: str):
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    commits = await extract_commitments_from_session(
-        svc.summarizer, session,
-        customer_hint=session.client or "",
-    )
+    try:
+        commits = await extract_commitments_from_session(
+            svc.summarizer, session,
+            customer_hint=session.client or "",
+            notes=srv()._llm_notes(session),
+            call=srv()._llm_call_with_retry,
+        )
+    except Exception as e:  # noqa: BLE001
+        srv().logger.warning(f"Commitment extraction failed: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"The commitments were not updated: {e}")
     await asyncio.to_thread(
         svc.commitments_svc.replace_session_commitments,
         session_id, commits)

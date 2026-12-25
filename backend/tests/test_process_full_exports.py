@@ -284,7 +284,7 @@ def test_a_reprocess_that_skips_the_llm_calls_still_queues_the_export(
     session = _Session()
     session.notes = ""
     session.extraction_fingerprint = extraction_fingerprint(
-        session.full_transcript(), "", "General")
+        session.full_transcript(), "", "General", context=("", "", ""))
     session, worker = _wire(monkeypatch, session=session)
 
     result = asyncio.run(server.process_full("S1", server.ProcessFullRequest()))
