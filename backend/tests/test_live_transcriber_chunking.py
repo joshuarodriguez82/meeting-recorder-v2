@@ -31,6 +31,7 @@ import pytest
 from core.live_transcriber import (
     LiveTranscriber,
     VAD_HARD_CEILING_S,
+    VAD_PRE_ROLL_S,
     WINDOW_SECONDS,
     _SourceBuffer,
 )
@@ -91,7 +92,8 @@ def test_never_emits_a_silence_only_chunk():
     buf2 = _SourceBuffer("them", SR, vad_enabled=True)
     buf2.push(_silence(VAD_HARD_CEILING_S + 1.0))
     assert buf2.try_vad_chunk() is None
-    assert buf2._chunk_samples == 0  # dropped, not sitting there forever
+    # Dropped up to the ceiling; the rest waits for more audio.
+    assert buf2._chunk_samples == int(SR * 1.0)
 
 
 def test_vad_chunk_timestamps_advance_monotonically():
@@ -116,14 +118,16 @@ def test_dropped_silence_still_moves_the_clock():
         buf.push(_silence(VAD_HARD_CEILING_S + 0.5))
         assert buf.try_vad_chunk() is None
     silent = 3 * (VAD_HARD_CEILING_S + 0.5)
-    assert buf.next_window_start == pytest.approx(silent, abs=0.01)
+    waiting = buf._chunk_samples / SR
+    assert buf.next_window_start + waiting == pytest.approx(silent, abs=0.01)
 
     buf.push(_sine(0.8))
     buf.push(_silence(0.5))
     chunk = buf.try_vad_chunk()
     assert chunk is not None
-    assert buf.next_window_start + chunk.start_offset_s == pytest.approx(
-        silent, abs=0.05)
+    # The chunk opens with the pre-roll; the speech follows it.
+    assert buf.next_window_start + chunk.start_offset_s + VAD_PRE_ROLL_S \
+        == pytest.approx(silent, abs=0.05)
 
 
 def test_a_line_after_a_long_silence_carries_its_real_time():
@@ -139,7 +143,9 @@ def test_a_line_after_a_long_silence_carries_its_real_time():
     assert lt._try_drain_one(lt._mic) is True
     seg = lt.all_segments()[-1]
     assert seg["speaker"] == "you"
-    assert seg["start"] == pytest.approx(VAD_HARD_CEILING_S + 2.0, abs=0.05)
+    # The fake engine reports the whole chunk, pre-roll included.
+    assert seg["start"] + VAD_PRE_ROLL_S == pytest.approx(
+        VAD_HARD_CEILING_S + 2.0, abs=0.05)
 
 
 # ── Fake engine + end-to-end LiveTranscriber behavior ────────────────
@@ -426,15 +432,3 @@ def test_an_unsure_tracker_leaves_the_segment_as_them():
     assert segs and all("speaker_label" not in s for s in segs)
     assert segs[0]["speaker"] == "them"
 
-
-def test_the_speaker_tracker_can_be_replaced_between_recordings():
-    engine = _FakeEngine()
-    first, second = _RecordingTracker("A"), _RecordingTracker("B")
-    lt = LiveTranscriber(engine_provider=lambda: engine, samplerate=SR,
-                         speaker_tracker=first)
-    lt.set_speaker_tracker(second)
-    assert lt.speaker_tracker is second
-    _loopback_chunk(lt)
-    assert first.calls == [] and second.calls
-    lt.set_speaker_tracker(None)
-    assert lt.speaker_tracker is None

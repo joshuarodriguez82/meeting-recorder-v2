@@ -159,6 +159,7 @@ LIVE_NAME_MARGIN = 0.08
 DUCK_LEVEL_THRESHOLD = 0.02   # ~ -34 dBFS RMS — quiet speech band
 DUCK_ATTENUATION = 0.15
 DUCK_SMOOTHING = 0.4          # EMA blend of new-chunk RMS into running
+DUCK_STALE_S = 0.5            # no loopback for this long = nothing playing
 
 # Dead-air watchdog silence floor. A chunk whose RMS clears this counts
 # as "someone is talking" and resets the silence timer. ~ -50 dBFS in
@@ -249,6 +250,36 @@ def _stream_state(
             and (now - last_audio_at).total_seconds() <= STREAM_FLOWING_RECENCY_S):
         return "flowing"
     return "silent"
+
+
+class _LiveResampler:
+    """One stream's blocks, converted for the live transcriber without
+    its clock running fast.
+
+    A block converted on its own is rounded UP to whole samples: 1024
+    samples at 48 kHz become 342, not 341.33. That is 7 seconds an hour,
+    and only while the stream is delivering, so the system-audio clock
+    (silent much of a call) and the mic's drifted apart. This keeps count
+    and gives back exactly what the audio so far amounts to."""
+
+    def __init__(self) -> None:
+        self._in = 0
+        self._out = 0
+
+    def _due(self, samples: int, src_sr: int, dst_sr: int) -> int:
+        self._in += samples
+        due = self._in * dst_sr // src_sr - self._out
+        self._out += due
+        return due
+
+    def convert(self, audio: np.ndarray, src_sr: int,
+                dst_sr: int) -> np.ndarray:
+        due = self._due(len(audio), src_sr, dst_sr)
+        return _resample_for_live(audio, src_sr, dst_sr)[:due]
+
+    def skip(self, samples: int, src_sr: int, dst_sr: int) -> int:
+        """Output samples that ``samples`` of undelivered silence come to."""
+        return self._due(samples, src_sr, dst_sr)
 
 
 def _resample_for_live(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -402,6 +433,8 @@ class RecordingService:
         # is untouched — full fidelity preserved for the canonical
         # post-stop transcript / processing.
         self._loopback_level_ema: float = 0.0
+        self._live_mic_resampler = _LiveResampler()
+        self._live_loopback_resampler = _LiveResampler()
         # Mirrors _loopback_level_ema above but for the mic stream — same
         # EMA smoothing approach (DUCK_SMOOTHING blend), fed from the RMS
         # _on_audio_chunk already computes for the silence-floor check
@@ -715,6 +748,8 @@ class RecordingService:
         self._last_chunk_at = None
         self._loopback_level_ema = 0.0
         self._mic_level_ema = 0.0
+        self._live_mic_resampler = _LiveResampler()
+        self._live_loopback_resampler = _LiveResampler()
         self._last_mic_audio_at = None
         self._last_loopback_chunk_at = None
         self._last_loopback_audio_at = None
@@ -746,6 +781,8 @@ class RecordingService:
             # (no system-audio capture configured).
             on_loopback_chunk=(self._on_loopback_chunk
                                if output_device_index is not None else None),
+            on_loopback_gap=(self._on_loopback_gap
+                             if output_device_index is not None else None),
         )
 
         try:
@@ -2304,14 +2341,23 @@ class RecordingService:
                 # user's mic is bleeding speaker output and the live
                 # "You" transcript would pollute with echo of what
                 # the "Them" transcript already captures cleanly.
-                # Attenuate before pushing.
-                if self._loopback_level_ema > DUCK_LEVEL_THRESHOLD:
+                # Attenuate before pushing. "Right now" needs a recent
+                # chunk as well as a loud one: Windows stops delivering
+                # the moment nothing plays, and the level then stayed at
+                # whatever the last word was, ducking the user's own
+                # voice until the far end spoke again.
+                last = self._last_loopback_chunk_at
+                far_end_loud = (
+                    self._loopback_level_ema > DUCK_LEVEL_THRESHOLD
+                    and last is not None
+                    and (datetime.now() - last).total_seconds()
+                    < DUCK_STALE_S)
+                if far_end_loud:
                     mic_for_live = mono * DUCK_ATTENUATION
                 else:
                     mic_for_live = mono
-                live.push_audio(
-                    _resample_for_live(
-                        mic_for_live, self._capture_sr, LIVE_SR))
+                live.push_audio(self._live_mic_resampler.convert(
+                    mic_for_live, self._capture_sr, LIVE_SR))
             except Exception as e:
                 # Never let live transcription kill the recording. A
                 # bad chunk just means a glitch in the live preview.
@@ -2325,13 +2371,19 @@ class RecordingService:
         capture hasn't opened the loopback stream yet."""
         if not self._recording:
             return
+        mono = chunk.mean(axis=1) if chunk.ndim > 1 else chunk
+        if not len(mono):
+            return
         # Capture-confidence bookkeeping: this chunk arrived at all,
         # regardless of its level — mirrors _last_chunk_at on the mic
         # side. Outside the try/except below so a downstream RMS bug
         # can never make the system stream look "dead" when it isn't.
         self._last_loopback_chunk_at = datetime.now()
+        if not np.isfinite(mono).all():
+            # A running average never recovers from a NaN: the meter read
+            # zero and the mic was never ducked again.
+            return
         try:
-            mono = chunk.mean(axis=1) if chunk.ndim > 1 else chunk
             # Update the rolling level estimate that the mic-duck gate
             # in _on_audio_chunk reads. RMS over the chunk smoothed with
             # an exponential moving average so brief silences within
@@ -2374,10 +2426,23 @@ class RecordingService:
             return
         loopback_sr = capture.loopback_sr or LIVE_SR
         try:
-            mono = chunk.mean(axis=1) if chunk.ndim > 1 else chunk
-            live.push_loopback(_resample_for_live(mono, loopback_sr, LIVE_SR))
+            live.push_loopback(self._live_loopback_resampler.convert(
+                mono, loopback_sr, LIVE_SR))
         except Exception as e:
             logger.debug(f"Live push_loopback failed: {e}")
+
+    def _on_loopback_gap(self, samples: int) -> None:
+        """System audio was silent for ``samples`` without delivering
+        anything. Keeps the live transcript's far-end clock right."""
+        live = self._live_transcriber
+        capture = self._capture
+        if not self._recording or live is None or capture is None:
+            return
+        try:
+            live.skip_loopback(self._live_loopback_resampler.skip(
+                samples, capture.loopback_sr or LIVE_SR, LIVE_SR))
+        except Exception as e:
+            logger.debug(f"Live skip_loopback failed: {e}")
 
     def _start_session_log(self, session_id: str) -> None:
         try:

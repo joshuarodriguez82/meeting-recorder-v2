@@ -624,6 +624,7 @@ class AudioCapture:
         on_chunk: Callable[[np.ndarray], None],
         loopback_wav_path: Optional[str] = None,
         on_loopback_chunk: Optional[Callable[[np.ndarray], None]] = None,
+        on_loopback_gap: Optional[Callable[[int], None]] = None,
     ):
         self._mic_idx = mic_device_index
         self._out_idx = output_device_index
@@ -637,6 +638,11 @@ class AudioCapture:
         # LiveTranscriber.push_loopback. None = WAV-only behaviour
         # (matches v1 — no live transcription consumer).
         self._on_loopback_chunk = on_loopback_chunk
+        # Fires, on the same thread, just before a chunk that follows a
+        # silence the stream did not deliver, with that silence's length
+        # in samples. The WAV gets the silence written; a consumer that
+        # keeps its own clock has to be told.
+        self._on_loopback_gap = on_loopback_gap
         self._streams: List[sd.InputStream] = []
         self._lock = threading.Lock()
         self._running = False
@@ -1398,6 +1404,7 @@ class AudioCapture:
                 pad = gaps.before(int(audio.size), now)
                 if pad:
                     _write_silence(writer, pad)
+                    self._report_loopback_gap(pad)
                 self._loopback_samples += pad + int(audio.size)
                 writer.write(audio)
                 # Tee to the live-transcription consumer if there is one.
@@ -1500,6 +1507,7 @@ class AudioCapture:
                     break
                 if isinstance(block, int):
                     _write_silence(writer, block)
+                    self._report_loopback_gap(block)
                     continue
                 writer.write(block)
                 # Tee to live transcription. We do this from the writer
@@ -1525,6 +1533,14 @@ class AudioCapture:
                              "the file may be truncated: %s",
                              self._loopback_wav_path, e)
             logger.info(f"Loopback WAV closed: {self._loopback_wav_path}")
+
+    def _report_loopback_gap(self, samples: int) -> None:
+        if self._on_loopback_gap is None:
+            return
+        try:
+            self._on_loopback_gap(samples)
+        except Exception as e:
+            logger.debug(f"Loopback gap callback raised: {e}")
 
     def _safe_invoke(self, chunk: np.ndarray) -> None:
         try:

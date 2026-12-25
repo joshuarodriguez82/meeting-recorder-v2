@@ -219,6 +219,19 @@ def test_the_last_meetings_final_words_stay_out_of_the_next_one(svc, device):
     assert svc.live_transcriber.all_segments() == []
 
 
+def test_each_recording_gets_its_own_speaker_tracker(svc, monkeypatch):
+    """Built from Settings at Start, so switching live speaker labels on
+    or off applies to the next recording, not after a restart."""
+    trackers = iter([object(), None])
+    monkeypatch.setattr(svc, "_build_live_speaker_tracker",
+                        lambda: next(trackers))
+    _start(svc)
+    assert svc.live_transcriber.speaker_tracker is not None
+    svc.stop_recording()
+    _start(svc)
+    assert svc.live_transcriber.speaker_tracker is None
+
+
 # ── Stop against stop ───────────────────────────────────────────────
 
 def test_two_stops_at_once_finalize_once_and_report_once(
