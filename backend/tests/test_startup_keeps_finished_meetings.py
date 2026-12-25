@@ -10,6 +10,7 @@ and deleted it with everything beside it.
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,6 +136,20 @@ def test_the_button_in_settings_keeps_finished_meetings_too(
 
     assert reply == {"deleted": ["BBBB2222"], "errors": []}
     assert meeting.exists() and not stub.exists()
+
+
+def test_the_button_leaves_a_recording_that_is_starting(
+        client, tmp_path, isolated_server, monkeypatch):  # noqa: F811
+    """Its session file is there before the microphone is open."""
+    starting = _session(tmp_path / "recordings", "AAAA1111", 0)
+    stub = _session(tmp_path / "recordings", "BBBB2222", 0)
+    monkeypatch.setattr(isolated_server.svc, "recording_svc", SimpleNamespace(
+        is_recording=True, current_session=SimpleNamespace(
+            session_id="AAAA1111")))
+    reply = client.request(
+        "DELETE", "/ghost-sessions", json={"min_age_days": 0}).json()
+    assert reply == {"deleted": ["BBBB2222"], "errors": []}
+    assert starting.exists() and not stub.exists()
 
 
 def test_the_button_says_what_it_kept(client, tmp_path, isolated_server,  # noqa: F811

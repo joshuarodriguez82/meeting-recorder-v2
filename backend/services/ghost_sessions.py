@@ -18,8 +18,8 @@ meeting that goes is gone.
 
 from __future__ import annotations
 
-import glob
 import json
+from collections import defaultdict
 from pathlib import Path
 
 from services.recovery_service import _local_capture_dir
@@ -40,7 +40,34 @@ _NOT_CONTENT = frozenset({
 })
 
 
-def is_stub(data: object, json_path: Path) -> bool:
+class Files:
+    """What is in the recordings folder and the folder for running
+    recordings, each listed once: a synced folder can take a while to
+    list, and there can be a stub for every failed start of months."""
+
+    def __init__(self, recordings_dir: Path):
+        self.of_session: dict[str, list[Path]] = defaultdict(list)
+        self._raw: list[str] = []
+        for path in recordings_dir.iterdir():
+            self.of_session[path.name.partition(".")[0]].append(path)
+            self._add_raw(path)
+        capture_dir = _local_capture_dir()
+        if capture_dir != recordings_dir and capture_dir.is_dir():
+            for path in capture_dir.iterdir():
+                self._add_raw(path)
+
+    def _add_raw(self, path: Path) -> None:
+        if path.name.startswith("_") and path.suffix == ".wav":
+            self._raw.append(path.name)
+
+    def has_raw_audio(self, session_id: str) -> bool:
+        """Whether the recording as captured is still there: it is
+        running, or waiting to be recovered, which can have failed so
+        far. ``_recording_<id>.wav`` and others like it."""
+        return any(f"_{session_id}." in name for name in self._raw)
+
+
+def is_stub(data: object, json_path: Path, files: Files) -> bool:
     """Whether ``data``, read from ``json_path``, is a session with no
     audio and nothing in it, left by this computer."""
     if not isinstance(data, dict):
@@ -62,8 +89,9 @@ def is_stub(data: object, json_path: Path) -> bool:
     if Path(audio_path).parent != json_path.parent:
         return False
     return not (Path(audio_path).exists()
-                or _has_raw_audio(own_id, json_path.parent)
-                or any(_is_content(p) for p in _beside(json_path)))
+                or files.has_raw_audio(own_id)
+                or any(_is_content(p) for p in files.of_session[json_path.stem]
+                       if p != json_path))
 
 
 def clear(json_path: Path) -> bool:
@@ -71,21 +99,18 @@ def clear(json_path: Path) -> bool:
     deleted, when it is not a stub now: between listing it and this, its
     recording can have been recovered or synced."""
     try:
+        files = Files(json_path.parent)
         data = json.loads(json_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return False
-    if not is_stub(data, json_path):
+    if not is_stub(data, json_path, files):
         return False
-    for path in _beside(json_path):
-        path.unlink(missing_ok=True)
+    # Only what was just looked at. A recording that arrives now stays.
+    for path in files.of_session[json_path.stem]:
+        if path != json_path:
+            path.unlink(missing_ok=True)
     json_path.unlink(missing_ok=True)
     return True
-
-
-def _beside(json_path: Path) -> list[Path]:
-    """The other files of the session: ``session_<id>.<anything>``."""
-    pattern = glob.escape(json_path.stem) + ".*"
-    return [p for p in json_path.parent.glob(pattern) if p != json_path]
 
 
 def _is_content(path: Path) -> bool:
@@ -99,11 +124,3 @@ def _is_content(path: Path) -> bool:
         return bool(json.loads(path.read_text(encoding="utf-8-sig")))
     except (OSError, ValueError, RecursionError):
         return True
-
-
-def _has_raw_audio(session_id: str, recordings_dir: Path) -> bool:
-    """Whether the recording as captured is still there: it is running,
-    or waiting to be recovered, which can have failed so far."""
-    pattern = f"_*_{glob.escape(session_id)}*.wav"
-    return any(True for folder in (_local_capture_dir(), recordings_dir)
-               for _ in folder.glob(pattern))

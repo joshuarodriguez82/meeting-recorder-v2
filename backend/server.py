@@ -457,7 +457,7 @@ from services import archive_reconcile
 from services import shared_state_sync
 from services.shared_state_sync import CLIENT_CONFIGS_FILE
 from services.recording_service import RecordingService
-from services.ghost_sessions import is_stub
+from services.ghost_sessions import Files, is_stub
 from services.retention_service import cleanup as run_retention_cleanup, folder_stats
 from services.recovery_service import (
     ACTIVE_CAPTURE_WINDOW_S,
@@ -4870,6 +4870,7 @@ def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
         return []
     now = datetime.now()
     out: list[dict] = []
+    files = Files(rec_dir)
     for json_path in rec_dir.glob("session_*.json"):
         # Sidecars (session_<id>.commitments.json etc.) share the glob;
         # the dotted stem distinguishes them.
@@ -4883,7 +4884,7 @@ def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
             continue
         # An empty audio_path means the session was created but never
         # paired with a WAV; the recover_orphans path handles those.
-        if not is_stub(data, json_path):
+        if not is_stub(data, json_path, files):
             continue
         audio_path = data["audio_path"]
         try:

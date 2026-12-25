@@ -80,7 +80,8 @@ it, and these could lose the audio as well:
   original to be deleted.
 - Sessions recorded into another folder path are left alone, by the
   button too. If two computers record into the same shared folder under
-  the same path, let both finish syncing before using the button.
+  the same path, let both finish syncing before opening the app after a
+  long break or using the button.
 
 ## Looking for a meeting that is already gone
 

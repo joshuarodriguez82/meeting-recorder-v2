@@ -320,6 +320,9 @@ def recover_orphans(
             session.started_at = started_at
         session.ended_at = ended_at
         session.audio_path = final_wav
+        # So that another computer sharing the folder can tell, before the
+        # audio has synced to it, that there is a recording.
+        session.audio_actual_duration_s = duration_s
         # CRASH-MID-FINALIZE RECOVERY: if the backend died while this
         # session's finalize_status was "finalizing" (or a prior
         # "failed" attempt), this fresh merge just produced a real,

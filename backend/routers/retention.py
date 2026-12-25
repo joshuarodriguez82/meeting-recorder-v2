@@ -98,6 +98,13 @@ async def delete_ghost_sessions(req: GhostSessionDeleteRequest):
             detail="Provide either session_ids or min_age_days",
         )
 
+    # A recording that is just starting has its session file before it has
+    # any audio.
+    recorder = svc.recording_svc
+    if recorder is not None and recorder.is_recording:
+        live = recorder.current_session.session_id
+        candidates = [c for c in candidates if c["session_id"] != live]
+
     from pathlib import Path as _P
     deleted: list[str] = []
     errors: list[dict] = []

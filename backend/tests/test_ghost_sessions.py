@@ -28,7 +28,7 @@ import importlib.util
 import sys
 
 from services import ghost_sessions
-from services.ghost_sessions import clear, is_stub
+from services.ghost_sessions import Files, clear, is_stub
 
 
 def _load_scan_helper():
@@ -51,6 +51,7 @@ def _load_scan_helper():
                 "datetime": datetime,
                 "json": json,
                 "is_stub": is_stub,
+                "Files": Files,
             }
             exec(compile(mod, str(src), "exec"), ns)
             return ns["_scan_ghost_sessions"]
@@ -212,14 +213,16 @@ def test_what_a_failed_recording_leaves_is_still_a_ghost(recordings_dir: Path):
             _scan_ghost_sessions(str(recordings_dir))] == ["AAAA1111"]
 
 
-def test_every_field_of_a_new_session_is_known_or_counts_as_content():
+def test_every_field_of_a_new_session_is_known_or_counts_as_content(
+        recordings_dir: Path):
     """A session as the app first writes it, with nothing recorded, is a
     stub. One field with a default value that counted as content would
     keep every stub for good."""
     from models.session import Session
     data = Session("AAAA1111").to_dict()
-    data["audio_path"] = "/nowhere/session_AAAA1111.wav"
-    assert is_stub(data, Path("/nowhere/session_AAAA1111.json"))
+    data["audio_path"] = str(recordings_dir / "session_AAAA1111.wav")
+    assert is_stub(data, recordings_dir / "session_AAAA1111.json",
+                   Files(recordings_dir))
 
 
 def test_a_sync_conflict_copy_does_not_name_the_original(recordings_dir: Path):
@@ -333,3 +336,33 @@ def test_clearing_what_is_gone_or_unreadable_does_nothing(recordings_dir: Path):
     assert not clear(broken)
     broken.write_text("{ cut off", encoding="utf-8")
     assert not clear(broken) and broken.exists()
+
+
+def test_the_folders_are_listed_once_however_many_stubs(
+        recordings_dir: Path, capture_dir: Path, monkeypatch):
+    """Settings waits for this list. Listed again for each of 69 stubs, a
+    synced folder took 14 seconds."""
+    for i in range(20):
+        _write_session_json(
+            recordings_dir / f"session_{i:08}.json", f"{i:08}",
+            str(recordings_dir / f"session_{i:08}.wav"))
+    listed = []
+    iterdir = Path.iterdir
+    monkeypatch.setattr(
+        Path, "iterdir", lambda self: listed.append(self) or iterdir(self))
+    assert len(_scan_ghost_sessions(str(recordings_dir))) == 20
+    assert sorted(listed) == sorted([recordings_dir, capture_dir])
+
+
+def test_a_recording_that_arrives_while_it_is_cleared_stays(
+        stub: Path, monkeypatch):
+    audio = stub.with_suffix(".wav")
+    decide = ghost_sessions.is_stub
+
+    def then_it_syncs(*args):
+        decision = decide(*args)
+        audio.write_bytes(b"\x00" * 2048)
+        return decision
+    monkeypatch.setattr(ghost_sessions, "is_stub", then_it_syncs)
+    clear(stub)
+    assert audio.exists()
