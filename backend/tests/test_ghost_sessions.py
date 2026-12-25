@@ -6,10 +6,11 @@ post-crash), but over time they pile up. Field repro 2026-06-26: 69
 ghosts on one machine.
 
 These tests pin the contract of ``_scan_ghost_sessions``:
-  - A session JSON whose audio_path file is missing on disk = ghost.
+  - A session JSON with no audio on disk and nothing in it = ghost.
   - A session JSON whose audio_path file exists = NOT a ghost.
-  - An empty audio_path = ghost (the recovery flow handles these
-    separately, but they're still in the scan output).
+  - A session with a transcript, a summary, notes or anything else in
+    it = NOT a ghost, whether or not its audio is still there. The audio
+    clean-up removes the sound of finished meetings and keeps the rest.
   - Sidecar files (commitments.json, item_status.json) don't get
     scanned as sessions.
   - Output sorted oldest-first so a UI picker can lead with worst.
@@ -25,6 +26,8 @@ import pytest
 # from a stripped namespace to avoid the heavy imports cascade.
 import importlib.util
 import sys
+
+from services.ghost_sessions import expected_here, is_stub
 
 
 def _load_scan_helper():
@@ -46,6 +49,7 @@ def _load_scan_helper():
                 "Path": Path,
                 "datetime": datetime,
                 "json": json,
+                "is_stub": is_stub,
             }
             exec(compile(mod, str(src), "exec"), ns)
             return ns["_scan_ghost_sessions"]
@@ -149,3 +153,107 @@ def test_unreadable_json_is_skipped(recordings_dir: Path):
 
     ghosts = _scan_ghost_sessions(str(recordings_dir))
     assert ghosts == []
+
+
+def _add(path: Path, **fields) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(fields)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+# One of each kind of thing a session can hold. A recording can be cut
+# short, or a pass can fail, so any one of them alone has to be enough.
+CONTENT = {
+    "segments": [{"start": 0.0, "end": 2.0, "text": "Hello.",
+                  "speaker_id": "SPEAKER_00"}],
+    "summary": "The rollout moves to March.",
+    "notes": "Ask about the rollout date.",
+    "action_items": "- Send the plan",
+    "decisions": "- Rollout in March",
+    "requirements": "- Single sign-on",
+    "screenshots": ["screenshots/AAAA1111/001.png"],
+    "live_recap": {"text": "So far: the rollout."},
+    "copilot_board": [{"text": "Rollout date?"}],
+    "copilot_qa": [{"question": "When?", "answer": "March."}],
+    "exported_audio_paths": ["/exports/Acme/Rollout.wav"],
+    "imported_from": "rollout.vtt",
+    "audio_actual_duration_s": 1830.1,
+    "a_field_added_later": {"text": "anything"},
+}
+
+
+@pytest.mark.parametrize("field", sorted(CONTENT))
+def test_a_session_with_anything_in_it_is_not_a_ghost(
+        recordings_dir: Path, field: str):
+    path = recordings_dir / "session_AAAA1111.json"
+    _write_session_json(
+        path, "AAAA1111", str(recordings_dir / "session_AAAA1111.wav"))
+    assert _scan_ghost_sessions(str(recordings_dir)), "a stub to begin with"
+
+    _add(path, **{field: CONTENT[field]})
+
+    assert _scan_ghost_sessions(str(recordings_dir)) == []
+
+
+def test_what_a_failed_recording_leaves_is_still_a_ghost(recordings_dir: Path):
+    """Who and when, and why it failed, are not content: these are the
+    stubs the clean-up is for."""
+    path = recordings_dir / "session_AAAA1111.json"
+    _write_session_json(
+        path, "AAAA1111", str(recordings_dir / "session_AAAA1111.wav"),
+        display_name="Rollout")
+    _add(path, client="Acme", project="Rollout", client_source="auto",
+         template="General", attendees=["Jane Doe"], organizer="Jane Doe",
+         finalize_status="failed", finalize_error="no audio",
+         processing_error="The recording could not be finished.")
+
+    assert [g["session_id"] for g in
+            _scan_ghost_sessions(str(recordings_dir))] == ["AAAA1111"]
+
+
+def test_every_field_of_a_new_session_is_known_or_counts_as_content():
+    """A session as the app first writes it, with nothing recorded, is a
+    stub. One field with a default value that counted as content would
+    keep every stub for good."""
+    from models.session import Session
+    data = Session("AAAA1111").to_dict()
+    data["audio_path"] = "/nowhere/session_AAAA1111.wav"
+    assert is_stub(data, Path("/nowhere/session_AAAA1111.json"))
+
+
+def test_a_sync_conflict_copy_does_not_name_the_original(recordings_dir: Path):
+    """The copy has the original's id inside. Listing it under that id had
+    the clean-up delete the original and its audio."""
+    audio = recordings_dir / "session_AAAA1111.wav"
+    audio.write_bytes(b"\x00" * 2048)
+    _write_session_json(
+        recordings_dir / "session_AAAA1111.json", "AAAA1111", str(audio))
+    _write_session_json(
+        recordings_dir / "session_AAAA1111-LAPTOP.json", "AAAA1111",
+        "/another/machine/session_AAAA1111.wav")
+
+    assert _scan_ghost_sessions(str(recordings_dir)) == []
+
+
+def test_audio_here_under_another_machines_path_is_not_missing(
+        recordings_dir: Path):
+    (recordings_dir / "session_AAAA1111.wav").write_bytes(b"\x00" * 2048)
+    _write_session_json(
+        recordings_dir / "session_AAAA1111.json", "AAAA1111",
+        "/another/machine/session_AAAA1111.wav")
+
+    assert _scan_ghost_sessions(str(recordings_dir)) == []
+
+
+@pytest.mark.parametrize("contents", ["[]", "3", "null", '"text"'])
+def test_a_session_file_that_is_not_a_session_is_skipped(
+        recordings_dir: Path, contents: str):
+    (recordings_dir / "session_AAAA1111.json").write_text(contents)
+    assert _scan_ghost_sessions(str(recordings_dir)) == []
+
+
+def test_only_this_machines_stubs_go_on_their_own():
+    assert expected_here("/rec/session_A.wav", "/rec")
+    assert expected_here("/rec/session_A.wav", "/rec/")
+    assert not expected_here("/another/machine/session_A.wav", "/rec")
+    assert not expected_here("C:\\Recordings\\session_A.wav", "/rec")

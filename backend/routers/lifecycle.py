@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 from routers import RouteTable, srv
+from services.ghost_sessions import expected_here
 
 routes = RouteTable()
 
@@ -189,7 +190,10 @@ async def startup():
             # Auto-purge the elderly. Each entry has age_days computed
             # against now by _scan_ghost_sessions.
             from pathlib import Path as _P
-            old = [c for c in items if c["age_days"] >= _GHOST_AUTO_PURGE_AGE_DAYS]
+            old = [c for c in items
+                   if c["age_days"] >= _GHOST_AUTO_PURGE_AGE_DAYS
+                   and expected_here(c["audio_path"],
+                                     svc.settings.recordings_dir)]
             purged: list[str] = []
             for c in old:
                 stem = f"session_{c['session_id']}"
