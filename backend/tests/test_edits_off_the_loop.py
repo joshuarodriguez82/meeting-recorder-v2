@@ -69,6 +69,7 @@ def test_a_second_click_does_not_start_a_second_install(server, monkeypatch):
 
     def install(args):
         started.append(args)
+        server._gpu_task_state["phase"] = "error"
         go.wait(5)
     # A thread that has not got going yet, which is when the second click
     # found nothing running.
@@ -96,3 +97,99 @@ def test_a_background_task_is_held_until_it_is_done(server):
         await asyncio.sleep(0)
         assert task not in server._BACKGROUND_TASKS
     asyncio.run(run())
+
+
+def _slow_reads(server, monkeypatch):
+    store = server.svc.session_svc
+    real = store.load_full
+
+    def slow(session_id):
+        session = real(session_id)
+        time.sleep(0.2)
+        return session
+    monkeypatch.setattr(store, "load_full", slow)
+    return real
+
+
+def test_tagging_and_editing_at_once_are_both_kept(server, monkeypatch):
+    from routers.tagging import BulkTagRequest, bulk_tag_sessions
+    real = _slow_reads(server, monkeypatch)
+
+    async def run():
+        await asyncio.gather(
+            server.patch_session("S1", server.SessionPatchRequest(notes="n")),
+            bulk_tag_sessions(BulkTagRequest(session_ids=["S1"], client="Acme")))
+    asyncio.run(run())
+    saved = real("S1")
+    assert (saved.client, saved.notes) == ("Acme", "n")
+
+
+def test_a_deleted_meeting_is_not_written_back_by_an_edit(server, monkeypatch):
+    real = _slow_reads(server, monkeypatch)
+
+    async def run():
+        edit = asyncio.create_task(server.patch_session(
+            "S1", server.SessionPatchRequest(notes="n")))
+        await asyncio.sleep(0.05)
+        await server.delete_session("S1")
+        await edit
+    asyncio.run(run())
+    assert real("S1") is None
+
+
+def test_no_edit_waits_for_a_voiceprint(server, monkeypatch):
+    path = Path(server.svc.session_svc.recordings_dir) / "session_S1.json"
+    data = json.loads(path.read_text())
+    data["speakers"] = {"SPEAKER_00": {
+        "speaker_id": "SPEAKER_00", "display_name": "SPEAKER_00"}}
+    path.write_text(json.dumps(data))
+    reading, go = threading.Event(), threading.Event()
+
+    def compute(session):
+        reading.set()
+        go.wait(5)
+        session.speakers["SPEAKER_00"].embedding = [1.0, 0.0]
+        return True
+    monkeypatch.setattr(server, "_ensure_session_embeddings", compute)
+
+    async def run():
+        rename = asyncio.create_task(server.rename_speaker(
+            "S1", "SPEAKER_00", server.SpeakerRenameRequest(display_name="Jane Doe")))
+        await asyncio.to_thread(reading.wait, 5)
+        await asyncio.wait_for(server.patch_session(
+            "S1", server.SessionPatchRequest(notes="n")), 2)
+        go.set()
+        return await rename
+    try:
+        answer = asyncio.run(run())
+    finally:
+        go.set()
+    assert answer["profile_action"] == "created"
+    saved = server.svc.session_svc.load_full("S1")
+    assert saved.notes == "n"
+    assert saved.speakers["SPEAKER_00"].display_name == "Jane Doe"
+    assert saved.speakers["SPEAKER_00"].embedding == [1.0, 0.0]
+
+
+def test_a_recording_has_its_details_from_the_first_moment(server, monkeypatch):
+    from services import recording_service
+    seen = []
+
+    def start(self):
+        data = server.svc.session_svc.load(server.svc.recording_svc.current_session.session_id)
+        seen.append((data["display_name"], data["client"], data["organizer"]))
+        raise OSError("no device")
+    monkeypatch.setattr(recording_service.AudioCapture, "start", start)
+    with pytest.raises(RuntimeError):
+        server._start_recording_sync(server.StartRecordingRequest(
+            meeting_name="Kickoff", client="Acme", organizer="Jane Doe"))
+    assert seen == [("Kickoff", "Acme", "Jane Doe")]
+
+
+def test_an_edit_while_the_recording_is_finished_is_kept(server):
+    """The finished recording is saved from memory once more."""
+    store, session = server.svc.session_svc, server.svc.session_svc.load_full("S1")
+    server.svc.recording_svc._session = session
+    asyncio.run(server.patch_session("S1", server.SessionPatchRequest(client="Acme")))
+    store.save(session)
+    assert store.load_full("S1").client == "Acme"

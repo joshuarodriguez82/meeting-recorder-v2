@@ -295,7 +295,7 @@ PORTAL_BINDINGS = {
     # as the block has it, and only when it has it.
     "umbrella__rollout": _portal_binding(
         "umbrella", "rollout", "cus_umbrella_parent", "Umbrella Corp", True,
-        isParentCompany=True, parentCustomerId="cus_umbrella_parent"),
+        isParentCompany=True),
     # Single bound project -> resolves to one customerId.
     "initech__rollout": _portal_binding(
         "initech", "rollout", "cus_initech_rollout", "Initech Rollout", True),

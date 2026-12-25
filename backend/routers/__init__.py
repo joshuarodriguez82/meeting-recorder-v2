@@ -48,6 +48,7 @@ keeps working for callers and tests.
 from __future__ import annotations
 
 from types import ModuleType
+import asyncio
 from typing import Any, Callable, List, Optional, Tuple
 
 _SERVER: Optional[ModuleType] = None
@@ -65,6 +66,19 @@ def srv() -> ModuleType:
         raise RuntimeError(
             "routers used before server.py called routers.bind()")
     return _SERVER
+
+
+async def edit_session(work: Callable[..., Any], *args: Any) -> Any:
+    """Read, change and save a meeting (``work``) away from the event
+    loop: its folder can be a cloud drive, and while that answers slowly
+    the live transcript and the Stop button have to go on working.
+
+    One edit at a time, so that two at once are both kept. Anything slow
+    that is not the meeting's own file belongs outside."""
+    def _run() -> Any:
+        with srv()._SESSION_EDIT_LOCK:
+            return work(*args)
+    return await asyncio.to_thread(_run)
 
 
 class RouteTable:

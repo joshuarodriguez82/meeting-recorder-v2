@@ -707,7 +707,11 @@ class RecordingService:
         scheduled_end: Optional[datetime] = None,
         conference_room_mode: bool = False,
         missing_output: str = "",
+        prepare: Optional[Callable[[Session], None]] = None,
     ) -> Session:
+        """``prepare`` puts the name, client and invite on the new session
+        before anything can see it. Opening the devices takes seconds, and
+        whoever read the session meanwhile found it nameless."""
         # A second start (a double click, or a click racing the calendar
         # auto-record) waits here and is then refused; both used to pass
         # the check and open the devices twice. A start that arrives
@@ -721,7 +725,8 @@ class RecordingService:
             try:
                 return self._start_locked(
                     mic_device_index, output_device_index,
-                    scheduled_end, conference_room_mode, missing_output)
+                    scheduled_end, conference_room_mode, missing_output,
+                    prepare)
             except Exception:
                 # Nothing is recording: release what this start had
                 # already claimed. A log handler left on the root logger
@@ -743,6 +748,7 @@ class RecordingService:
         scheduled_end: Optional[datetime],
         conference_room_mode: bool,
         missing_output: str = "",
+        prepare: Optional[Callable[[Session], None]] = None,
     ) -> Session:
         # Reset watchdog state at the start of every recording. We seed
         # last_speech_at to "now" so the silence timer doesn't fire
@@ -761,7 +767,10 @@ class RecordingService:
             self._watchdog_warnings = []
 
         session_id = uuid.uuid4().hex[:8].upper()
-        self._session = Session(session_id=session_id)
+        session = Session(session_id=session_id)
+        if prepare is not None:
+            prepare(session)
+        self._session = session
         session_activity.mark_busy(session_id)
         # Stamp the planned final audio path NOW so the JSON stub we
         # write next has a recovery target even if finalize never runs.
@@ -2633,11 +2642,6 @@ class RecordingService:
         recordings_dir.mkdir(parents=True, exist_ok=True)
         return recordings_dir / f"session_{session_id}.json"
 
-    def save_session_stub(self, session: "Session") -> None:
-        """Write the running recording's session JSON again, after the
-        caller has filled in its name, client and invite."""
-        self._write_session_stub(session)
-
     def _write_session_stub(self, session: "Session") -> None:
         """Atomically write the session's current state to its session
         JSON.
@@ -2653,10 +2657,9 @@ class RecordingService:
         We now write the JSON early:
 
         1. On ``start_recording`` — minimal stub with ``session_id``,
-           ``started_at``, and the planned ``audio_path``, and again as
-           soon as the caller has filled in the name, client and invite
-           (``save_session_stub``). ``ended_at`` stays ``None``. If anything crashes mid-recording the user
-           still sees a "Recording in progress (recovery available)"
+           ``started_at``, the planned ``audio_path``, and the name,
+           client and invite. ``ended_at`` stays ``None``. If anything
+           crashes mid-recording the user still sees a "Recording in progress (recovery available)"
            row pointing at the right temp WAVs.
         2. On ``stop_recording`` — re-saved with ``ended_at``,
            ``audio_actual_duration_s``, sync-integrity fields, etc.

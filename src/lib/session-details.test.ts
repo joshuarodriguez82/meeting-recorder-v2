@@ -29,6 +29,16 @@ describe("details of a running recording", () => {
     expect(form.project).toBe("");
   });
 
+  it("keeps what was filled in for a meeting the calendar then started", () => {
+    const form = { ...session, display_name: "Kickoff - 2026-03-02" };
+    const bare = { ...session, client: "", project: "" };
+    expect(mergeDetails(form, form, bare, true))
+      .toEqual({ ...session, display_name: "Kickoff" });
+    expect(mergeDetails(form, form, bare)).toEqual(bare);
+    const tagged = { ...bare, client: "Globex" };
+    expect(mergeDetails(form, form, tagged, true)).toEqual(tagged);
+  });
+
   it("can empty a client or project, but not the name or template", () => {
     expect(changedDetails(session, { display_name: " ", client: "", project: "", template: "" }))
       .toEqual({ client: "", project: "" });

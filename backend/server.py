@@ -1902,8 +1902,6 @@ def _run_pip_install(args: list[str]) -> None:
         _gpu_task_state["phase"] = "error"
         _gpu_task_state["message"] = f"Exception: {e}"
         logger.exception("GPU swap failed")
-    finally:
-        _gpu_task_state["running"] = False
 
 
 # ── Audio devices ────────────────────────────────────────────────────
@@ -2042,25 +2040,29 @@ def _start_recording_sync(req: StartRecordingRequest,
     # mic captures everyone; there's nothing meaningful to record off
     # the system output."
     output_idx = None if req.conference_room_mode else req.output_device_index
+
+    def _prepare(session: Session) -> None:
+        session.display_name = req.meeting_name or ""
+        session.template = req.template or "General"
+        session.client = req.client or ""
+        session.project = req.project or ""
+        session.client_source = req.client_source or None
+        session.client_source_detail = req.client_source_detail or None
+        session.attendees = req.attendees or []
+        # The invite's organiser. Coerced to a plain string here so the
+        # session field is never None regardless of what the client sent —
+        # core/speaker_roster.roster_names() reads it positionally and ""
+        # is its documented "no organiser" input.
+        session.organizer = str(req.organizer or "")
+
     session = svc.recording_svc.start_recording(
+        prepare=_prepare,
         mic_device_index=req.mic_device_index,
         output_device_index=output_idx,
         scheduled_end=scheduled_end,
         conference_room_mode=req.conference_room_mode,
         **({"missing_output": missing_output} if missing_output else {}),
     )
-    session.display_name = req.meeting_name or ""
-    session.template = req.template or "General"
-    session.client = req.client or ""
-    session.project = req.project or ""
-    session.client_source = req.client_source or None
-    session.client_source_detail = req.client_source_detail or None
-    session.attendees = req.attendees or []
-    # The invite's organiser. Coerced to a plain string here so the
-    # session field is never None regardless of what the client sent —
-    # core/speaker_roster.roster_names() reads it positionally and ""
-    # is its documented "no organiser" input.
-    session.organizer = str(req.organizer or "")
     # The live speaker tracker is already running; give it the invite
     # now so it caps speakers at the head-count and names only invitees.
     try:
@@ -2068,10 +2070,6 @@ def _start_recording_sync(req: StartRecordingRequest,
                                           session.organizer)
     except Exception as e:
         logger.debug(f"Live roster not applied: {e}")
-    # The stub on disk was written before any of the above was known. A
-    # crash from here on is recovered from that file, so write it again:
-    # otherwise the recovered session has lost its name, client and invite.
-    svc.recording_svc.save_session_stub(session)
     svc.current_session = session
     svc.record_started_at = datetime.now()
     return session
@@ -4258,22 +4256,23 @@ def _retag_sessions(session_ids: List[str], *, client=None, project=None) -> int
     still happens. Returns how many were actually written."""
     done = 0
     for sid in session_ids:
-        session = svc.session_svc.load_full(sid)
-        if not session:
-            continue
-        if client is not None:
-            session.client = client
-            # Same reasoning as patch_session: the user decided, so any
-            # auto-tagging provenance is now a lie about a value they
-            # corrected.
-            session.client_source = None
-            session.client_source_detail = None
-        if project is not None:
-            session.project = project
-        svc.session_svc.save(session)
-        if client:
-            _queue_hub_push(sid)
-        done += 1
+        with _SESSION_EDIT_LOCK:
+            session = svc.session_svc.load_full(sid)
+            if not session:
+                continue
+            if client is not None:
+                session.client = client
+                # Same reasoning as patch_session: the user decided, so any
+                # auto-tagging provenance is now a lie about a value they
+                # corrected.
+                session.client_source = None
+                session.client_source_detail = None
+            if project is not None:
+                session.project = project
+            svc.session_svc.save(session)
+            if client:
+                _queue_hub_push(sid)
+            done += 1
     return done
 
 

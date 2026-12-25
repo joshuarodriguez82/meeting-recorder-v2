@@ -32,11 +32,16 @@ export function changedDetails(
  * The form once the session's own details have arrived: those, except for a
  * field that was edited while they were on their way. A client that was
  * picked meanwhile brings its project along, empty or not.
+ *
+ * `prepared`: the form was filled in for this very meeting, and then the
+ * calendar started it. What was filled in counts where the session has
+ * nothing.
  */
 export function mergeDetails(
   before: SessionDetails | null,
   form: SessionDetails,
   stored: SessionDetails,
+  prepared = false,
 ): SessionDetails {
   const merged = { ...stored };
   if (!before) return merged;
@@ -44,5 +49,9 @@ export function mergeDetails(
     if (form[f] !== before[f]) merged[f] = form[f];
   }
   if (form.client !== before.client) merged.project = form.project;
+  if (prepared) {
+    merged.client ||= form.client;
+    if (merged.client === form.client) merged.project ||= form.project;
+  }
   return merged;
 }

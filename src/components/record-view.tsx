@@ -863,17 +863,20 @@ export function RecordView({
     display_name: meetingName, client, project, template,
   };
   const savedDetails = useRef<SessionDetails | null>(null);
+  // What Start sent. The poll reports the recording a moment later, and
+  // whatever is typed in between is an edit too.
+  const startedWith = useRef<SessionDetails | null>(null);
   const showDetails = (d: SessionDetails) => {
     setMeetingName(d.display_name);
     setClient(d.client);
     setProject(d.project);
     setTemplate(d.template);
   };
-  const saveDetails = useEffectEvent((sessionId: string) => {
+  const saveEdits = async (sessionId: string, form: SessionDetails) => {
     const saved = savedDetails.current;
-    const edits = saved && changedDetails(saved, details);
+    const edits = saved && changedDetails(saved, form);
     if (!edits) return;
-    api.patchSession(sessionId, edits)
+    await api.patchSession(sessionId, edits)
       .then(() => {
         // Nothing to note once another recording has taken over.
         if (savedDetails.current === saved) {
@@ -881,13 +884,30 @@ export function RecordView({
         }
       })
       .catch(() => { /* saved with the next change, or when it stops */ });
+  };
+  const saveDetails = useEffectEvent((sessionId: string) => {
+    void saveEdits(sessionId, details);
   });
-  const beginDetails = useEffectEvent(() => { savedDetails.current = details; });
-  const takeDetails = useEffectEvent((stored: SessionDetails) => {
-    const merged = mergeDetails(savedDetails.current, details, stored);
+  const beginDetails = useEffectEvent(() => {
+    savedDetails.current = startedWith.current ?? details;
+    startedWith.current = null;
+  });
+  const takeDetails = useEffectEvent((sessionId: string, stored: SessionDetails) => {
+    const subject = recordingStatus?.auto_record_subject?.trim().toLowerCase();
+    const merged = mergeDetails(
+      savedDetails.current, details, stored,
+      !!subject && details.display_name.toLowerCase().includes(subject));
     savedDetails.current = stored;
     showDetails(merged);
+    // At once: the form can hold these already, and then nothing changes
+    // that would save them.
+    void saveEdits(sessionId, merged);
   });
+  const leaveDetails = useEffectEvent(() => {
+    if (activeSessionId) saveDetails(activeSessionId);
+  });
+  // The timer below is dropped when another screen is opened.
+  useEffect(() => () => leaveDetails(), []);
   const endDetails = useEffectEvent((sessionId: string) => {
     saveDetails(sessionId);
     // The next meeting is another one. Its attendees and organiser name
@@ -907,7 +927,7 @@ export function RecordView({
     api.getSessionFull(activeSessionId)
       .then((s) => {
         if (current) {
-          takeDetails({
+          takeDetails(activeSessionId, {
             display_name: s.display_name || "", client: s.client || "",
             project: s.project || "", template: s.template || "General",
           });
@@ -1014,6 +1034,7 @@ export function RecordView({
   const [switching, setSwitching] = useState(false);
   const start = async () => {
     setSwitching(true);
+    startedWith.current = details;
     try {
       const res = await api.startRecording({
         mic_device_index: micIdx,
@@ -1069,6 +1090,7 @@ export function RecordView({
         }
       }
     } catch (e) {
+      startedWith.current = null;
       toast.error(`Start failed: ${e instanceof Error ? e.message : e}`);
     } finally {
       setSwitching(false);
@@ -1078,6 +1100,14 @@ export function RecordView({
   const stop = async () => {
     setSwitching(true);
     try {
+      // What was typed just now, before it stops. Stopping doesn't wait
+      // long for it.
+      if (activeSessionId) {
+        await Promise.race([
+          saveEdits(activeSessionId, details),
+          new Promise((done) => setTimeout(done, 1500)),
+        ]);
+      }
       const res = await api.stopRecording();
       // Deliberately no setRecording(false) / setRecordingActive(false)
       // here. Field report 2026-08-11: local optimism on stop is what

@@ -106,16 +106,16 @@ async def gpu_install(req: GpuInstallRequest):
     def _do():
         try:
             _run_pip_install(args)
-        finally:
-            _gpu_task_state["running"] = False
-        if post and _gpu_task_state["phase"] == "complete":
-            try:
+            if post and _gpu_task_state["phase"] == "complete":
                 subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
                     [sys.executable, "-m", "pip", *post],
                     capture_output=True, timeout=60,
                     creationflags=0x08000000 if os.name == "nt" else 0,
                 )
-            except Exception:  # nosec B110 - best-effort post-install step; failure must not crash the worker thread
-                pass
+        except Exception:  # nosec B110 - best-effort post-install step; failure must not crash the worker thread
+            pass
+        finally:
+            # Only now: both steps change the same packages.
+            _gpu_task_state["running"] = False
     threading.Thread(target=_do, daemon=True).start()
     return {"ok": True, "backend": backend_id}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api, openExternal, type ComposeLink, type SessionFull, type Speaker,
   formatDuration,
@@ -260,10 +260,14 @@ export function SessionDetailDialog({
     if (open) setTab(normalizeTab(initialTab));
   }, [initialTab, open]);
 
+  // A run can end after another meeting was opened. Its result belongs to
+  // the meeting it was started for.
+  const shownId = useRef(sessionId);
+  useEffect(() => { shownId.current = sessionId; }, [sessionId]);
   const reload = async () => {
     if (!sessionId) return;
     const s = await api.getSessionFull(sessionId);
-    setSession(s);
+    if (shownId.current === sessionId) setSession(s);
   };
 
   // The background pipeline is already on this meeting (it just stopped

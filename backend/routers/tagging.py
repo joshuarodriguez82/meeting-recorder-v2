@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from routers import RouteTable, srv
+from routers import RouteTable, edit_session, srv
 
 routes = RouteTable()
 
@@ -22,31 +22,35 @@ class BulkTagRequest(BaseModel):
 @routes.post("/tags/apply")
 async def bulk_tag_sessions(req: BulkTagRequest):
     """Apply client and/or project tags to multiple sessions at once."""
+    updated = 0
+    for sid in req.session_ids:
+        updated += await edit_session(_tag, sid, req)
+    return {"updated": updated}
+
+
+def _tag(sid: str, req: BulkTagRequest) -> bool:
     _auto_export_to_client = srv()._auto_export_to_client
     _queue_hub_push = srv()._queue_hub_push
     svc = srv().svc
     svc.load_settings()
-    updated = 0
-    for sid in req.session_ids:
-        session = svc.session_svc.load_full(sid)
-        if not session:
-            continue
-        if req.client is not None:
-            session.client = req.client
-            # Explicit user decision — see patch_session.
-            session.client_source = None
-            session.client_source_detail = None
-        if req.project is not None:
-            session.project = req.project
-        svc.session_svc.save(session)
-        # Bulk-tagging is how a back-catalogue gets filed under a client.
-        # Without this the folder stays empty no matter how many meetings
-        # you tag (2026-08-07 field report).
-        _auto_export_to_client(session)
-        if req.client is not None:
-            _queue_hub_push(sid)
-        updated += 1
-    return {"updated": updated}
+    session = svc.session_svc.load_full(sid)
+    if not session:
+        return False
+    if req.client is not None:
+        session.client = req.client
+        # Explicit user decision — see patch_session.
+        session.client_source = None
+        session.client_source_detail = None
+    if req.project is not None:
+        session.project = req.project
+    svc.session_svc.save(session)
+    # Bulk-tagging is how a back-catalogue gets filed under a client.
+    # Without this the folder stays empty no matter how many meetings
+    # you tag (2026-08-07 field report).
+    _auto_export_to_client(session)
+    if req.client is not None:
+        _queue_hub_push(sid)
+    return True
 
 
 class SuggestTaggingRequest(BaseModel):
