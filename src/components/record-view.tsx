@@ -863,6 +863,8 @@ export function RecordView({
     display_name: meetingName, client, project, template,
   };
   const savedDetails = useRef<SessionDetails | null>(null);
+  // The calendar meeting the form was filled in for.
+  const pickedFor = useRef<{ subject: string; start: string } | null>(null);
   // What Start sent. The poll reports the recording a moment later, and
   // whatever is typed in between is an edit too.
   const startedWith = useRef<SessionDetails | null>(null);
@@ -893,10 +895,13 @@ export function RecordView({
     startedWith.current = null;
   });
   const takeDetails = useEffectEvent((sessionId: string, stored: SessionDetails) => {
-    const subject = recordingStatus?.auto_record_subject?.trim().toLowerCase();
-    const merged = mergeDetails(
-      savedDetails.current, details, stored,
-      !!subject && details.display_name.toLowerCase().includes(subject));
+    // The same meeting and not just the same name: a "Sync" can come twice
+    // a day.
+    const picked = pickedFor.current;
+    const prepared = !!picked
+      && picked.subject.trim().slice(0, 120) === recordingStatus?.auto_record_subject
+      && Math.abs(Date.parse(picked.start) - Date.now()) < 3600_000;
+    const merged = mergeDetails(savedDetails.current, details, stored, prepared);
     savedDetails.current = stored;
     showDetails(merged);
     // At once: the form can hold these already, and then nothing changes
@@ -913,6 +918,7 @@ export function RecordView({
     // The next meeting is another one. Its attendees and organiser name
     // the speakers, so the last one's must not stay.
     savedDetails.current = null;
+    pickedFor.current = null;
     setMeetingName("");
     setClient("");
     setProject("");
@@ -1433,6 +1439,7 @@ export function RecordView({
   const pickMeeting = (m: Meeting) => {
     const date = new Date(m.start).toISOString().slice(0, 10);
     setMeetingName(`${m.subject} - ${date}`);
+    pickedFor.current = m;
     setAttendees(m.attendees || []);
     // The invite's organiser, carried onto the session at start so the
     // speaker roster has a full name to resolve a heard first name
@@ -2606,6 +2613,7 @@ export function RecordView({
           // round-trip — the modal already resolved client + project.
           const date = new Date(m.start).toISOString().slice(0, 10);
           setMeetingName(`${m.subject} - ${date}`);
+          pickedFor.current = m;
           setAttendees(m.attendees || []);
           // Same organiser hand-off as pickMeeting(). This modal's
           // "Use for recording" is the other way a calendar meeting

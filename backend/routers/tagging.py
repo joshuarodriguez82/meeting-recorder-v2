@@ -43,6 +43,7 @@ def _tag(sid: str, req: BulkTagRequest) -> bool:
         session.client_source_detail = None
     if req.project is not None:
         session.project = req.project
+    srv()._edit_unsaved(sid, client=req.client, project=req.project)
     svc.session_svc.save(session)
     # Bulk-tagging is how a back-catalogue gets filed under a client.
     # Without this the folder stays empty no matter how many meetings

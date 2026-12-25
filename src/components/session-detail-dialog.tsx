@@ -264,10 +264,11 @@ export function SessionDetailDialog({
   // the meeting it was started for.
   const shownId = useRef(sessionId);
   useEffect(() => { shownId.current = sessionId; }, [sessionId]);
+  const stillShown = () => shownId.current === sessionId;
   const reload = async () => {
     if (!sessionId) return;
     const s = await api.getSessionFull(sessionId);
-    if (shownId.current === sessionId) setSession(s);
+    if (stillShown()) setSession(s);
   };
 
   // The background pipeline is already on this meeting (it just stopped
@@ -378,7 +379,7 @@ export function SessionDetailDialog({
       await reload();
       onChanged?.();
       toast.success("Transcribed + speakers identified");
-      setTab("transcript");
+      if (stillShown()) setTab("transcript");
     } catch (e) {
       toast.error(`Process failed: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -394,7 +395,7 @@ export function SessionDetailDialog({
       await reload();
       onChanged?.();
       toast.success("Summary ready");
-      setTab("summary");
+      if (stillShown()) setTab("summary");
     } catch (e) {
       toast.error(`Summarize failed: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -417,7 +418,7 @@ export function SessionDetailDialog({
       await reload();
       onChanged?.();
       toast.success(`${label} extracted`);
-      setTab(targetTab);
+      if (stillShown()) setTab(targetTab);
     } catch (e) {
       toast.error(`${label} failed: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -447,7 +448,7 @@ export function SessionDetailDialog({
         }
       }
       toast.success("Saved");
-      setDirty(false);
+      if (stillShown()) setDirty(false);
       await reload();
       onChanged?.();
     } catch (e) {
@@ -483,6 +484,14 @@ export function SessionDetailDialog({
       // saying "drafts created" about one would be the same overclaim
       // the unaddressed/unverified counts above exist to stop.
       if (r.artifact === "compose_link") {
+        if (!stillShown()) {
+          toast.info("Follow-up emails were not kept", {
+            id: toastId,
+            description: "Another meeting was opened while they were prepared. "
+              + "Open that meeting again to prepare them.",
+          });
+          return;
+        }
         setComposeLinks(r.compose_links ?? []);
         setComposeMessage(r.message || "");
         if ((r.compose_links ?? []).length > 0) {

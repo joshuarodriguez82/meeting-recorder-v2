@@ -220,7 +220,8 @@ def test_renaming_during_the_call_survives_stop(recording, monkeypatch):
     """The record screen renames and tags the meeting mid-call through
     PATCH /sessions/{id}, which wrote only the file on disk — and Stop
     writes the in-memory session over that file."""
-    session, _, _ = recording
+    session, rec, _ = recording
+    rec.unsaved_session = {"S-live": session}.get
     on_disk = Session("S-live")
     saved = []
     monkeypatch.setattr(server.svc, "session_svc", SimpleNamespace(

@@ -181,7 +181,8 @@ def _session(**kw):
 def test_a_recording_that_could_not_be_saved_does_not_end_green(monkeypatch):
     bad = _session(finalize_status="failed", finalize_error="disk full")
     monkeypatch.setattr(server.svc, "recording_svc", SimpleNamespace(
-        stop_recording=lambda sid=None: bad))
+        stop_recording=lambda sid=None: bad,
+        session_saved=lambda sid: None))
     monkeypatch.setattr(server.svc, "session_svc", SimpleNamespace(
         save=lambda s: None))
     server._stop_recording_sync()

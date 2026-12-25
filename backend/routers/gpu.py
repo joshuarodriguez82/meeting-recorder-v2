@@ -107,11 +107,18 @@ async def gpu_install(req: GpuInstallRequest):
         try:
             _run_pip_install(args)
             if post and _gpu_task_state["phase"] == "complete":
-                subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
-                    [sys.executable, "-m", "pip", *post],
-                    capture_output=True, timeout=60,
-                    creationflags=0x08000000 if os.name == "nt" else 0,
-                )
+                # Not complete yet: the screen says to restart the app then.
+                done = _gpu_task_state["message"]
+                _gpu_task_state.update(
+                    phase="installing", message="Finishing up...")
+                try:
+                    subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
+                        [sys.executable, "-m", "pip", *post],
+                        capture_output=True, timeout=60,
+                        creationflags=0x08000000 if os.name == "nt" else 0,
+                    )
+                finally:
+                    _gpu_task_state.update(phase="complete", message=done)
         except Exception:  # nosec B110 - best-effort post-install step; failure must not crash the worker thread
             pass
         finally:

@@ -2579,7 +2579,11 @@ def _stop_recording_sync(expected_session_id: Optional[str] = None):
         session = svc.recording_svc.stop_recording(expected_session_id)
         if session:
             svc.current_session = session
-            svc.session_svc.save(session)
+            # After an edit that is under way, which has read the file as
+            # it was before.
+            with _SESSION_EDIT_LOCK:
+                svc.session_svc.save(session)
+                svc.recording_svc.session_saved(session.session_id)
             if getattr(session, "finalize_status", None) == "failed":
                 # Otherwise the run below ends as a completed one, over a
                 # recording whose audio was not saved.
@@ -3896,6 +3900,21 @@ def _in_background(work) -> "asyncio.Task":
 _SESSION_EDIT_LOCK = threading.Lock()
 
 
+def _edit_unsaved(session_id: str, **values) -> None:
+    """Make an edit to a meeting's file also in memory, while the meeting
+    is recorded or finished. None leaves a value as it is."""
+    rec = svc.recording_svc
+    live = rec.unsaved_session(session_id) if rec else None
+    if live is None:
+        return
+    for name, value in values.items():
+        if value is not None:
+            setattr(live, name, value)
+    if values.get("client") is not None:
+        live.client_source = None
+        live.client_source_detail = None
+
+
 def _queue_hub_push(session_id: str) -> None:
     """Queue a meeting for the Context Hub, which is sent what it lacks
     of it. Never blocks or raises, and is right for any meeting: the
@@ -4269,6 +4288,7 @@ def _retag_sessions(session_ids: List[str], *, client=None, project=None) -> int
                 session.client_source_detail = None
             if project is not None:
                 session.project = project
+            _edit_unsaved(sid, client=client, project=project)
             svc.session_svc.save(session)
             if client:
                 _queue_hub_push(sid)

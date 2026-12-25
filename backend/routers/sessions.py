@@ -287,17 +287,9 @@ def _patch(session_id: str, req: SessionPatchRequest) -> dict:
     # stops, overwriting this file. The record screen renames and tags
     # the meeting mid-call through this endpoint, and those edits were
     # lost at Stop; apply them to the live object as well.
-    rec = svc.recording_svc
-    # Also while it is being finished: that saves the same object once more.
-    live = rec.current_session if rec else None
-    if live is not None and live.session_id == session_id:
-        for field_name in ("display_name", "client", "project", "template",
-                           "notes"):
-            if getattr(req, field_name) is not None:
-                setattr(live, field_name, getattr(session, field_name))
-        if req.client is not None:
-            live.client_source = None
-            live.client_source_detail = None
+    srv()._edit_unsaved(
+        session_id, display_name=req.display_name, client=req.client,
+        project=req.project, template=req.template, notes=req.notes)
     svc.session_svc.save(session)
     # Tagging an already-processed meeting to a client is the single most
     # common way a session acquires a Designated Folder, and until

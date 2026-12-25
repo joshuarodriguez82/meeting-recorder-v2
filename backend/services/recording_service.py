@@ -407,6 +407,8 @@ class RecordingService:
         self._wav_temp_path: Optional[str] = None
         self._chunks_lock = threading.Lock()
         self._recording = False
+        # See unsaved_session().
+        self._unsaved: dict[str, Session] = {}
         # Held by start_recording() from its "already recording?" check to
         # the streams being open, and by stop_recording() from the same
         # check to the streams and files being closed. NOT held during
@@ -700,6 +702,17 @@ class RecordingService:
             logger.warning(f"Live speaker tracker unavailable: {e}")
             return None
 
+    def unsaved_session(self, session_id: str) -> Optional[Session]:
+        """The session in memory, for a recording that is running or being
+        finished: it is written over its file once more at the end, so an
+        edit to the file has to be made here as well. The next recording
+        can be running by then."""
+        return self._unsaved.get(session_id)
+
+    def session_saved(self, session_id: str) -> None:
+        """The finished recording is in its file."""
+        self._unsaved.pop(session_id, None)
+
     def start_recording(
         self,
         mic_device_index: Optional[int],
@@ -739,6 +752,7 @@ class RecordingService:
                 if self._session is not None \
                         and self._session is not before[0]:
                     session_activity.mark_done(self._session.session_id)
+                    self.session_saved(self._session.session_id)
                 raise
 
     def _start_locked(
@@ -771,6 +785,7 @@ class RecordingService:
         if prepare is not None:
             prepare(session)
         self._session = session
+        self._unsaved[session_id] = session
         session_activity.mark_busy(session_id)
         # Stamp the planned final audio path NOW so the JSON stub we
         # write next has a recovery target even if finalize never runs.

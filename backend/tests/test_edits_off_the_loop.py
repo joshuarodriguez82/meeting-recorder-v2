@@ -187,9 +187,66 @@ def test_a_recording_has_its_details_from_the_first_moment(server, monkeypatch):
 
 
 def test_an_edit_while_the_recording_is_finished_is_kept(server):
-    """The finished recording is saved from memory once more."""
-    store, session = server.svc.session_svc, server.svc.session_svc.load_full("S1")
-    server.svc.recording_svc._session = session
-    asyncio.run(server.patch_session("S1", server.SessionPatchRequest(client="Acme")))
-    store.save(session)
-    assert store.load_full("S1").client == "Acme"
+    """The finished recording is saved from memory once more, when the
+    next one can be running already."""
+    from routers.tagging import BulkTagRequest, bulk_tag_sessions
+    store, rec = server.svc.session_svc, server.svc.recording_svc
+    session = store.load_full("S1")
+    rec._unsaved["S1"] = session
+
+    def finish(expected=None):
+        rec._session = None
+        asyncio.run(server.patch_session(
+            "S1", server.SessionPatchRequest(notes="n")))
+        asyncio.run(bulk_tag_sessions(
+            BulkTagRequest(session_ids=["S1"], client="Acme")))
+        server._retag_sessions(["S1"], project="Phase 2")
+        return session
+    rec.stop_recording = finish
+    server._stop_recording_sync()
+    saved = store.load_full("S1")
+    assert (saved.client, saved.project, saved.notes) == ("Acme", "Phase 2", "n")
+    assert rec.unsaved_session("S1") is None
+
+
+def test_a_slow_edit_does_not_undo_the_finished_recording(server, monkeypatch):
+    from datetime import datetime
+    real = _slow_reads(server, monkeypatch)
+    session = real("S1")
+    rec = server.svc.recording_svc
+    rec._unsaved["S1"] = session
+    ended = datetime(2026, 3, 2, 10)
+
+    def finish(expected=None):
+        session.ended_at = ended
+        return session
+    rec.stop_recording = finish
+
+    async def run():
+        edit = asyncio.create_task(server.patch_session(
+            "S1", server.SessionPatchRequest(notes="n")))
+        await asyncio.sleep(0.05)
+        await asyncio.to_thread(server._stop_recording_sync)
+        await edit
+    asyncio.run(run())
+    saved = real("S1")
+    assert (saved.ended_at, saved.notes) == (ended, "n")
+
+
+def test_an_install_is_complete_only_after_its_last_step(server, monkeypatch):
+    from routers import gpu
+    seen = []
+
+    def install(args):
+        server._gpu_task_state.update(phase="complete", message="Restart")
+    monkeypatch.setattr(server, "_run_pip_install", install)
+    monkeypatch.setattr(gpu.subprocess, "run", lambda *a, **k: seen.append(
+        (server._gpu_task_state["running"], server._gpu_task_state["phase"])))
+    asyncio.run(gpu.gpu_install(gpu.GpuInstallRequest(backend="cpu")))
+    for _ in range(200):
+        if not server._gpu_task_state["running"]:
+            break
+        time.sleep(0.01)
+    assert seen == [(True, "installing")]
+    assert (server._gpu_task_state["phase"], server._gpu_task_state["message"]) \
+        == ("complete", "Restart")
