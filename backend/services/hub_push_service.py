@@ -70,7 +70,7 @@ _WS_KIND_HEAD_RE = re.compile(r"^Workspace\b[^|\n]*\|\s*([a-zA-Z0-9_-]+)\s*\|", 
 #   - **P-37** Engagements (active)
 #   - **P-8** SA Tools Portal (private notes) (active) | repos: ...
 _PROJECT_LINE_RE = re.compile(
-    r"^\s*-\s*\*\*(P-[1-9][0-9]*)\*\*\s+(.+?)\s+\((active|paused|archived)\)\s*(?:\|.*)?$"
+    r"^\s*-\s*\*\*(P-[1-9][0-9]*)\*\*\s+(.+?)\s+\(([a-z][a-z _-]*)\)\s*(?:\|.*)?$"
 )
 _PRIVATE_NOTES_SUFFIX_RE = re.compile(r"\s*\(private notes\)\s*$", re.IGNORECASE)
 _SPACE_RE = re.compile(r"\s+")
@@ -151,12 +151,15 @@ def _item_fingerprint(text: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
-def _read_reply(resp: Any, rpc_id: int) -> str:
+def _read_reply(resp: Any, rpc_id: int, timeout_s: float) -> str:
     """The JSON of a hub reply.
 
     MCP lets a server answer as an event stream, ``data:`` lines with the
     reply in them, and the hub is told that this is fine. Read only up to
-    the reply: the stream may stay open after it."""
+    the reply: the stream may stay open after it. ``timeout_s`` is for the
+    whole of it. The connection's own limit starts again with every line,
+    and a server can send empty ones for ever to keep it open."""
+    until = time.monotonic() + timeout_s
     headers = getattr(resp, "headers", None)
     kind = (headers.get("Content-Type") or "") if headers else ""
     if "text/event-stream" not in kind.lower():
@@ -164,6 +167,8 @@ def _read_reply(resp: Any, rpc_id: int) -> str:
     last = ""
     data: List[str] = []
     for raw in itertools.chain(resp, [b""]):
+        if time.monotonic() > until:
+            raise TimeoutError("the hub did not finish its reply in time")
         line = raw.decode("utf-8", "replace").rstrip("\r\n")
         if line.startswith("data:"):
             data.append(line[5:].removeprefix(" "))
@@ -225,14 +230,15 @@ def _norm_name(name: str) -> str:
 
 def _parse_projects(text: str) -> List[Tuple[str, str]]:
     """(project id, name) for each project line of list_projects: active
-    ones first, then paused, then archived."""
+    ones first, then paused, then archived, then any other status."""
+    order = ("active", "paused", "archived")
     found: List[Tuple[int, str, str]] = []
     for line in (text or "").splitlines():
         m = _PROJECT_LINE_RE.match(line)
         if m:
             name = _PRIVATE_NOTES_SUFFIX_RE.sub("", m.group(2)).strip()
             found.append((
-                ("active", "paused", "archived").index(m.group(3)),
+                order.index(m.group(3)) if m.group(3) in order else len(order),
                 m.group(1), name))
     found.sort(key=lambda row: row[0])
     return [(pid, name) for _, pid, name in found]
@@ -731,6 +737,7 @@ class HubPushService:
             pushed = list(existing.get("pushed_sessions") or []) if same else []
             items = dict(existing.get("pushed_items") or {}) if same else {}
             steps = dict(existing.get("pushed_steps") or {}) if same else {}
+            noted_for = dict(existing.get("notedFor") or {}) if same else {}
             by_project: Dict[str, Dict[str, str]] = {}
             client_projects = (
                 dict(existing.get("clientProjects") or {}) if same else {}
@@ -754,6 +761,10 @@ class HubPushService:
                     steps.setdefault(sid, entry)
                 client = _norm_name(old.get("client") or "")
                 project_id_ = (old.get("projectId") or "").strip()
+                for sid in (*(old.get("pushed_sessions") or []),
+                            *(old.get("pushed_items") or {}),
+                            *(old.get("pushed_steps") or {})):
+                    noted_for.setdefault(sid, project_id_)
                 if not client or not project_id_:
                     continue
                 entry = {
@@ -784,6 +795,10 @@ class HubPushService:
                 "pushed_sessions": pushed,
                 "pushed_items": items,
                 "pushed_steps": steps,
+                # Left out while nothing is known, so that a connection
+                # made by 2.91 is still looked at by place_old_notes().
+                **({"notedFor": noted_for}
+                   if noted_for or "notedFor" in existing else {}),
                 "clientProjects": client_projects,
             }
             self._write(data)
@@ -926,6 +941,37 @@ class HubPushService:
                 del kept[key]
         self._edit_client_projects(change)
 
+    def has_old_notes(self) -> bool:
+        """Whether 2.91 left notes that place_old_notes() has not seen."""
+        with self._lock:
+            conn = self._read().get(CONNECTION_KEY)
+        return isinstance(conn, dict) and "notedFor" not in conn and any(
+            conn.get(k) for k in ("pushed_sessions", "pushed_items",
+                                  "pushed_steps"))
+
+    def place_old_notes(self, client_of: Dict[str, str]) -> None:
+        """Add to 2.91's notes which hub project each meeting went to: the
+        one of the client it has now (``client_of``, by session id). Done
+        at the first start after the update, before a meeting is moved to
+        another client, whose project would then count as having it."""
+        with self._lock:
+            data = self._read()
+            conn = data.get(CONNECTION_KEY)
+            if not isinstance(conn, dict) or "notedFor" in conn:
+                return
+            noted = set(conn.get("pushed_sessions") or [])
+            for key in ("pushed_items", "pushed_steps"):
+                noted.update(conn.get(key) or {})
+            placed: Dict[str, str] = {}
+            for sid in noted:
+                if sid not in client_of:
+                    continue
+                client = client_of[sid] or ""
+                entry = _client_project(conn, client, self._client_name(client))
+                placed[sid] = str((entry or {}).get("projectId") or "").strip()
+            conn["notedFor"] = placed
+            self._write(data)
+
     def client_renamed(self, old: str, new: str) -> None:
         """Keep a renamed client on the hub project it has. Merged into a
         client that has one, its meetings go to that one."""
@@ -948,7 +994,15 @@ class HubPushService:
         self.clear_context_cache()
 
     def client_deleted(self, client: str) -> None:
-        self._forget_client_project(client)
+        """Forget which hub project the client has. Only for this client:
+        two that were connected to one project in 2.90 still share it."""
+        def change(kept: Dict[str, Any]) -> None:
+            for key in (_norm_name(client), scope_key(client)):
+                entry = kept.get(key)
+                if entry is not None and entry == _client_project(
+                        {"clientProjects": kept}, client, client):
+                    del kept[key]
+        self._edit_client_projects(change)
         self.clear_context_cache()
 
     def _client_name(self, client: str, session_client: str = "") -> str:
@@ -993,19 +1047,31 @@ class HubPushService:
             if kept:
                 return kept["projectId"].strip()
             want = _norm_name(name)
-            for pid, pname in self._list_projects(
-                hub_url, token, ws_id, timeout_s=timeout_s, scope=scope
-            ):
-                if _norm_name(pname) == want:
+            projects = self._list_projects(
+                hub_url, token, ws_id, timeout_s=timeout_s, scope=scope)
+            # Not one that another client uses. A client that was renamed
+            # keeps its project under the old name, and a new client with
+            # that name is somebody else.
+            taken = {
+                str((v or {}).get("projectId") or "").strip()
+                for v in (fresh.get("clientProjects") or {}).values()
+                if isinstance(v, dict)}
+            for pid, pname in projects:
+                if _norm_name(pname) == want and pid not in taken:
                     self._remember_client_project(client, pid, pname)
                     return pid
             if not create:
                 return ""
+            names = {_norm_name(pname) for _, pname in projects}
+            hub_name, number = name, 2
+            while _norm_name(hub_name) in names:
+                hub_name, number = f"{name} ({number})", number + 1
+            want = _norm_name(hub_name)
             reply = self._call_mcp_tool(
                 hub_url, token, "use_tool",
                 {"name": "upsert_project", "arguments": {
                     "workspace_id": ws_id,
-                    "name": name,
+                    "name": hub_name,
                     "description": (
                         f"Meetings recorded for {name} with Meeting Recorder: "
                         "summaries, open action items and decisions."
@@ -1021,10 +1087,10 @@ class HubPushService:
                 m = re.search(r"\bP-[1-9][0-9]*\b", reply or "")
                 if not m:
                     raise HubPermanent(
-                        f"Context Hub created no project named {name!r}"
+                        f"Context Hub created no project named {hub_name!r}"
                     )
                 pid = m.group(0)
-            self._remember_client_project(client, pid, name)
+            self._remember_client_project(client, pid, hub_name)
             if made is not None:
                 made.append(pid)
             return pid
@@ -1058,7 +1124,7 @@ class HubPushService:
                 # The per-item ledger can hold hundreds of sessions; the
                 # settings screen needs only how many meetings went up.
                 entry["pushed_count"] = len(entry.get("pushed_sessions") or [])
-                for k in ("pushed_items", "pushed_steps"):
+                for k in ("pushed_items", "pushed_steps", "notedFor"):
                     entry.pop(k, None)
             out[scope] = entry
         return out
@@ -1145,17 +1211,19 @@ class HubPushService:
         the bindings file (``pushed_items``), or only that the session was
         sent (``pushed_sessions``: every current item is taken as sent),
         or how far an interrupted push got (``pushed_steps``, mapped onto
-        the current items). None of those says to which project, so they
-        do not count for a project that was created just now.
+        the current items). None of those says to which project; that is
+        worked out once, by place_old_notes(). Until then they do not count
+        for a project that was created just now.
         """
         if not sid:
             return nothing_sent()
         noted = self._ledger.sent(sid, target.ledger_key)
         if noted is not None:
             return noted
-        if target.is_new:
-            return nothing_sent()
         binding = target.binding
+        project = (binding.get("notedFor") or {}).get(sid)
+        if target.is_new if project is None else project != target.project_id:
+            return nothing_sent()
         entry = as_sent((binding.get("pushed_items") or {}).get(sid))
         if entry is not None:
             return entry
@@ -1252,7 +1320,7 @@ class HubPushService:
         )
         try:
             with _open_url(req, timeout=timeout_s) as resp:
-                text = _read_reply(resp, rpc_id)
+                text = _read_reply(resp, rpc_id, timeout_s)
                 status = resp.status
         except urllib.error.HTTPError as e:
             status = e.code
@@ -1434,17 +1502,23 @@ class HubPushService:
             )
         return url, token
 
-    def _project_is_gone(self, target: "_Target") -> bool:
+    def _project_is_gone(
+        self, target: "_Target", timeout_s: float = _HTTP_TIMEOUT_S
+    ) -> bool:
         """Whether the hub no longer has the project a client uses. False
         when that cannot be found out."""
         if target.scope != CONNECTION_KEY or target.is_new:
             return False
         try:
             hub_url, token = self._credentials(target.scope, target.binding)
-            projects = self._list_projects(hub_url, token, target.workspace_id)
+            projects = self._list_projects(
+                hub_url, token, target.workspace_id, timeout_s=timeout_s)
         except (HubTransient, HubPermanent, HubBindingBroken, ValueError):
             return False
-        return target.project_id not in {pid for pid, _ in projects}
+        # An answer with no project in it at all is one that was not
+        # understood. Taken as "gone", it would send everything again.
+        return bool(projects) and target.project_id not in {
+            pid for pid, _ in projects}
 
     def _send(
         self, session: Any, target: "_Target", *, sid: str, force: bool
@@ -1516,6 +1590,9 @@ class HubPushService:
             }
 
         hub_url, token = self._credentials(target.scope, target.binding)
+        # Before anything is sent: a note that can't be written stops the
+        # push here, not after the hub has something nobody remembers.
+        self._save_sent(target, sid, sent)
         if send_session:
             self._call_mcp_tool(
                 hub_url, token, "record_session", session_args,
@@ -1632,7 +1709,8 @@ class HubPushService:
                 # A project deleted on the hub is looked up by name again.
                 client = (client_key or "").strip().lower()
                 if self._project_is_gone(_Target(
-                        scope, binding, client, ws_id, proj_id, False)):
+                        scope, binding, client, ws_id, proj_id, False),
+                        timeout_s=_PULL_TIMEOUT_S):
                     self._forget_client_project(client)
             with self._ctx_lock:
                 self._ctx_cache[cache_key] = (now, _PULL_FAILURE_CACHE_TTL_S, "")

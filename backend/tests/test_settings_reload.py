@@ -216,3 +216,19 @@ def test_two_exports_at_once_stay_in_their_own_folders(tmp_path, monkeypatch):
         assert len(files) == 2
         assert all(f"About {client}" in f.read_text() for f in files)
     assert list((tmp_path / "library").iterdir()) == []
+
+
+def test_a_reload_that_fails_once_does_not_keep_the_old_speech_model(
+        app, monkeypatch):
+    svc = app.svc
+    svc.models_ready = True
+    real = svc.load_settings
+
+    def fails():
+        raise OSError("the folder is not there right now")
+    monkeypatch.setattr(svc, "load_settings", fails)
+    with pytest.raises(OSError):
+        svc.reload_settings()
+    monkeypatch.setattr(svc, "load_settings", real)
+    svc.load_settings()
+    assert svc.models_ready is False
