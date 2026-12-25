@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Inject macOS privacy-usage strings into the built .app's Info.plist.
+# Make sure the built .app's Info.plist carries our privacy-usage strings.
 #
-# Tauri 2 doesn't expose Info.plist key injection in tauri.conf.json, so
-# we patch the bundle after `npm run tauri build` produces it. macOS will
-# refuse to grant mic / calendar / Apple Events access at runtime if these
-# strings are missing — the app silently fails on first use instead of
-# prompting the user.
+# Tauri merges src-tauri/Info.plist into the bundle, and this repeats it,
+# because macOS refuses mic / calendar / Apple Events access when a string
+# is missing: the app then fails on first use without prompting. The
+# strings live in src-tauri/Info.plist and nowhere else. This script used
+# to carry its own older wording and wrote it over the current one.
 #
 # Usage:
 #   ./scripts/macos-postbuild.sh
@@ -24,6 +24,16 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SOURCE_PLIST="$REPO_ROOT/src-tauri/Info.plist"
+
+# One per capability in src-tauri/Entitlements.plist. macOS 14 and later
+# reads the "FullAccess" calendar string, macOS 12 and 13 the other one.
+USAGE_KEYS=(
+    NSMicrophoneUsageDescription
+    NSCalendarsUsageDescription
+    NSCalendarsFullAccessUsageDescription
+    NSAppleEventsUsageDescription
+)
 
 inject() {
     local plist="$1"
@@ -31,12 +41,11 @@ inject() {
         return 1
     fi
     echo "Patching $plist"
-    /usr/bin/plutil -replace NSMicrophoneUsageDescription -string \
-        "Meeting Recorder captures your meeting audio for transcription and summarization." "$plist"
-    /usr/bin/plutil -replace NSCalendarsUsageDescription -string \
-        "Meeting Recorder reads your calendar to show upcoming meetings and prefill recording details." "$plist"
-    /usr/bin/plutil -replace NSAppleEventsUsageDescription -string \
-        "Meeting Recorder uses Mail and Outlook to draft follow-up emails after a meeting." "$plist"
+    local key text
+    for key in "${USAGE_KEYS[@]}"; do
+        text="$(/usr/bin/plutil -extract "$key" raw -o - "$SOURCE_PLIST")"
+        /usr/bin/plutil -replace "$key" -string "$text" "$plist"
+    done
     /usr/bin/plutil -replace LSUIElement -bool false "$plist"
     /usr/bin/plutil -replace NSHighResolutionCapable -bool true "$plist"
 }

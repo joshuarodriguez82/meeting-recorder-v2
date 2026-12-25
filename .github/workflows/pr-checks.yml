@@ -214,6 +214,25 @@ jobs:
           printf 'PK\005\006\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' > backend-bundle.zip
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
+      # The two scripts the release runs on the built .app, on a stub one.
+      # They only run on a Mac, so without this a mistake in either first
+      # shows up as a failed release, or as an app without its permissions.
+      - name: Release bundle scripts on a stub app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -e
+          APP="src-tauri/target/stub/Meeting Recorder.app"
+          mkdir -p "$APP/Contents/MacOS"
+          echo 'int main(void) { return 0; }' | cc -x c - -o "$APP/Contents/MacOS/meeting-recorder"
+          /usr/bin/plutil -create xml1 "$APP/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundleExecutable -string meeting-recorder "$APP/Contents/Info.plist"
+          /usr/bin/plutil -insert CFBundlePackageType -string APPL "$APP/Contents/Info.plist"
+          ./scripts/macos-postbuild.sh
+          ./scripts/macos-sign.sh "$APP"
+          test "$(/usr/bin/plutil -extract NSCalendarsFullAccessUsageDescription raw "$APP/Contents/Info.plist")" \
+             = "$(/usr/bin/plutil -extract NSCalendarsFullAccessUsageDescription raw src-tauri/Info.plist)"
+          "$APP/Contents/MacOS/meeting-recorder"
+          rm -rf src-tauri/target/stub
       # Unit tests for the backend watchdog policy + health probe. Linux
       # only: the tests are pure std (socket + decision logic) with no
       # platform-specific branches, and `cargo test` needs full codegen
