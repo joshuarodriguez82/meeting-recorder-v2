@@ -298,7 +298,10 @@ export function LiveTranscriptPanel({ recording }: { recording: boolean }) {
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
-  }, []);
+    // The panel is only there while a recording runs. Attached once, on
+    // an idle page, there was nothing to attach to, and the transcript
+    // jumped to its end while somebody was reading further up.
+  }, [recording]);
 
   // When new segments arrive and the user is still pinned to the bottom,
   // scroll to the new bottom. If they've scrolled up to read, leave

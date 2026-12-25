@@ -91,7 +91,7 @@ export function SemanticIndexSection() {
           Semantic Index
         </CardTitle>
         <p className="text-xs text-muted-foreground mt-1">
-          Voice-of-the-meeting search. Each processed session's transcript
+          Voice-of-the-meeting search. Each processed session&apos;s transcript
           is embedded with a small (22 MB) MiniLM model that runs locally —
           nothing leaves your machine. New sessions auto-index when you
           process them, and any older sessions get auto-indexed in the

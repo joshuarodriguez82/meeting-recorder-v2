@@ -88,7 +88,7 @@ export function CommitmentsView({ onOpenSession }: Props) {
   // sits stale until a filter changes. Ref keeps the handler bound to
   // the latest filters without re-registering the listener each render.
   const reloadRef = useRef(reload);
-  reloadRef.current = reload;
+  useEffect(() => { reloadRef.current = reload; });
   useEffect(() => {
     let last = 0;
     const refresh = () => {

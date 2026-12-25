@@ -2546,9 +2546,9 @@ export const api = {
   // scheduled-prompt output; backend LLM-parses it and stores one
   // briefing per calendar date. Re-import preserves any action items
   // already checked off this morning.
-  getTodayBriefing: () => request<DailyBriefing | {}>("/briefing/today"),
+  getTodayBriefing: () => request<DailyBriefing | Record<string, never>>("/briefing/today"),
   getBriefingByDate: (date: string) =>
-    request<DailyBriefing | {}>(`/briefing/${encodeURIComponent(date)}`),
+    request<DailyBriefing | Record<string, never>>(`/briefing/${encodeURIComponent(date)}`),
   importBriefing: (text: string, date?: string) =>
     request<DailyBriefing>("/briefing/import", {
       method: "POST",

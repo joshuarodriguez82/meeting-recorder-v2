@@ -135,7 +135,9 @@ export function PortalSyncControls({ client, project, mode = "manage" }: {
   return (
     <div className="relative flex items-center gap-2">
       {binding && !binding.broken && (
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void sync()}>
+        <Button size="sm" variant="outline"
+                disabled={busy || binding.token_present === false}
+                onClick={() => void sync()}>
           {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : null}
           Sync to portal
         </Button>
@@ -227,9 +229,16 @@ export function PortalSyncControls({ client, project, mode = "manage" }: {
                 {binding && (
                   <Button size="sm" variant="ghost" disabled={busy}
                     onClick={async () => {
-                      await api.portalUnbind({ client, project });
-                      setOpen(false);
-                      await reload();
+                      setBusy(true);
+                      try {
+                        await api.portalUnbind({ client, project });
+                        setOpen(false);
+                        await reload();
+                      } catch (e) {
+                        toast.error(`Could not unbind: ${e instanceof Error ? e.message : e}`);
+                      } finally {
+                        setBusy(false);
+                      }
                     }}>
                     Unbind
                   </Button>

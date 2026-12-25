@@ -1394,7 +1394,7 @@ export function RecordView({
     return () => window.removeEventListener("focus", onFocus);
   }, []);
 
-  const useMeeting = (m: Meeting) => {
+  const pickMeeting = (m: Meeting) => {
     const date = new Date(m.start).toISOString().slice(0, 10);
     setMeetingName(`${m.subject} - ${date}`);
     setAttendees(m.attendees || []);
@@ -2298,7 +2298,7 @@ export function RecordView({
                                 : "No auto"}
                           </Button>
                           )}
-                          <Button size="sm" variant="outline" onClick={() => useMeeting(m)} disabled={recording}>
+                          <Button size="sm" variant="outline" onClick={() => pickMeeting(m)} disabled={recording}>
                             Use
                           </Button>
                         </>
@@ -2505,7 +2505,7 @@ export function RecordView({
                 && (captureDiag.responseKeyNames as string[]).length > 0 && (
                 <div className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
                   <span className="font-medium">
-                    Outlook's responses used field names this version can't
+                    Outlook&apos;s responses used field names this version can&apos;t
                     parse yet:
                   </span>{" "}
                   <code className="break-all">
@@ -2514,7 +2514,7 @@ export function RecordView({
                   {captureDiag?.responsesContainJoinShapedUrl === true && (
                     <span>
                       {" "}— and a join-shaped URL IS present in those
-                      responses, so this list is exactly what's needed to
+                      responses, so this list is exactly what&apos;s needed to
                       finish the job.
                     </span>
                   )}
@@ -2566,12 +2566,12 @@ export function RecordView({
         allSessions={allSessions}
         onOpenSession={(id) => onOpenSession(id)}
         onUseForRecording={(m, c, p) => {
-          // Mirror the behaviour of useMeeting() but skip the auto-tag
+          // Mirror the behaviour of pickMeeting() but skip the auto-tag
           // round-trip — the modal already resolved client + project.
           const date = new Date(m.start).toISOString().slice(0, 10);
           setMeetingName(`${m.subject} - ${date}`);
           setAttendees(m.attendees || []);
-          // Same organiser hand-off as useMeeting(). This modal's
+          // Same organiser hand-off as pickMeeting(). This modal's
           // "Use for recording" is the other way a calendar meeting
           // reaches the form, so leaving it out here would silently
           // drop the roster's lead name for anyone who briefs first.

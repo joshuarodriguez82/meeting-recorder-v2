@@ -359,10 +359,13 @@ export function ClientsView({ sessions, onReload, onOpenSession }: Props) {
           onRenamed={(newName) => {
             setSelected(newName);
             void refreshClientConfigs();
+            // The meetings carry the client's name, so they changed too.
+            onReload();
           }}
           onDeleted={() => {
             setSelected("");
             void refreshClientConfigs();
+            onReload();
           }}
         />
 
@@ -668,7 +671,7 @@ function TagProjectDialog({
 
   // Scope: meetings under this client that aren't already in this project
   const available = sessions.filter((s) =>
-    s.client === client &&
+    (s.client || "").trim().toLowerCase() === client.trim().toLowerCase() &&
     s.project !== project &&
     (!filter || s.display_name.toLowerCase().includes(filter.toLowerCase()))
   );
@@ -921,7 +924,7 @@ function TagMeetingsDialog({
   }, [open]);
 
   const available = sessions.filter((s) =>
-    s.client !== client &&
+    (s.client || "").trim().toLowerCase() !== client.trim().toLowerCase() &&
     (!filter || s.display_name.toLowerCase().includes(filter.toLowerCase()))
   );
 

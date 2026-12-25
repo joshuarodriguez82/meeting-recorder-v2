@@ -75,7 +75,7 @@ function parseRaw(text: string): ParsedRaw[] {
   const items: ParsedRaw[] = [];
   for (const m of text.matchAll(LINE_RE)) {
     const status = (m.groups?.status || "").trim().toLowerCase();
-    let rest = (m.groups?.rest || "").trim();
+    const rest = (m.groups?.rest || "").trim();
     let owner = "", desc = rest;
     const ownerMatch = rest.match(OWNER_RE);
     if (ownerMatch?.groups) {
