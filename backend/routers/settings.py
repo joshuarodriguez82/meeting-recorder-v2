@@ -489,6 +489,6 @@ async def save_settings(payload: SettingsDTO):
             except Exception as e:
                 logger.warning(
                     f"Archive reconcile after settings save failed: {e}")
-        asyncio.create_task(_archive_reconcile_after_save())
+        srv()._in_background(_archive_reconcile_after_save())
 
     return {"ok": True}

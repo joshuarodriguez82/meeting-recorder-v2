@@ -15,6 +15,16 @@ from routers import RouteTable, srv
 routes = RouteTable()
 
 
+async def _edit(work, *args):
+    """Read, change and save a meeting away from the event loop: its
+    folder can be a cloud drive, and while that answers slowly the live
+    transcript and the Stop button have to go on working."""
+    def _run():
+        with srv()._SESSION_EDIT_LOCK:
+            return work(*args)
+    return await asyncio.to_thread(_run)
+
+
 @routes.get("/sessions")
 async def list_sessions():
     _auto_processed_sessions = srv()._auto_processed_sessions
@@ -178,7 +188,7 @@ async def get_session_audio(session_id: str):
     svc = srv().svc
     from fastapi.responses import FileResponse
     svc.load_settings()
-    data = svc.session_svc.load(session_id)
+    data = await asyncio.to_thread(svc.session_svc.load, session_id)
     if not data:
         raise HTTPException(status_code=404, detail="Session not found")
     # A session mid-finalize has no playable file at audio_path YET —
@@ -221,7 +231,7 @@ async def get_session_screenshot(session_id: str, index: int):
     svc = srv().svc
     from fastapi.responses import FileResponse
     svc.load_settings()
-    data = svc.session_svc.load(session_id)
+    data = await asyncio.to_thread(svc.session_svc.load, session_id)
     if not data:
         raise HTTPException(status_code=404, detail="Session not found")
     shots = list(data.get("screenshots") or [])
@@ -256,6 +266,10 @@ class SessionPatchRequest(BaseModel):
 @routes.patch("/sessions/{session_id}")
 async def patch_session(session_id: str, req: SessionPatchRequest):
     """Update editable session metadata (name, tags, template, notes)."""
+    return await _edit(_patch, session_id, req)
+
+
+def _patch(session_id: str, req: SessionPatchRequest) -> dict:
     _auto_export_to_client = srv()._auto_export_to_client
     _queue_hub_push = srv()._queue_hub_push
     svc = srv().svc
@@ -335,6 +349,11 @@ async def rename_speaker(session_id: str, speaker_id: str, req: SpeakerRenameReq
     honest about what happened: "created", "linked", "refined" (existing
     match got better), or "skipped" (no audio / no centroid available).
     """
+    return await _edit(_rename_speaker, session_id, speaker_id, req)
+
+
+def _rename_speaker(session_id: str, speaker_id: str,
+                    req: SpeakerRenameRequest) -> dict:
     _ensure_session_embeddings = srv()._ensure_session_embeddings
     _missing_fingerprint_reason = srv()._missing_fingerprint_reason
     _save_voice_profile = srv()._save_voice_profile
@@ -378,7 +397,7 @@ async def rename_speaker(session_id: str, speaker_id: str, req: SpeakerRenameReq
         # per session — embedding then persists with the session JSON.
         if not speaker.embedding:
             try:
-                if await asyncio.to_thread(_ensure_session_embeddings, session):
+                if _ensure_session_embeddings(session):
                     speaker = session.speakers[speaker_id]  # refresh ref
             except Exception as e:
                 logger.exception(f"Embedding backfill failed: {e}")
@@ -426,6 +445,11 @@ async def confirm_speaker_match(
 ):
     """Accept the auto-match: the speaker really is the suggested
     profile. Refines the profile centroid via the running mean."""
+    return await _edit(_confirm_match, session_id, speaker_id, req)
+
+
+def _confirm_match(session_id: str, speaker_id: str,
+                   req: SpeakerConfirmRequest) -> dict:
     _serialize_speaker = srv()._serialize_speaker
     svc = srv().svc
     svc.load_settings()
@@ -473,6 +497,10 @@ async def reject_speaker_match(session_id: str, speaker_id: str):
     """Reject the auto-match. Resets the speaker to an unlabeled
     SPEAKER_XX state. Does NOT touch the profile — other sessions of
     the same person stay valid; only THIS speaker is unlinked."""
+    return await _edit(_reject_match, session_id, speaker_id)
+
+
+def _reject_match(session_id: str, speaker_id: str) -> dict:
     _serialize_speaker = srv()._serialize_speaker
     svc = srv().svc
     svc.load_settings()

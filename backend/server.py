@@ -1712,6 +1712,7 @@ _settings_routes.register(app)
 # After a successful swap the UI restarts the backend to pick up the
 # new torch build.
 
+# Held to look whether an install is running and to say that one is.
 _GPU_TASK_LOCK = threading.Lock()
 _gpu_task_state = {
     "running": False,
@@ -2446,7 +2447,7 @@ def _ensure_auto_record_service() -> None:
     # their back — a normal restart leaves safe mode and restores it.
     if want_safe_mode():
         if svc.auto_record_svc.running:
-            asyncio.create_task(svc.auto_record_svc.stop())
+            _in_background(svc.auto_record_svc.stop())
         logger.warning(
             "SAFE MODE: auto-record loop not started. The app repeatedly "
             "crashed during startup; restart normally once the cause is "
@@ -2459,7 +2460,7 @@ def _ensure_auto_record_service() -> None:
     elif not want_on and svc.auto_record_svc.running:
         # Schedule the stop without awaiting — the loop unwinds on its
         # own cancellation; we don't want to block the settings handler.
-        asyncio.create_task(svc.auto_record_svc.stop())
+        _in_background(svc.auto_record_svc.stop())
 
 
 def _copilot_deps():
@@ -2813,7 +2814,7 @@ def _start_background_process(session) -> bool:
         "resumes": 0, "template": template, "follow_up": follow_up,
         "started_at": datetime.now().isoformat(),
     })
-    asyncio.create_task(_auto_process_session(sid, template, follow_up))
+    _in_background(_auto_process_session(sid, template, follow_up))
     return True
 
 
@@ -3877,6 +3878,24 @@ def _hub_context(client: str, project: str = "", query: str = "") -> str:
     if hub is None or not (client or "").strip():
         return ""
     return hub.pull_project_context(client, project or "", query=query)
+
+
+# The event loop itself keeps no hold on a task, so one that nobody
+# else holds can disappear before it has finished.
+_BACKGROUND_TASKS: set = set()
+
+
+def _in_background(work) -> "asyncio.Task":
+    """Start ``work`` (a coroutine) and hold on to it until it is done."""
+    task = asyncio.create_task(work)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
+# Held while a meeting is read, changed and saved again, so that two
+# changes made at the same moment are both kept.
+_SESSION_EDIT_LOCK = threading.Lock()
 
 
 def _queue_hub_push(session_id: str) -> None:
@@ -5219,7 +5238,7 @@ async def _retention_loop():
     try:
         while True:
             try:
-                s = Settings.from_env()
+                s = await asyncio.to_thread(Settings.from_env)
                 if (s.retention_enabled
                         and (s.retention_processed_days > 0
                              or s.retention_unprocessed_days > 0)):
@@ -6007,7 +6026,7 @@ async def _auto_index_loop():
     try:
         while True:
             try:
-                s = Settings.from_env()
+                s = await asyncio.to_thread(Settings.from_env)
                 if knowledge_index_schedule.should_run(
                         enabled=bool(s.auto_index_knowledge),
                         busy=_auto_index_busy(),

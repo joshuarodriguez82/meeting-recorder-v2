@@ -376,7 +376,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
         # blocks the user's main flow. Catches the auto_process_after_stop
         # path which previously skipped indexing entirely.
         if svc.search_svc:
-            asyncio.create_task(asyncio.to_thread(
+            srv()._in_background(asyncio.to_thread(
                 svc.search_svc.index_session, session_id))
         # Same for commitments — auto_process_after_stop now auto-mines
         # commitments too. Need a fresh session load because the local
@@ -390,7 +390,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         await _auto_extract_commitments(fresh)
                 except Exception as e:
                     logger.exception(f"process_full commitments failed: {e}")
-            asyncio.create_task(_do_commitments())
+            srv()._in_background(_do_commitments())
 
         # Keep the engagement register warm: a freshly processed session
         # has new structured records, so recompute its client's roll-up.
@@ -406,7 +406,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                             fresh.client, fresh.project or "")
                 except Exception as e:
                     logger.exception(f"process_full register refresh failed: {e}")
-            asyncio.create_task(_do_register())
+            srv()._in_background(_do_register())
 
         # Clear any prior auto-process failure badge — a successful run (manual
         # or auto retry) means the session is no longer in a failed state.

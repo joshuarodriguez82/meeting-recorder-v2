@@ -72,7 +72,7 @@ async def import_session(req: ImportSessionRequest):
     is_video = media_import.is_video(req.file_path)
     learn = bool(req.transcript_path and req.file_path and session.segments)
     if is_video or req.process or learn:
-        asyncio.create_task(_after_import(
+        srv()._in_background(_after_import(
             session.session_id, req.file_path if is_video else "",
             req.process))
     return {"ok": True, "session_id": session.session_id,
@@ -241,13 +241,13 @@ async def process_session(session_id: str):
             # search keeps working — only the semantic search "knows" about
             # one fewer session until the user re-runs the backfill.
             if svc.search_svc:
-                asyncio.create_task(asyncio.to_thread(
+                srv()._in_background(asyncio.to_thread(
                     svc.search_svc.index_session, result.session_id))
             # Extract commitments in the background too (Claude pass over
             # the transcript). Same fire-and-forget pattern as semantic
             # indexing — if the LLM is unavailable or the model returns
             # bad JSON, the commitments tracker just shows fewer entries.
-            asyncio.create_task(_auto_extract_commitments(result))
+            srv()._in_background(_auto_extract_commitments(result))
             return {"ok": True, "segments": len(result.segments),
                     "speakers": len(result.speakers)}
         except Exception as e:

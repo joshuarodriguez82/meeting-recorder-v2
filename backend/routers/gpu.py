@@ -36,6 +36,7 @@ class GpuInstallRequest(BaseModel):
 async def gpu_install(req: GpuInstallRequest):
     _gpu_task_state = srv()._gpu_task_state
     _run_pip_install = srv()._run_pip_install
+    _lock = srv()._GPU_TASK_LOCK
     if _gpu_task_state["running"]:
         raise HTTPException(status_code=409, detail="A GPU install is already running")
 
@@ -95,8 +96,18 @@ async def gpu_install(req: GpuInstallRequest):
             detail=f"Unknown backend '{req.backend}'. Use cpu or cuda.",
         )
 
+    # Said here and not in the thread: two clicks in a row both found
+    # nothing running, and two installs wrote to the same packages.
+    with _lock:
+        if _gpu_task_state["running"]:
+            raise HTTPException(status_code=409, detail="A GPU install is already running")
+        _gpu_task_state["running"] = True
+
     def _do():
-        _run_pip_install(args)
+        try:
+            _run_pip_install(args)
+        finally:
+            _gpu_task_state["running"] = False
         if post and _gpu_task_state["phase"] == "complete":
             try:
                 subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
