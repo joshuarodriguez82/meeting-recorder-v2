@@ -261,9 +261,15 @@ class PortalPushService:
             raise ValueError("bindings are per project; a client-level "
                              "binding would push the rollup register")
         scope = scope_key(client_key, project_key)
+        address = self._push_address({"apiBase": api_base})
+        if not address:
+            # The token would go to whichever address turned up first.
+            raise ValueError("the portal's address is missing: paste the "
+                             "whole connection block, or set the SA Tools "
+                             "Portal address in Settings")
         if not secrets.set_token(
                 _TOKEN_KEY_FMT.format(scope=scope), edit_token.strip(),
-                self._push_address({"apiBase": api_base})):
+                address):
             # A binding whose token silently failed to store would push
             # tokenless forever and read as portal breakage. Refuse.
             raise RuntimeError(

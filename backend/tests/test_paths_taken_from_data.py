@@ -378,6 +378,7 @@ def old_session(tmp_path):
         for i, path in enumerate(named):
             _session(recordings, f"AAAA111{i}", started_at=long_ago,
                      segments=[{}], audio_path=str(path),
+                     display_name="Weekly sync",
                      exported_audio_paths=[str(c) for c in copies])
         return retention_service.cleanup(
             str(recordings), client_export_dirs=[str(client)])["deleted_count"]
@@ -419,6 +420,22 @@ def test_clean_up_still_removes_what_the_recorder_made(old_session):
     assert not any(p.exists() for p in [*made, copy])
 
 
+def test_clean_up_leaves_other_audio_in_a_clients_folder(old_session):
+    """That folder is named in a synced file too. Set to somebody's music
+    folder, it made every song there one to delete."""
+    song = old_session.client / "song.mp3"
+    assert old_session.clean(old_session.recordings / "session_AAAA1110.wav",
+                             copies=[song]) == 1
+    assert song.exists()
+
+
+@pytest.mark.parametrize("kind", ["_recording", "_loopback"])
+def test_clean_up_leaves_a_recording_that_is_being_made(old_session, kind):
+    theirs = old_session.recordings / f"{kind}_BBBB2222.wav"
+    assert old_session.clean(theirs) == 0
+    assert theirs.exists()
+
+
 def test_clean_up_leaves_another_meetings_recording(old_session):
     """The old session is done; the one whose recording it names has not
     been transcribed."""
@@ -436,7 +453,7 @@ def test_clean_up_knows_a_home_relative_client_folder(
     copy = old_session.client / "Weekly sync.wav"
     copy.write_bytes(b"x")
     _session(old_session.recordings, "AAAA1110", segments=[{}],
-             started_at="2025-01-01T09:00:00", exported_audio_paths=[str(copy)])
+             display_name="Weekly sync", started_at="2025-01-01T09:00:00", exported_audio_paths=[str(copy)])
     done = retention_service.cleanup(str(old_session.recordings),
                                      client_export_dirs=["~/drive/Acme"])
     assert done["deleted_count"] == 1 and not copy.exists()
@@ -448,3 +465,67 @@ def test_an_absolute_path_reaches_the_opener(library, opener, monkeypatch):
     monkeypatch.setattr(server.svc.settings, "recordings_dir", "-n")
     assert opener.post(kind="recordings").status_code == 200
     assert os.path.isabs(opener.opened[0][-1])
+
+
+# ── audio left behind, moved, or on another computer ─────────────────
+
+def _load(recordings, session_id):
+    from services.session_service import SessionService
+    return SessionService(str(recordings)).load_full(session_id)
+
+
+def test_a_recording_in_the_previous_folder_is_still_used(tmp_path):
+    recordings, before = tmp_path / "recordings", tmp_path / "before"
+    recordings.mkdir()
+    before.mkdir()
+    own, other = before / "session_AAAA1110.wav", before / "session_BBBB2222.wav"
+    for wav in (own, other):
+        wav.write_bytes(b"x")
+    _session(recordings, "AAAA1110", audio_path=str(own))
+    assert _load(recordings, "AAAA1110").audio_path == str(own)
+    _session(recordings, "AAAA1110", audio_path=str(other))
+    assert _load(recordings, "AAAA1110").audio_path is None
+
+
+def test_a_file_moved_into_the_recordings_folder_is_found(tmp_path):
+    """What the message about a file outside it says to do."""
+    recordings, outside = tmp_path / "recordings", tmp_path / "talk.m4a"
+    recordings.mkdir()
+    outside.write_bytes(b"x")
+    _session(recordings, "AAAA1110", audio_path=str(outside))
+    assert _load(recordings, "AAAA1110").audio_path is None
+    (recordings / "talk.m4a").write_bytes(b"x")
+    assert _load(recordings, "AAAA1110").audio_path == str(recordings / "talk.m4a")
+
+
+@pytest.mark.parametrize("bad", [5, ["x"], {"a": 1}, True])
+def test_one_odd_session_does_not_empty_the_list(tmp_path, bad):
+    from services.session_service import SessionService
+    _session(tmp_path, "AAAA1110", audio_path=bad)
+    _session(tmp_path, "BBBB2222")
+    rows = SessionService(str(tmp_path)).list_sessions()
+    assert {r["session_id"] for r in rows} == {"AAAA1110", "BBBB2222"}
+
+
+def test_a_path_on_an_unknown_windows_host_is_not_looked_at(
+        tmp_path, monkeypatch):
+    """Windows signs in to the host as the user just to look."""
+    from services import session_service
+    from utils import paths
+    monkeypatch.setattr(paths, "_WINDOWS", True)
+    share = r"\\evil.example\share\session_AAAA1110.wav"
+    looked_at = []
+    real = session_service.Path.exists
+    monkeypatch.setattr(session_service.Path, "exists", lambda self: (
+        looked_at.append(str(self)), real(self))[1])
+    _session(tmp_path, "AAAA1110", audio_path=share)
+    service = session_service.SessionService(str(tmp_path))
+    assert service.load_full("AAAA1110").audio_path is None
+    assert service.list_sessions()[0]["audio_exists"] is False
+    assert not [p for p in looked_at if "evil" in p]
+    nas = r"\\nas\Meetings"
+    for path, unknown in ((nas + r"\session_A.wav", False),
+                          ("//NAS/meetings/a.wav", False),
+                          (r"\\nas\MeetingsOther\a.wav", True),
+                          (share, True), (r"C:\a.wav", False)):
+        assert paths.on_unknown_host(path, [nas]) is unknown, path

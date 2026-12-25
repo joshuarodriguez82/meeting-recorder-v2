@@ -130,7 +130,8 @@ def test_connect_finds_the_personal_workspace_when_none_is_given(svc, hub):
     assert status["hub_url"] == HUB
     # The token is in the keychain, never in the file.
     assert TOKEN not in svc._path.read_text()
-    assert hub.secrets.get_secret(f"context_hub_token::{CONNECTION_KEY}") == TOKEN
+    assert hps.secrets.get_token(
+        f"context_hub_token::{CONNECTION_KEY}", HUB) == TOKEN
 
 
 def test_connect_refuses_a_shared_workspace(svc, hub):

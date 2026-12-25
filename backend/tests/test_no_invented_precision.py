@@ -421,9 +421,10 @@ def test_in_call_search_answers_get_the_full_block():
     from services.qa_service import QAService
 
     fake = _FakeStreamer()
-    qa = QAService(search_service=None, summarizer=fake)
+    qa = QAService(search_service=None, summarizer=None)
     _drain(qa.stream_inline_answer("what was that number?",
-                                   context="You: forty-two agents"))
+                                   context="You: forty-two agents",
+                                   summarizer=fake))
     prompt = fake.prompts[0]
     assert_full_block(prompt, "qa_service.stream_inline_answer")
     assert "LIVE TRANSCRIPT:" in prompt
