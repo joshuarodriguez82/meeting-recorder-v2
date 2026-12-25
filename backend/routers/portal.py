@@ -52,7 +52,8 @@ async def portal_bindings():
     # token_present is computed per machine, never persisted — the
     # bindings file roams between the user's machines (it lives in the
     # recordings dir); each machine's keychain does not.
-    return svc.portal_push_svc.bindings_with_token_state()
+    return await asyncio.to_thread(
+        svc.portal_push_svc.bindings_with_token_state)
 
 
 @routes.post("/portal/bind")
@@ -75,6 +76,7 @@ async def portal_bind(req: PortalBindRequest):
                 edit_token=conn["edit_token"],
                 api_base=conn["api_base"],
                 portal_url=conn["portal_url"],
+                is_parent=conn.get("is_parent", False),
                 # The block's opportunity name wins unless the user
                 # typed one alongside the paste.
                 opportunity_name=(req.opportunity_name.strip()

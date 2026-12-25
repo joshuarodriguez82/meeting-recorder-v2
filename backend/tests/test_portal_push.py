@@ -547,3 +547,15 @@ def test_bindings_report_local_token_presence_without_writing_it(
     # Presence is computed, never persisted: the file knows nothing.
     blob = (tmp_path / pps.BINDINGS_FILENAME).read_text(encoding="utf-8")
     assert "token_present" not in blob
+
+
+def test_a_parent_companys_block_is_remembered_as_one(tmp_path, fake_secrets):
+    block = json.dumps({**SYNTH_CONNECTION, "isParentCompany": True})
+    assert pps.parse_connection(block)["is_parent"] is True
+    svc = _svc(tmp_path)
+    for is_parent in (True, False):
+        svc.bind("acme", "genesys migration", customer_id="cust-1",
+                 opportunity_name="Acme", parent_name="", edit_token=TOKEN,
+                 api_base=SYNTH_CONNECTION["api"], is_parent=is_parent)
+        [shown] = svc.bindings_with_token_state().values()
+        assert shown.get("isParentCompany", False) is is_parent

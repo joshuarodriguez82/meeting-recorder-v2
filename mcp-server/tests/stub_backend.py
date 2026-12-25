@@ -53,19 +53,21 @@ LEGACY_SESSION_HIT = {k: v for k, v in SESSION_HIT.items() if k != "source"}
 LEGACY_SESSION_HIT["session_id"] = "session_20260610_090000"
 LEGACY_SESSION_HIT["display_name"] = "ACME — Kickoff"
 
+# GET /clients/config: keyed by the name in lower case; the name as the
+# user typed it, which meetings and documents carry, is display_name.
 CLIENT_CONFIGS = {
-    "ACME": {
+    "acme": {
         "export_folder": "/Users/sampleuser/Drive/ACME/Exports",
         "knowledge_folder": "/Users/sampleuser/Knowledge/ACME",
-        "display_name": "ACME Health",
+        "display_name": "ACME",
     },
     # The double-indexing trap: knowledge folder == export folder.
-    "Globex": {
+    "globex": {
         "export_folder": "/Users/sampleuser/Drive/Globex/Exports",
         "knowledge_folder": "/Users/sampleuser/Drive/Globex/Exports",
         "display_name": "Globex",
     },
-    "Initech": {
+    "initech": {
         "export_folder": "",
         "knowledge_folder": "",
         "display_name": "Initech",
@@ -261,29 +263,65 @@ COMMITMENTS = [
 # Bindings keyed by the recorder's scope slug (client__project). ACME
 # has ONE customer across two projects; "Oddity" deliberately has two
 # DIFFERENT customers so the ambiguity path is exercised.
+def _portal_binding(client: str, project: str, customer_id: str,
+                    opportunity: str, token_present: bool,
+                    **extra: Any) -> Dict[str, Any]:
+    """One entry of PortalPushService.bindings_with_token_state()."""
+    return {
+        "client": client, "project": project,
+        "customerId": customer_id, "opportunityName": opportunity,
+        "parentName": "", "apiBase": "https://api.example.com",
+        "portalUrl": "https://portal.example.com",
+        "boundAt": "2026-08-20T10:15:00+00:00", "enabled": True,
+        "broken": False, "broken_reason": "",
+        "last_push_at": None, "last_push_result": None,
+        **extra, "token_present": token_present,
+    }
+
+
 PORTAL_BINDINGS = {
     # customerId is the portal's PER-OPPORTUNITY primary key (a UUID per
     # opportunity record), so ACME's two bound projects carry DIFFERENT
     # customerIds. That is the ordinary shape of a multi-opportunity
     # client, not a conflict.
-    "acme__ccaas_migration": {
-        "customer_id": "cus_acme_ccaas",
-        "opportunity_name": "ACME CCaaS Migration", "token_present": True},
-    "acme__support_retainer": {
-        "customer_id": "cus_acme_retainer",
-        "opportunity_name": "ACME Support Retainer", "token_present": False},
-    # Single bound project -> resolves to one customerId.
+    "acme__ccaas_migration": _portal_binding(
+        "acme", "ccaas migration", "cus_acme_ccaas",
+        "ACME CCaaS Migration", True),
+    "acme__support_retainer": _portal_binding(
+        "acme", "support retainer", "cus_acme_retainer",
+        "ACME Support Retainer", False),
     # A PARENT-company block pasted into a per-project binding — the
-    # mis-paste the portal's isParentCompany field exists to expose.
-    "umbrella__rollout": {
-        "customer_id": "cus_umbrella_parent",
-        "opportunity_name": "Umbrella Corp",
-        "is_parent_company": True,
-        "parent_customer_id": "cus_umbrella_parent",
-        "token_present": True},
-    "initech__rollout": {
-        "customer_id": "cus_initech_rollout",
-        "opportunity_name": "Initech Rollout", "token_present": True},
+    # mis-paste the portal's isParentCompany field exists to expose. Kept
+    # as the block has it, and only when it has it.
+    "umbrella__rollout": _portal_binding(
+        "umbrella", "rollout", "cus_umbrella_parent", "Umbrella Corp", True,
+        isParentCompany=True, parentCustomerId="cus_umbrella_parent"),
+    # Single bound project -> resolves to one customerId.
+    "initech__rollout": _portal_binding(
+        "initech", "rollout", "cus_initech_rollout", "Initech Rollout", True),
+}
+
+# HubPushService.bindings_with_token_state() for the Settings connection.
+# clientProjects is keyed by the client's name in lower case, spaces and all.
+HUB_BINDINGS = {
+    "@connection": {
+        "hubUrl": "https://hub.example.com",
+        "workspaceId": "aaaaaaaaa2",
+        "workspaceName": "My workspace",
+        "workspaceKind": "personal",
+        "connectedAt": "2026-12-20T18:00:00+00:00",
+        "enabled": True,
+        "broken": False,
+        "broken_reason": "",
+        "last_push_at": None,
+        "last_push_result": None,
+        "clientProjects": {
+            "acme": {"projectId": "P-41", "projectName": "ACME"},
+            "zorg & co.": {"projectId": "P-42", "projectName": "Zorg & Co."},
+        },
+        "token_present": True,
+        "pushed_count": 1,
+    }
 }
 
 
@@ -347,6 +385,9 @@ def make_transport(
 
         if path == "/portal/bindings":
             return httpx.Response(200, json=PORTAL_BINDINGS)
+
+        if path == "/hub/bindings":
+            return httpx.Response(200, json=HUB_BINDINGS)
 
         if path == "/commitments":
             q = request.url.params

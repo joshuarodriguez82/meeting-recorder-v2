@@ -103,7 +103,7 @@ async def test_ask_without_an_ai_provider():
 async def test_list_clients_reports_knowledge_counts_and_the_folder_trap():
     out = await srv.list_clients()
     assert "3 client(s) configured." in out
-    assert "ACME Health" in out
+    assert "- ACME\n" in out, "the name to filter other tools with"
     assert "indexed documents: 12    chunks: 341" in out
     # Globex points its knowledge folder at its export folder.
     assert "indexed twice" in out

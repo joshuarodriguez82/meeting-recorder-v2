@@ -158,7 +158,7 @@ def _open_url(req: urllib.request.Request, timeout: float):
     return open_without_redirect(req, timeout)
 
 
-def parse_connection(text: str) -> Dict[str, str]:
+def parse_connection(text: str) -> Dict[str, Any]:
     """Parse the connection block the portal hands the SA, verbatim:
 
         {"portal": ..., "api": ..., "opportunity": ...,
@@ -196,6 +196,10 @@ def parse_connection(text: str) -> Dict[str, str]:
         "opportunity_name": str(blob.get("opportunity") or "").strip(),
         "customer_id": customer_id,
         "edit_token": edit_token,
+        # Says that this is the parent company's record. Kept so that the
+        # assistant tools can warn: what is filed there reaches the account,
+        # not the opportunity.
+        **({"is_parent": True} if blob.get("isParentCompany") is True else {}),
     }
 
 
@@ -237,7 +241,8 @@ class PortalPushService:
     def bind(self, client_key: str, project_key: str, *,
              customer_id: str, opportunity_name: str,
              parent_name: str, edit_token: str,
-             api_base: str = "", portal_url: str = "") -> Dict[str, Any]:
+             api_base: str = "", portal_url: str = "",
+             is_parent: bool = False) -> Dict[str, Any]:
         """Create/replace a binding. The token goes to the keychain;
         everything else to the JSON. Binding again clears `broken` —
         re-binding IS the recovery path for a revoked token.
@@ -291,6 +296,7 @@ class PortalPushService:
                 "broken_reason": "",
                 "last_push_at": None,
                 "last_push_result": None,
+                **({"isParentCompany": True} if is_parent else {}),
             }
             self._write(data)
         return {k: v for k, v in data[scope].items()}
