@@ -1842,9 +1842,8 @@ async fn download_and_run_update(url: String) -> Result<(), update::UpdateError>
         return Err(update::unavailable(
             "Installing an update from the app is only supported on Windows."));
     }
-    let setup = update::fetch_installer(&url).await.map_err(|e| {
+    let setup = update::fetch_installer(&url).await.inspect_err(|e| {
         rlog(&format!("Update not installed ({}): {}", e.kind, e.message));
-        e
     })?;
     // Start-Process and not a plain spawn, because an installer may ask
     // for administrator rights. The path goes in as a variable, so
