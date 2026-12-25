@@ -64,8 +64,7 @@ async def suggest_tagging(req: SuggestTaggingRequest):
     if not svc.summarizer:
         raise HTTPException(
             status_code=400,
-            detail="LLM not configured — set an Anthropic key, or pick an "
-                   "OpenAI-compatible provider (Ollama / OpenRouter / etc.) in Settings.")
+            detail=svc.no_ai())
 
     all_sessions = svc.session_svc.list_sessions()
     # Candidates: sessions without the target client/project tag

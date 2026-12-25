@@ -622,7 +622,7 @@ async def copilot_ask(req: CoPilotAskRequest):
     rec = svc.recording_svc
     session = rec.current_session
     segments = rec.live_transcriber.recent_segments(last_seconds=3600.0)
-    coach = svc.live_summarizer or svc.summarizer
+    coach = svc.live_summarizer
     hub_ctx = ""
     hub_svc = getattr(svc, "hub_push_svc", None)
     if hub_svc and session is not None:
@@ -791,11 +791,9 @@ async def recording_recap():
             detail="Live transcription is off for this recording — Recap "
                    "reads the live transcript. Turn it on in Settings for "
                    "your next call.")
-    model = svc.live_summarizer or svc.summarizer
+    model = svc.live_summarizer
     if model is None:
-        raise HTTPException(
-            status_code=503,
-            detail="No AI model is set up — add one in Settings → AI Models.")
+        raise HTTPException(status_code=503, detail=svc.no_ai(live=True))
     segments = transcriber.all_segments()
     if not any((s.get("text") or "").strip() for s in segments):
         raise HTTPException(

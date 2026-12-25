@@ -99,7 +99,7 @@ async def diagnose_llm_connection(req: Optional[LLMTestRequest] = None):
     s = svc.load_settings()
     use_live = ((req and req.scope) or "main").lower() == "live"
     if use_live:
-        summarizer = svc.live_summarizer or svc.summarizer
+        summarizer = svc.live_summarizer
         provider_name = (s.live_ai_provider or s.ai_provider or "anthropic")
         model_name = (s.live_claude_model or s.claude_model or "")
     else:
@@ -113,13 +113,7 @@ async def diagnose_llm_connection(req: Optional[LLMTestRequest] = None):
             "model": model_name,
             "scope": "live" if use_live else "main",
             "latency_ms": 0,
-            "error": (
-                "Live summarizer not initialized — save Settings (with the "
-                "Live Co-Pilot override enabled), then try again."
-                if use_live else
-                "Summarizer not initialized — set up an AI provider in "
-                "Settings, save, then try again."
-            ),
+            "error": svc.no_ai(live=use_live),
         }
     import time as _t
     t0 = _t.monotonic()

@@ -123,8 +123,7 @@ async def sync_briefing_from_outlook_web():
     if summ is None:
         raise HTTPException(
             status_code=400,
-            detail=("No AI provider configured. Set an API key + model in "
-                    "Settings before syncing the briefing."))
+            detail=svc.no_ai())
     if _outlook_web_lock.locked():
         raise HTTPException(
             status_code=409,

@@ -117,9 +117,7 @@ async def qa_inline_stream(req: QAInlineRequest):
     if not svc.qa_svc or svc.summarizer is None:
         raise HTTPException(
             status_code=409,
-            detail=("AI search needs a provider configured. Save an "
-                    "Anthropic / OpenRouter / Ollama / Groq / Gemini "
-                    "key in Settings → AI Provider, then try again."),
+            detail=svc.no_ai(),
         )
     if not (req.query or "").strip():
         raise HTTPException(status_code=400, detail="query cannot be empty")

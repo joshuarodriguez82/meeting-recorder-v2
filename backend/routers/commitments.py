@@ -99,7 +99,7 @@ async def extract_session_commitments(session_id: str):
                             detail="Commitments service unavailable")
     if not svc.summarizer:
         raise HTTPException(status_code=400,
-                            detail="AI provider not configured")
+                            detail=svc.no_ai())
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")

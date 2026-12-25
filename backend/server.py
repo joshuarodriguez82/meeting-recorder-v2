@@ -799,6 +799,10 @@ class Services:
         # `live_ai_provider` is set; otherwise we point this at the same
         # instance as `summarizer` so the tick code can stay branch-free.
         self.live_summarizer: Optional[Summarizer] = None
+        # Why a client that is configured could not be built, for the
+        # person who asks for it. Empty when nothing went wrong.
+        self.ai_problem = ""
+        self.live_ai_problem = ""
         self.current_session: Optional[Session] = None
         self.models_ready = False
         self.models_loading = False
@@ -1112,6 +1116,7 @@ class Services:
             # endpoint (openai_base_url / openai_api_key, or a local Ollama
             # URL which needs no real key).
             s = self.settings
+            self.ai_problem = self.live_ai_problem = ""
             have_llm = False
             if s.ai_provider == "openai":
                 have_llm = bool(s.openai_api_key) or bool(s.openai_base_url)
@@ -1137,6 +1142,7 @@ class Services:
                     # surface the error at first use.
                     logger.warning(f"Summarizer init failed: {e}")
                     self.summarizer = None
+                    self.ai_problem = str(e)
             # Live Co-Pilot override summarizer. When `live_ai_provider`
             # is set we build a second Summarizer pointing at whatever
             # cheap/free model the user picked for live ticks (local
@@ -1167,10 +1173,13 @@ class Services:
                             openai_api_key=s.live_openai_api_key,
                         )
                 except Exception as e:
+                    # Not the main one instead: whoever chose a model on
+                    # their own network for live calls would have every
+                    # call sent to the main provider without knowing.
                     logger.warning(
-                        f"Live Co-Pilot summarizer init failed "
-                        f"(falling back to main summarizer): {e}")
-                    self.live_summarizer = self.summarizer
+                        f"Live Co-Pilot summarizer init failed: {e}")
+                    self.live_summarizer = None
+                    self.live_ai_problem = str(e)
             else:
                 self.live_summarizer = self.summarizer
             # QAService threads search_svc + summarizer together. Either
@@ -1182,6 +1191,15 @@ class Services:
             # purpose — see _services_ready in __init__.
             self._services_ready = True
         return self.settings
+
+    def no_ai(self, live: bool = False) -> str:
+        """Why there is no AI client (``live``: for the Live Co-Pilot),
+        in words for the person who asked for something that needs one."""
+        problem = (self.live_ai_problem if live else "") or self.ai_problem
+        if problem:
+            return f"{problem} Change it in Settings, then try again."
+        return ("No AI provider is set up. Add an API key or a local "
+                "model's address in Settings, then try again.")
 
     def ensure_models_loaded(self):
         """Blocking: load transcription + diarization engines if not loaded.
@@ -2343,7 +2361,7 @@ def _copilot_deps():
     transcriber = rec.live_transcriber
     if transcriber is None or not transcriber.is_running:
         return None
-    coach = svc.live_summarizer or svc.summarizer
+    coach = svc.live_summarizer
     session = rec.current_session
     if coach is None or session is None:
         return None
@@ -2390,10 +2408,8 @@ def _copilot_precheck() -> None:
         raise HTTPException(
             status_code=409,
             detail="Live transcription isn't running for this recording.")
-    if (svc.live_summarizer or svc.summarizer) is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Summarizer not ready — check provider/API key in Settings.")
+    if svc.live_summarizer is None:
+        raise HTTPException(status_code=503, detail=svc.no_ai(live=True))
 
 
 # ── In-call recap and notes ─────────────────────────────────────────
@@ -4470,8 +4486,7 @@ async def _run_extraction(session_id: str, extractor_name: str, field_name: str,
                            export_fn_name: str, extra_arg=None):
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400,
-                            detail="Anthropic API key required")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
