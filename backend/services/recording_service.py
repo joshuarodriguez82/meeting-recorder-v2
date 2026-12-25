@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Callable, List, Optional
@@ -345,9 +345,20 @@ class _RecordingHandles:
     loopback_path: Optional[str]
     chunk_count: int
     conference_room_mode: bool
+    missing_output: str
     log_handler: Any
     log_temp: Optional[str]
     log_final: Optional[str]
+
+
+def _utc_offset() -> timedelta:
+    """Local time minus UTC, now."""
+    return datetime.now() - datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _missing_output_error(name: str) -> Optional[str]:
+    """In the words core/capture_health classifies device errors by."""
+    return f"Device unavailable: {name} is not connected" if name else None
 
 
 class RecordingInProgressError(RuntimeError):
@@ -413,6 +424,10 @@ class RecordingService:
         # a timeline nobody should act on. See
         # core/channel_attribution.evaluate_trust.
         self._conference_room_mode = False
+        # Name of an output device the user records from that was not
+        # there at the start. The recording is then microphone-only by
+        # accident, which "no output configured" alone cannot say.
+        self._missing_output = ""
         self._session_log_handler: Optional[logging.FileHandler] = None
         # Live transcription (#1 from the roadmap). Constructed lazily
         # on first start_recording so we don't pay the import cost at
@@ -679,6 +694,7 @@ class RecordingService:
         output_device_index: Optional[int],
         scheduled_end: Optional[datetime] = None,
         conference_room_mode: bool = False,
+        missing_output: str = "",
     ) -> Session:
         # A second start (a double click, or a click racing the calendar
         # auto-record) waits here and is then refused; both used to pass
@@ -693,7 +709,7 @@ class RecordingService:
             try:
                 return self._start_locked(
                     mic_device_index, output_device_index,
-                    scheduled_end, conference_room_mode)
+                    scheduled_end, conference_room_mode, missing_output)
             except Exception:
                 # Nothing is recording: release what this start had
                 # already claimed. A log handler left on the root logger
@@ -714,12 +730,15 @@ class RecordingService:
         output_device_index: Optional[int],
         scheduled_end: Optional[datetime],
         conference_room_mode: bool,
+        missing_output: str = "",
     ) -> Session:
         # Reset watchdog state at the start of every recording. We seed
         # last_speech_at to "now" so the silence timer doesn't fire
         # immediately on a freshly-started recording before any audio
         # has come through.
-        self._last_speech_at = datetime.now()
+        self._utc_offset = _utc_offset()
+        self._last_speech_at = self._now()
+        self._stall_logged_at = None
         self._meeting_scheduled_end = scheduled_end
         # Reset the diagnostic-log rate limiter too so the FIRST tick of
         # this recording always emits a line — otherwise a stop+restart
@@ -744,6 +763,7 @@ class RecordingService:
 
         self._recording = True
         self._conference_room_mode = bool(conference_room_mode)
+        self._missing_output = str(missing_output or "")
         self._chunk_count = 0
         self._last_chunk_at = None
         self._loopback_level_ema = 0.0
@@ -823,8 +843,11 @@ class RecordingService:
         # live warning and the session's own warning come from
         # core/capture_health. Best-effort: telemetry must never be the
         # thing that stops a recording from starting.
-        loopback_error = getattr(self._capture, "loopback_error", None)
-        if output_device_index is not None and loopback_error:
+        loopback_error = (
+            getattr(self._capture, "loopback_error", None)
+            if output_device_index is not None
+            else _missing_output_error(self._missing_output))
+        if loopback_error:
             try:
                 from core.capture_health import classify_open_error
                 events.emit(
@@ -971,6 +994,7 @@ class RecordingService:
             loopback_path=getattr(self, "_loopback_temp_path", None),
             chunk_count=int(self._chunk_count or 0),
             conference_room_mode=bool(self._conference_room_mode),
+            missing_output=str(getattr(self, "_missing_output", "") or ""),
             log_handler=self._session_log_handler,
             log_temp=getattr(self, "_session_log_temp", None),
             log_final=getattr(self, "_session_log_final", None),
@@ -1448,6 +1472,10 @@ class RecordingService:
                         if mic_ovf + lb_ovf > 0:
                             bits.append(
                                 f"{mic_ovf + lb_ovf} buffer overflow(s) during capture")
+                        if lb_drops > 0:
+                            bits.append(
+                                f"{lb_drops} block(s) of system audio could "
+                                f"not be written in time and are silence")
                         if bits:
                             session.sync_warning = (
                                 "Sync integrity: " + "; ".join(bits) + ".")
@@ -1475,10 +1503,13 @@ class RecordingService:
                     from core.capture_health import (
                         missing_system_audio_warning,
                         partial_system_audio_warning)
-                    open_error = getattr(own.capture, "loopback_error", None)
+                    open_error = (
+                        getattr(own.capture, "loopback_error", None)
+                        or _missing_output_error(own.missing_output))
                     if capture_stats is not None or open_error:
                         session.capture_warning = missing_system_audio_warning(
-                            system_configured=own.loopback_path is not None,
+                            system_configured=bool(
+                                own.loopback_path or own.missing_output),
                             system_samples=int(
                                 (capture_stats or {}).get(
                                     "loopback_samples", 0) or 0),
@@ -2044,8 +2075,11 @@ class RecordingService:
                 "capture_warning_code": None,
             }
 
-        now = datetime.now()
-        system_configured = getattr(self, "_loopback_temp_path", None) is not None
+        now = self._now()
+        missing_output = _missing_output_error(
+            getattr(self, "_missing_output", ""))
+        system_configured = bool(
+            getattr(self, "_loopback_temp_path", None) or missing_output)
 
         mic_state = _stream_state(self._last_chunk_at, self._last_mic_audio_at, now)
         mic_level = _rms_to_level(self._mic_level_ema)
@@ -2081,7 +2115,9 @@ class RecordingService:
                 (now - self._last_chunk_at).total_seconds()
                 if self._last_chunk_at else None),
             system_configured=system_configured,
-            system_open_error=getattr(self._capture, "loopback_error", None),
+            system_open_error=(
+                getattr(self._capture, "loopback_error", None)
+                or missing_output),
             system_silent_for_s=(
                 (now - self._last_loopback_chunk_at).total_seconds()
                 if self._last_loopback_chunk_at else None),
@@ -2098,6 +2134,23 @@ class RecordingService:
             "capture_warning": issue.message if issue else None,
             "capture_warning_code": issue.code if issue else None,
         }
+
+    #: Local time minus UTC when this recording started. None before the
+    #: first one.
+    _utc_offset: Optional[timedelta] = None
+    #: When CAPTURE_STALLED was last logged for the stall in progress.
+    _stall_logged_at: Optional[datetime] = None
+
+    def _now(self) -> datetime:
+        """Local time as the clock on the wall showed it when this
+        recording started. ``datetime.now()`` jumps when daylight saving
+        begins or the laptop changes time zone, and the timers below then
+        read an hour of silence, or of recording, that never happened,
+        and stop the meeting."""
+        if self._utc_offset is None:
+            return datetime.now()
+        return (datetime.now(timezone.utc).replace(tzinfo=None)
+                + self._utc_offset)
 
     def watchdog_tick(self) -> dict:
         """Re-evaluate every watchdog condition against the current
@@ -2117,7 +2170,7 @@ class RecordingService:
                     "reason": "", "session_id": None}
 
         s = self._settings
-        now = datetime.now()
+        now = self._now()
         # Which recording this verdict is about. The caller hands it back
         # to stop_recording(), so a verdict that arrives late cannot stop
         # the meeting that started after it.
@@ -2195,9 +2248,17 @@ class RecordingService:
                         f"restart the recording."),
                     "since_seconds": chunk_silence_s,
                 })
-                logger.critical(
-                    f"CAPTURE_STALLED: no audio chunks for "
-                    f"{chunk_silence_s}s during active recording")
+                # Once a minute: this runs on every status poll, and one
+                # stalled meeting used to fill the log with nothing else.
+                if (self._stall_logged_at is None
+                        or (now - self._stall_logged_at).total_seconds()
+                        >= 60):
+                    self._stall_logged_at = now
+                    logger.critical(
+                        f"CAPTURE_STALLED: no audio chunks for "
+                        f"{chunk_silence_s}s during active recording")
+            else:
+                self._stall_logged_at = None
 
         # Dead-air: how long since the last chunk above the silence floor.
         if self._last_speech_at:
@@ -2302,7 +2363,7 @@ class RecordingService:
                 # faster-whisper's input is hardcoded to 16 kHz.
                 self._wav_writer.write(mono)
                 self._chunk_count += 1
-                self._last_chunk_at = datetime.now()
+                self._last_chunk_at = self._now()
         # Auto-stop watchdog input: track the most recent moment we heard
         # speech-level audio on the MIC. The loopback path
         # (_on_loopback_chunk) feeds the same _last_speech_at so the
@@ -2314,7 +2375,9 @@ class RecordingService:
         # user is still talking.
         try:
             rms = float(np.sqrt(np.mean(mono * mono))) if len(mono) else 0.0
-            now = datetime.now()
+            now = self._now()
+            if not np.isfinite(rms):
+                rms = 0.0   # one bad block would stay in the average
             if rms > SILENCE_RMS_FLOOR:
                 self._last_speech_at = now
                 self._last_mic_audio_at = now
@@ -2350,7 +2413,7 @@ class RecordingService:
                 far_end_loud = (
                     self._loopback_level_ema > DUCK_LEVEL_THRESHOLD
                     and last is not None
-                    and (datetime.now() - last).total_seconds()
+                    and (self._now() - last).total_seconds()
                     < DUCK_STALE_S)
                 if far_end_loud:
                     mic_for_live = mono * DUCK_ATTENUATION
@@ -2378,7 +2441,7 @@ class RecordingService:
         # regardless of its level — mirrors _last_chunk_at on the mic
         # side. Outside the try/except below so a downstream RMS bug
         # can never make the system stream look "dead" when it isn't.
-        self._last_loopback_chunk_at = datetime.now()
+        self._last_loopback_chunk_at = self._now()
         if not np.isfinite(mono).all():
             # A running average never recovers from a NaN: the meter read
             # zero and the mic was never ducked again.
@@ -2408,7 +2471,7 @@ class RecordingService:
             # _stream_state() to decide flowing vs. silent for the
             # system-audio meter.
             if chunk_rms > DUCK_LEVEL_THRESHOLD:
-                now = datetime.now()
+                now = self._now()
                 self._last_speech_at = now
                 self._last_loopback_audio_at = now
         except Exception:

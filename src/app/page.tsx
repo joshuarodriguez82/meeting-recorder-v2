@@ -4,7 +4,9 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { toast } from "sonner";
 import { api, formatBytes, openExternal, type Meeting, type SessionSummary } from "@/lib/api";
 import { refreshRecordingStatus, useRecordingStatus } from "@/lib/recording-status";
-import { captureAnnouncement, captureWarningShortLabel } from "@/lib/capture-warning";
+import {
+  captureAnnouncement, captureWarningShortLabel, capturesRecovered,
+} from "@/lib/capture-warning";
 import {
   Mic, History, CheckSquare, Target, Library,
   LayoutDashboard, Settings as SettingsIcon, HelpCircle, Loader2,
@@ -484,10 +486,22 @@ export default function Home() {
     // The toast stays until dismissed — this is the one message the app
     // has that is worth interrupting for — and offers the way to the
     // banner, which carries the same remedy.
+    for (const over of capturesRecovered(s, announcedCaptureRef.current)) {
+      announcedCaptureRef.current.delete(over.key);
+      // Takes the place of the warning, which would otherwise stay. An
+      // update keeps what it does not mention, hence the undefineds.
+      toast.success(over.title, {
+        id: over.key,
+        duration: 10000,
+        description: undefined,
+        action: undefined,
+      });
+    }
     const capture = captureAnnouncement(s, announcedCaptureRef.current);
     if (capture) {
       announcedCaptureRef.current.add(capture.key);
       toast.error(capture.title, {
+        id: capture.key,
         description: capture.body,
         duration: Infinity,
         action: { label: "Open Record", onClick: () => setNav("record") },

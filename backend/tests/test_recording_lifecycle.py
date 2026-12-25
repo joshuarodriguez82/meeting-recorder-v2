@@ -24,6 +24,7 @@ device underneath.
 import logging
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -290,6 +291,89 @@ def test_a_session_is_busy_until_after_its_finalize(svc, device, monkeypatch):
         "the caller has not written the final state yet")
     monkeypatch.setattr(session_activity, "GRACE_S", -1.0)
     assert sid not in session_activity.busy_session_ids()
+
+
+# ── Microphone-only: by choice, or by accident ──────────────────────
+
+def test_a_missing_speaker_is_a_warning_live_and_on_the_session(svc, device):
+    """The user records from a speaker that was not there. Nothing about
+    the devices that did open can say so."""
+    svc.start_recording(0, None, missing_output="Headset")
+    levels = svc.get_capture_levels()
+    assert levels["capture_warning_code"] == "system_audio_unavailable"
+    device.opened[0].hear()
+    session = svc.stop_recording()
+    assert "Other participants were not recorded" in session.capture_warning
+
+
+def test_a_microphone_only_recording_by_choice_has_no_warning(svc, device):
+    svc.start_recording(0, None, missing_output="Headset")
+    svc.stop_recording()
+    svc.start_recording(0, None, conference_room_mode=True)
+    assert svc.get_capture_levels()["capture_warning"] is None
+    device.opened[-1].hear()
+    assert svc.stop_recording().capture_warning is None
+
+
+# ── The timers that stop a recording ────────────────────────────────
+
+class _Clocks:
+    """datetime for recording_service, with a wall clock that can jump."""
+    def __init__(self, monkeypatch):
+        self.passed = timedelta(0)
+        self.jumped = timedelta(0)
+        clocks = self
+
+        class _Datetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                true = datetime.now(timezone.utc) + clocks.passed
+                if tz is not None:
+                    return true.astimezone(tz)
+                return true.replace(tzinfo=None) + clocks.jumped
+        monkeypatch.setattr(rs, "datetime", _Datetime)
+
+
+@pytest.mark.parametrize("jump_h", [1, -1, 9])
+def test_a_clock_change_does_not_stop_the_meeting(svc, device, monkeypatch,
+                                                  jump_h):
+    """Daylight saving, or a laptop that crosses into another zone."""
+    svc._settings.silence_stop_min = 3
+    svc._settings.hard_cap_hours = 4
+    clocks = _Clocks(monkeypatch)
+    session = _start(svc)
+    session.started_at = rs.datetime.now()
+    device.opened[0].hear()
+    clocks.jumped = timedelta(hours=jump_h)
+    clocks.passed = timedelta(minutes=1)
+    assert svc.watchdog_tick()["should_auto_stop"] is False
+    # And real silence after the change still ends it, on time.
+    clocks.passed = timedelta(minutes=2, seconds=50)
+    assert svc.watchdog_tick()["should_auto_stop"] is False
+    clocks.passed = timedelta(minutes=3, seconds=10)
+    verdict = svc.watchdog_tick()
+    assert verdict["should_auto_stop"] and verdict["reason"] == "dead_air"
+
+
+def test_a_stall_is_logged_once_a_minute_not_once_a_poll(
+        svc, device, monkeypatch, caplog):
+    clocks = _Clocks(monkeypatch)
+    _start(svc)
+    device.opened[0].hear()
+    with caplog.at_level(logging.CRITICAL):
+        for second in range(40, 170, 2):
+            clocks.passed = timedelta(seconds=second)
+            warned = svc.watchdog_tick()["warnings"]
+            assert any(w["code"] == "capture_stalled" for w in warned)
+    assert len([r for r in caplog.records
+                if "CAPTURE_STALLED" in r.message]) == 3
+
+
+def test_one_bad_block_does_not_silence_the_level_meter(svc, device):
+    _start(svc)
+    device.opened[0].on_chunk(np.full(1600, np.nan, dtype=np.float32))
+    device.opened[0].hear()
+    assert svc.get_capture_levels()["mic_level"] > 0
 
 
 # ── The routes ──────────────────────────────────────────────────────

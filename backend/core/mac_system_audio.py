@@ -222,14 +222,25 @@ class ScreenCaptureAudio:
             raise RuntimeError(describe_start_error(err))
 
         started = threading.Event()
+        given_up = threading.Event()
         start_err = {}
 
         def _started(error):
             start_err["error"] = error
             started.set()
+            if given_up.is_set() and error is None:
+                logger.warning("System audio started after the app stopped "
+                               "waiting for it — stopping it")
+                stream.stopCaptureWithCompletionHandler_(lambda _e: None)
 
         stream.startCaptureWithCompletionHandler_(_started)
         if not started.wait(timeout_s):
+            # It may yet start. Nobody would own it: it would go on
+            # capturing for the life of the app, and its audio would make
+            # a microphone-only recording look complete.
+            given_up.set()
+            self._disconnect()
+            stream.stopCaptureWithCompletionHandler_(lambda _e: None)
             raise RuntimeError("System audio could not be started: macOS "
                                "did not answer in time")
         if start_err.get("error") is not None:
@@ -238,10 +249,20 @@ class ScreenCaptureAudio:
         logger.info("System audio started (ScreenCaptureKit, "
                     f"{SAMPLE_RATE} Hz)")
 
+    def _disconnect(self) -> None:
+        """Stop listening to the stream, whatever it still does."""
+        if self._output is not None:
+            self._output.on_block = None
+        if self._delegate is not None:
+            self._delegate.on_stopped = None
+
     def stop(self, timeout_s: float = 3.0) -> None:
         stream, self._stream = self._stream, None
         if stream is None:
             return
+        # Before asking: a stop that is slow, or never confirmed, must
+        # not go on feeding a recording that has ended.
+        self._disconnect()
         done = threading.Event()
         stream.stopCaptureWithCompletionHandler_(lambda error: done.set())
         if not done.wait(timeout_s):
@@ -274,7 +295,11 @@ def _output_class():
             if kind != SCK.SCStreamOutputTypeAudio or self.on_block is None:
                 return
             try:
-                self.on_block(_sample_buffer_to_mono(CoreMedia, sbuf))
+                mono = _sample_buffer_to_mono(CoreMedia, sbuf)
+                # No audio in it is not audio: passing it on would tell
+                # the stall watch that the stream is delivering.
+                if len(mono):
+                    self.on_block(mono)
             except Exception as e:  # noqa: BLE001
                 # Never raise into Apple's queue. But a buffer that
                 # cannot be read is audio that reached no file, so it is
@@ -325,12 +350,21 @@ def _delegate_class():
 
 
 def _sample_buffer_to_mono(CoreMedia, sbuf) -> np.ndarray:
-    """Pull float32 PCM out of a CMSampleBuffer and downmix it."""
+    """Pull float32 PCM out of a CMSampleBuffer and downmix it. Empty
+    when the buffer carries no audio; raises when it cannot be read."""
     frames = int(CoreMedia.CMSampleBufferGetNumSamples(sbuf))
     block = CoreMedia.CMSampleBufferGetDataBuffer(sbuf)
-    length = int(CoreMedia.CMBlockBufferGetDataLength(block))
+    length = (int(CoreMedia.CMBlockBufferGetDataLength(block))
+              if block is not None else 0)
+    if frames <= 0 or length <= 0:
+        return np.zeros(0, dtype=np.float32)
     result = CoreMedia.CMBlockBufferCopyDataBytes(block, 0, length, None)
-    raw = result[1] if isinstance(result, tuple) else result
+    if isinstance(result, tuple):
+        status, raw = result
+        if status:
+            raise RuntimeError(f"CoreMedia could not copy it ({status})")
+    else:
+        raw = result
     channels, non_interleaved = CHANNELS, True
     try:
         fmt = CoreMedia.CMSampleBufferGetFormatDescription(sbuf)

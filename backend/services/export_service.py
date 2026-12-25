@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from models.session import Session
+from utils.atomic_io import write_text_atomic
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -54,7 +55,7 @@ class ExportService:
             # Missing, unreadable, or written in some other encoding —
             # all cases where writing is the right answer.
             pass
-        path.write_text(content, encoding="utf-8")
+        write_text_atomic(path, content)
         return True
 
     def _resolve_target_dir(self, override: Optional[str]) -> Path:

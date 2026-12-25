@@ -30,7 +30,7 @@ _stub_optional_modules()
 from core import audio_capture as ac  # noqa: E402
 from core import mac_system_audio as msa  # noqa: E402
 from core.capture_health import (  # noqa: E402
-    REASON_PERMISSION,
+    REASON_DEVICE_UNAVAILABLE, REASON_PERMISSION,
     SYSTEM_AUDIO_UNAVAILABLE,
     classify_open_error,
     live_capture_issue,
@@ -358,8 +358,12 @@ def test_a_reopen_that_fails_says_so_and_keeps_trying(
         assert _wait_for(lambda: cap.loopback_error is not None)
         assert "display asleep" in cap.loopback_error
         native.fail_with = None
-        assert _wait_for(lambda: cap.loopback_error is None)
-        assert cap.get_capture_stats()["loopback_restarts"] == 1
+        assert _wait_for(lambda: cap._loopback_watch.restarts >= 1)
+        # A reopen that reports success has recorded nothing yet. The
+        # warning goes when audio is heard, not before.
+        assert "display asleep" in cap.loopback_error
+        native.instances[-1].on_block(np.zeros(480, dtype=np.float32))
+        assert cap.loopback_error is None
     finally:
         cap.stop()
 
@@ -555,3 +559,176 @@ def test_a_stream_opened_while_the_recording_stops_writes_nothing(
     before = cap.get_capture_stats()["loopback_samples"]
     first.on_block(np.full(480, 0.5, dtype=np.float32))
     assert cap.get_capture_stats()["loopback_samples"] == before
+
+
+# ── A buffer with nothing in it, and a start that never answers ─────
+
+class _CoreMedia:
+    """CMSampleBuffer calls as PyObjC spells them; the copy returns
+    (OSStatus, bytes)."""
+    def __init__(self, frames=480, data=b"", status=0, block=object()):
+        self.frames, self.data = frames, data
+        self.status, self.block = status, block
+
+    def CMSampleBufferGetNumSamples(self, sbuf):
+        return self.frames
+
+    def CMSampleBufferGetDataBuffer(self, sbuf):
+        return self.block
+
+    def CMBlockBufferGetDataLength(self, block):
+        return len(self.data)
+
+    def CMBlockBufferCopyDataBytes(self, block, offset, length, out):
+        return self.status, self.data
+
+
+@pytest.mark.parametrize("cm", [
+    _CoreMedia(frames=0),
+    _CoreMedia(block=None),
+    _CoreMedia(data=b""),
+], ids=["no-frames", "no-data-buffer", "no-bytes"])
+def test_a_buffer_without_audio_is_empty_not_an_error(cm):
+    assert len(msa._sample_buffer_to_mono(cm, object())) == 0
+
+
+def test_a_buffer_that_could_not_be_copied_is_an_error():
+    pcm = np.zeros(960, dtype=np.float32).tobytes()
+    with pytest.raises(RuntimeError, match="-12700"):
+        msa._sample_buffer_to_mono(
+            _CoreMedia(data=pcm, status=-12700), object())
+
+
+def test_empty_buffers_do_not_count_as_system_audio(apple, monkeypatch):
+    """They used to reset the stall watch and reach the level meter,
+    where the mean of nothing is NaN."""
+    blocks = []
+    audio = msa.ScreenCaptureAudio(blocks.append)
+    audio.start()
+    out = _FakeSCStream.last.output
+    monkeypatch.setattr(msa, "_sample_buffer_to_mono",
+                        lambda cm, sbuf: np.zeros(sbuf, dtype=np.float32))
+    out.stream_didOutputSampleBuffer_ofType_(None, 0, 1)
+    out.stream_didOutputSampleBuffer_ofType_(None, 480, 1)
+    assert [len(b) for b in blocks] == [480]
+    audio.stop()
+
+
+def _slow_stream(monkeypatch):
+    """A stream whose start is confirmed only when the test says so."""
+    calls = {"stopped": 0}
+    monkeypatch.setattr(
+        _FakeSCStream, "startCaptureWithCompletionHandler_",
+        lambda self, done: calls.__setitem__("confirm", done))
+
+    def _stop(self, done):
+        calls["stopped"] += 1
+        done(None)
+    monkeypatch.setattr(_FakeSCStream,
+                        "stopCaptureWithCompletionHandler_", _stop)
+    return calls
+
+
+def test_a_start_that_never_answers_leaves_nothing_running(apple,
+                                                           monkeypatch):
+    calls = _slow_stream(monkeypatch)
+    heard, blocks = [], []
+    audio = msa.ScreenCaptureAudio(blocks.append, on_stopped=heard.append)
+    with pytest.raises(RuntimeError, match="did not answer in time"):
+        audio.start(timeout_s=0.05)
+    assert calls["stopped"] == 1
+
+    stream = _FakeSCStream.last
+    calls["confirm"](None)              # it starts after all
+    assert calls["stopped"] == 2
+    monkeypatch.setattr(msa, "_sample_buffer_to_mono",
+                        lambda cm, sbuf: np.ones(480, dtype=np.float32))
+    stream.output.stream_didOutputSampleBuffer_ofType_(stream, object(), 1)
+    stream.delegate.stream_didStopWithError_(stream, _FakeNSError())
+    assert blocks == [] and heard == []
+
+
+def test_a_late_stream_does_not_hide_that_nothing_was_recorded(native,
+                                                               tmp_path):
+    """The session warning asks whether any system audio arrived. Blocks
+    from a stream nobody was writing used to answer yes."""
+    native.fail_with = "System audio could not be started: macOS did not " \
+                       "answer in time"
+    cap = _capture(tmp_path)
+    cap.start()
+    native.instances[0].on_block(np.ones(480, dtype=np.float32))
+    assert cap.get_capture_stats()["loopback_samples"] == 0
+    assert "did not answer in time" in cap.loopback_error
+    cap.stop()
+
+
+def test_a_stream_that_is_told_to_stop_is_no_longer_listened_to(
+        apple, monkeypatch):
+    blocks = []
+    audio = msa.ScreenCaptureAudio(blocks.append)
+    audio.start()
+    stream = _FakeSCStream.last
+    monkeypatch.setattr(_FakeSCStream, "stopCaptureWithCompletionHandler_",
+                        lambda self, done: None)        # never confirmed
+    monkeypatch.setattr(msa, "_sample_buffer_to_mono",
+                        lambda cm, sbuf: np.ones(480, dtype=np.float32))
+    output = stream.output
+    audio.stop(timeout_s=0.05)
+    output.stream_didOutputSampleBuffer_ofType_(stream, object(), 1)
+    assert blocks == []
+
+
+# ── System audio that ends mid-recording on the other paths ─────────
+
+def test_a_windows_stream_that_ends_is_reported(monkeypatch, tmp_path):
+    class _Gone:
+        reads = 0
+
+        def is_active(self):
+            return True
+
+        def read(self, n, exception_on_overflow=False):
+            _Gone.reads += 1
+            if _Gone.reads > 3:
+                raise OSError("[Errno -9999] Unanticipated host error")
+            return np.zeros(n, dtype=np.float32).tobytes()
+
+    cap = _capture(tmp_path)
+    cap._running = True
+    cap._pa_stream = _Gone()
+    cap._loopback_reader_pa()
+    assert "Unanticipated host error" in cap.loopback_error
+    assert classify_open_error(cap.loopback_error) == \
+        REASON_DEVICE_UNAVAILABLE
+    cap._loopback_ended_at -= 60
+    assert cap.get_capture_stats()["loopback_lost_s"] >= 60
+
+
+def test_our_own_stop_is_not_reported_as_a_loss(tmp_path):
+    cap = _capture(tmp_path)
+
+    class _Closing:
+        def is_active(self):
+            return True
+
+        def read(self, n, exception_on_overflow=False):
+            cap._running = False
+            cap._pa_stream = None
+            raise OSError("Stream closed")
+
+    cap._running = True
+    cap._pa_stream = _Closing()
+    cap._loopback_reader_pa()
+    assert cap.loopback_error is None
+    assert cap.get_capture_stats()["loopback_lost_s"] == 0.0
+
+
+def test_a_virtual_device_that_goes_quiet_is_counted_as_lost(tmp_path):
+    from core.system_audio_watch import StreamWatch
+    cap = _capture(tmp_path)
+    cap._loopback_watch = StreamWatch(time.monotonic())
+    cap._loopback_callback_sd(np.zeros((480, 2), dtype=np.float32), 480,
+                              None, None)
+    assert cap.get_capture_stats()["loopback_lost_s"] == 0.0
+    cap._loopback_watch._last_block_at -= 90
+    assert cap.get_capture_stats()["loopback_lost_s"] >= 90

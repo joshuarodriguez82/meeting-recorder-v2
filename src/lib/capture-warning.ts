@@ -68,6 +68,10 @@ export function captureWarningShortLabel(
   }
 }
 
+function announcementKey(status: StatusFields, code: string): string {
+  return `${status.session_id ?? "?"}:${code}`;
+}
+
 /**
  * The announcement this poll should raise, or null.
  *
@@ -75,19 +79,55 @@ export function captureWarningShortLabel(
  * seconds and a warning that re-notifies on each poll is one people
  * learn to ignore. A different code in the same recording — the mic
  * dying after system audio was already refused — is a new fact and is
- * announced. The caller records `key` after announcing.
+ * announced. The caller records `key` after announcing, and forgets it
+ * when `capturesRecovered` says the problem has ended.
  */
 export function captureAnnouncement(
   status: StatusFields | null | undefined,
   alreadyAnnounced: ReadonlySet<string>,
 ): CaptureAnnouncement | null {
   if (!status?.is_recording || !status.capture_warning) return null;
-  const code = status.capture_warning_code || "capture_warning";
-  const key = `${status.session_id ?? "?"}:${code}`;
+  const key = announcementKey(
+    status, status.capture_warning_code || "capture_warning");
   if (alreadyAnnounced.has(key)) return null;
   return {
     key,
     title: captureWarningTitle(status.capture_warning_code),
     body: status.capture_warning,
   };
+}
+
+/**
+ * What to say when a problem that was announced has ended, per code.
+ *
+ * Only for the two problems that are known, not inferred. "No system
+ * audio for a while" (SYSTEM_AUDIO_DEAD) comes and goes with every quiet
+ * stretch on Windows, where silence is not delivered at all, so it is
+ * said once per recording and left at that.
+ */
+const RECOVERED: Record<string, string> = {
+  [SYSTEM_AUDIO_UNAVAILABLE]: "The other participants are being recorded again",
+  [MIC_DEAD]: "Your microphone is being recorded again",
+};
+
+export interface CaptureRecovery {
+  /** The announcement's key, so the caller can replace and forget it. */
+  key: string;
+  title: string;
+}
+
+/**
+ * Announced problems that this poll shows to be over. Forgetting them
+ * makes a second outage in the same meeting announce itself again.
+ */
+export function capturesRecovered(
+  status: StatusFields | null | undefined,
+  alreadyAnnounced: ReadonlySet<string>,
+): CaptureRecovery[] {
+  if (!status?.is_recording) return [];
+  return Object.entries(RECOVERED)
+    .filter(([code]) => !(status.capture_warning
+      && status.capture_warning_code === code))
+    .map(([code, title]) => ({ key: announcementKey(status, code), title }))
+    .filter(({ key }) => alreadyAnnounced.has(key));
 }

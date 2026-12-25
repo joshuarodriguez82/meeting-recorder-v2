@@ -136,6 +136,45 @@ def test_a_block_from_before_the_reopen_does_not_count_as_the_new_stream():
     assert w.due(119.0) is None       # still inside its first window
 
 
+def test_a_stop_during_the_reopen_is_not_forgotten():
+    """macOS can end the replacement while its start is still being
+    confirmed. Clearing that notice left the stream dead until the
+    stall window ran out."""
+    w = _watch(started_at=100.0)
+    w.block(100.0)
+    w.stopped("display changed")
+    assert w.due(101.0) == "display changed"
+    w.opening(101.0)
+    w.stopped("display changed again")
+    w.reopened(101.5, ok=True)
+    assert w.due(101.6) is None               # not a tight loop
+    assert w.due(106.5) == "display changed again"
+
+
+def test_a_reopen_that_fails_still_knows_why_it_was_needed():
+    w = _watch(started_at=100.0)
+    w.block(100.0)
+    w.stopped("display changed")
+    w.opening(101.0)
+    w.reopened(101.5, ok=False)
+    assert w.due(106.5) == "display changed"
+
+
+def test_a_short_outage_macos_reported_counts_as_lost():
+    """Below the stall window, but not a guess: macOS said it stopped.
+    Several of these add up to a stretch worth telling the user about."""
+    w = _watch(started_at=100.0)
+    for start in (100.0, 200.0, 300.0):
+        w.block(start)
+        w.stopped("display changed")
+        w.opening(start + 0.5)
+        w.block(start + 4.0)
+        w.reopened(start + 4.1, ok=True)
+        for t in range(5, 100):
+            w.block(start + t)
+    assert w.lost_s(399.0) == 12.0
+
+
 # The event log keeps space-free tokens only and stores anything else
 # as "<redacted:not-a-token>" (utils/events.py).
 

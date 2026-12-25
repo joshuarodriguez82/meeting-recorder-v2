@@ -27,6 +27,7 @@ import {
   captureAnnouncement,
   captureWarningShortLabel,
   captureWarningTitle,
+  capturesRecovered,
 } from "./capture-warning";
 import FIELD_STATUS from "./__fixtures__/recording-status-system-audio-unavailable.json";
 
@@ -77,6 +78,48 @@ describe("announcing a refused system-audio open", () => {
     seen.add(captureAnnouncement(field, seen)!.key);
     const next = { ...field, session_id: "NEXTMEET" };
     expect(captureAnnouncement(next, seen)).not.toBeNull();
+  });
+});
+
+describe("when the problem ends", () => {
+  const clear = { ...field, capture_warning: null, capture_warning_code: null };
+
+  function announced(...codes: string[]) {
+    const seen = new Set<string>();
+    for (const capture_warning_code of codes) {
+      seen.add(captureAnnouncement({ ...field, capture_warning_code }, seen)!.key);
+    }
+    return seen;
+  }
+
+  it("says so, and announces the next outage of the same meeting", () => {
+    const seen = announced(SYSTEM_AUDIO_UNAVAILABLE);
+    const [over] = capturesRecovered(clear, seen);
+    expect(over.title).toContain("being recorded again");
+    seen.delete(over.key);
+    expect(capturesRecovered(clear, seen)).toEqual([]);
+    expect(captureAnnouncement(field, seen)).not.toBeNull();
+  });
+
+  it("does not call a problem over while it is still there", () => {
+    expect(capturesRecovered(field, announced(SYSTEM_AUDIO_UNAVAILABLE)))
+      .toEqual([]);
+  });
+
+  it("tells one problem ending from another beginning", () => {
+    const seen = announced(SYSTEM_AUDIO_UNAVAILABLE);
+    const micDied = { ...field, capture_warning_code: MIC_DEAD };
+    expect(capturesRecovered(micDied, seen)).toHaveLength(1);
+  });
+
+  it("does not repeat itself over quiet stretches", () => {
+    // On Windows this one clears and returns whenever nobody speaks.
+    expect(capturesRecovered(clear, announced(SYSTEM_AUDIO_DEAD))).toEqual([]);
+  });
+
+  it("does not report a stopped recording as recovered", () => {
+    const stopped = { ...clear, is_recording: false };
+    expect(capturesRecovered(stopped, announced(MIC_DEAD))).toEqual([]);
   });
 });
 

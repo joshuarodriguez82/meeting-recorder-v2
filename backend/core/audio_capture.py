@@ -20,9 +20,7 @@ PipeWire (loopback exposed as a normal capture source).
 
 import contextlib
 import os
-import queue as _queue   # `queue.Empty` in the writer loop; the
-                         # local `import queue` inside the putter
-                         # shadows the name at function scope.
+import queue as _queue
 import sys
 import threading
 import time
@@ -243,6 +241,14 @@ def refresh_devices() -> bool:
     return True
 
 
+def _query_devices() -> list:
+    """The device list, never while a re-scan has PortAudio torn down:
+    asking then fails, or crashes the process inside the driver. (Inside
+    a capture this is not needed: a re-scan refuses to run then.)"""
+    with _PORTAUDIO_LOCK:
+        return list(sd.query_devices())
+
+
 def _write_silence(writer, samples: int, chunk: int = SAMPLE_RATE * 10) -> None:
     """Write ``samples`` of silence in bounded pieces."""
     remaining = int(samples)
@@ -321,7 +327,7 @@ def list_input_devices() -> List[dict]:
 
         # Keep the best-ranked entry per cleaned device name
         best: dict[str, tuple[int, int, dict]] = {}
-        for idx, dev in enumerate(sd.query_devices()):
+        for idx, dev in enumerate(_query_devices()):
             if dev.get("max_input_channels", 0) <= 0:
                 continue
             api_idx = dev.get("hostapi", -1)
@@ -350,7 +356,7 @@ def list_input_devices() -> List[dict]:
         # the System Audio dropdown so we don't show BlackHole twice.
         devices = []
         seen = set()
-        for idx, dev in enumerate(sd.query_devices()):
+        for idx, dev in enumerate(_query_devices()):
             if dev.get("max_input_channels", 0) <= 0:
                 continue
             name = (dev.get("name") or "").strip()
@@ -408,8 +414,9 @@ def _find_device_alternatives(primary_idx: int) -> List[int]:
     if not IS_WINDOWS:
         return []
     try:
-        hostapis = sd.query_hostapis()
-        primary = sd.query_devices(primary_idx)
+        with _PORTAUDIO_LOCK:
+            hostapis = sd.query_hostapis()
+            primary = sd.query_devices(primary_idx)
     except Exception:
         return []
     name = primary.get("name", "")
@@ -424,7 +431,7 @@ def _find_device_alternatives(primary_idx: int) -> List[int]:
         return 4
 
     alternatives = []
-    for idx, dev in enumerate(sd.query_devices()):
+    for idx, dev in enumerate(_query_devices()):
         if idx == primary_idx:
             continue
         if dev.get("max_input_channels", 0) <= 0:
@@ -438,6 +445,26 @@ def _find_device_alternatives(primary_idx: int) -> List[int]:
         alternatives.append((api_rank(api_name), idx))
     alternatives.sort(key=lambda x: x[0])
     return [idx for _, idx in alternatives]
+
+
+def fallback_output_device() -> Optional[dict]:
+    """What to record system audio from when the chosen output is gone:
+    whatever the computer is playing through now, which after a headset
+    is unplugged is where the meeting went. None when that cannot be
+    told; a guess would record the wrong thing and look right."""
+    if IS_WINDOWS and pyaudio is not None:
+        try:
+            with portaudio_session() as p:
+                dev = p.get_default_wasapi_loopback()
+            return {"index": int(dev["index"]), "name": str(dev["name"])}
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"No default speaker to fall back to: {e}")
+            return None
+    from core import mac_system_audio
+    if mac_system_audio.is_supported():
+        return {"index": mac_system_audio.SYSTEM_AUDIO_INDEX,
+                "name": mac_system_audio.SYSTEM_AUDIO_NAME}
+    return None
 
 
 def list_output_devices() -> List[dict]:
@@ -510,7 +537,7 @@ def list_output_devices() -> List[dict]:
         # virtual-loopback driver. We use sounddevice indices directly so
         # AudioCapture can open them as ordinary InputStreams below.
         try:
-            for idx, dev in enumerate(sd.query_devices()):
+            for idx, dev in enumerate(_query_devices()):
                 if dev.get("max_input_channels", 0) <= 0:
                     continue
                 name = (dev.get("name") or "").strip()
@@ -702,10 +729,18 @@ class AudioCapture:
         self._loopback_samples: int = 0
         self._mic_overflows: int = 0
         self._loopback_overflows: int = 0
-        # Loopback blocks LOST outright: the queue was full and the
-        # drop-oldest retry also failed. Distinct from an overflow (which
-        # keeps the newest audio) — this is audio that reached no file.
+        # Loopback blocks that reached no file because the writer fell
+        # behind and the queue was full. Silence of the same length is
+        # written in their place (_shed_samples), so what follows stays
+        # where it was said.
         self._loopback_drops: int = 0
+        # Audio on its way to the loopback writer thread. Bounded, so a
+        # disk that stalls cannot take the memory with it. An ``int`` item
+        # is that many samples of silence; None ends the file.
+        self._loopback_queue = _queue.Queue(maxsize=1024)
+        # When the system-audio stream ended by itself on a path that has
+        # no watch to reopen it (Windows).
+        self._loopback_ended_at: Optional[float] = None
 
     def get_capture_stats(self) -> dict:
         """Per-stream sample counts + overflow counts + sample rates.
@@ -734,7 +769,8 @@ class AudioCapture:
             "loopback_reopen_failures": int(
                 getattr(watch, "failures", 0) or 0),
             "loopback_lost_s": (watch.lost_s(time.monotonic())
-                                if watch is not None else 0.0),
+                                if watch is not None
+                                else self._ended_for_s()),
             "loopback_stop_reason": (
                 reason_token(watch.last_stop_reason)
                 if getattr(watch, "last_stop_reason", None) else None),
@@ -743,6 +779,11 @@ class AudioCapture:
             "mic_start_monotonic": self.mic_start_monotonic,
             "loopback_start_monotonic": self.loopback_start_monotonic,
         }
+
+    def _ended_for_s(self) -> float:
+        ended_at = getattr(self, "_loopback_ended_at", None)
+        return (round(time.monotonic() - ended_at, 3)
+                if ended_at is not None else 0.0)
 
     @property
     def loopback_sr(self) -> int:
@@ -1036,6 +1077,9 @@ class AudioCapture:
                         # that has stopped: the writer is closing
             now = time.monotonic()
             watch.block(now)
+            # Only audio proves the stream is back, not a reopen that
+            # reported success.
+            self.loopback_error = None
             if self.loopback_start_monotonic is None:
                 self.loopback_start_monotonic = now
             # Same wall-clock rule as the Windows reader, in case macOS
@@ -1079,6 +1123,10 @@ class AudioCapture:
             logger.info("System audio stream started (ScreenCaptureKit)")
         except Exception as e:
             self._native_loopback = None
+            with self._native_lock:
+                # Nothing from the stream that failed to open is wanted
+                # any more: there is no writer to receive it.
+                self._native_gen += 1
             self.loopback_error = str(e) or type(e).__name__
             logger.warning(f"System audio capture unavailable: {e}. "
                            f"Mic only.")
@@ -1141,7 +1189,6 @@ class AudioCapture:
                 logger.warning(f"System audio stream did not close: {e}")
             return
         watch.reopened(time.monotonic(), ok=True)
-        self.loopback_error = None
         logger.info("System audio stream reopened")
 
     def _start_loopback_macos(self) -> None:
@@ -1158,6 +1205,12 @@ class AudioCapture:
             logger.info(
                 f"Loopback device (sounddevice): [{self._out_idx}] {dev_info['name']} "
                 f"ch={self._loopback_channels} sr={self._loopback_sr}")
+
+            # Not reopened when it stops: this only measures how much was
+            # missed, so the session can say so. A virtual device delivers
+            # continuously, silence included.
+            from core.system_audio_watch import StreamWatch
+            self._loopback_watch = StreamWatch(time.monotonic())
 
             self._loopback_sd_stream = sd.InputStream(
                 device=self._out_idx,
@@ -1182,6 +1235,7 @@ class AudioCapture:
                 f"Mic only. (On macOS, install BlackHole and pick it from "
                 f"the System Audio dropdown — see MAC_SETUP.md.)")
             self._out_idx = None
+            self._loopback_watch = None
             if self._loopback_sd_stream is not None:
                 try:
                     self._loopback_sd_stream.close()
@@ -1297,11 +1351,15 @@ class AudioCapture:
         # the stream, so close() doesn't race with an in-flight read.
         if self._loopback_thread is not None:
             logger.info("[capture.stop] join loopback reader thread …")
-            self._loopback_thread.join(timeout=2.0)
+            # On Windows this thread reads the stream and has nothing left
+            # to do. Elsewhere it writes what was captured, and gets the
+            # time to finish: what it leaves behind is lost.
+            join_s = 2.0 if pa_stream is not None else 10.0
+            self._loopback_thread.join(timeout=join_s)
             if self._loopback_thread.is_alive():
                 logger.warning(
-                    "[capture.stop] loopback reader thread didn't exit "
-                    "in 2s — abandoning")
+                    "[capture.stop] loopback thread didn't exit "
+                    f"in {join_s:.0f}s — abandoning")
             self._loopback_thread = None
             logger.info("[capture.stop] loopback thread joined")
 
@@ -1389,9 +1447,12 @@ class AudioCapture:
         gaps = GapFiller(self._loopback_sr)
         self._loopback_gaps = gaps
 
+        ended = ""
+        device_gone = True
         while self._running:
             try:
                 if self._pa_stream is None or not self._pa_stream.is_active():
+                    ended = "the stream is no longer active"
                     break
                 in_data = self._pa_stream.read(BLOCK_SIZE, exception_on_overflow=False)
                 audio = np.frombuffer(in_data, dtype=np.float32)
@@ -1419,13 +1480,21 @@ class AudioCapture:
                 if not logged_first:
                     logged_first = True
                     logger.info("Loopback audio flowing")
-            except OSError:
-                break
             except Exception as e:
-                if self._running:
-                    logger.error(f"Loopback read error: {e}")
+                ended = str(e) or type(e).__name__
+                device_gone = isinstance(e, OSError)
                 break
 
+        if self._running and self._pa_stream is not None:
+            # Not our stop. Usually the speaker was unplugged or switched
+            # off. This used to end the thread without a word, and the
+            # rest of the meeting was recorded from the microphone only.
+            self._loopback_ended_at = time.monotonic()
+            self.loopback_error = (
+                f"Device unavailable: system audio ended ({ended})"
+                if device_gone else ended)
+            logger.error(f"System audio stopped mid-recording: {ended}. "
+                         f"Microphone only from here.")
         writer.close()
         logger.info(f"Loopback WAV closed: {self._loopback_wav_path}")
 
@@ -1443,48 +1512,64 @@ class AudioCapture:
             block = indata.mean(axis=1) if indata.ndim > 1 else indata[:, 0]
             if self.loopback_start_monotonic is None:
                 self.loopback_start_monotonic = time.monotonic()
+            watch = self._loopback_watch
+            if watch is not None:
+                watch.block(time.monotonic())
             self._loopback_samples += int(len(block))
             self._loopback_q_putter(np.copy(block))
         except Exception as e:
             logger.error(f"Error in loopback callback: {e}")
 
-    # Lazy-initialised queue. We don't import queue.Queue until first use
-    # so the Windows path doesn't pay the import cost.
-    _loopback_queue = None  # type: ignore[assignment]
+    #: Samples taken out of a full queue, and how many of them have been
+    #: written as silence since. Two counts, each with one writer (the
+    #: audio callback, the writer thread), so neither update can be lost.
+    _shed_samples: int = 0
+    _shed_written: int = 0
 
     def _loopback_q_putter(self, item):
-        if self._loopback_queue is None:
-            import queue
-            self._loopback_queue = queue.Queue(maxsize=1024)
-        # Drop oldest on overflow rather than block the audio callback.
+        """Hand audio, a count of silent samples, or None to the writer.
+        Never blocks and never raises: it runs on the audio callback,
+        where either would end the stream mid-meeting."""
         try:
             self._loopback_queue.put_nowait(item)
-        except Exception:
-            try:
-                _ = self._loopback_queue.get_nowait()
-                self._loopback_queue.put_nowait(item)
-            except Exception as e:
-                # The block is gone. Never raise — this runs on the audio
-                # callback and an exception here kills the stream
-                # mid-meeting, which is far worse than losing a block. But
-                # it must not vanish either: count it so the stop-time
-                # sync-integrity report can say audio was lost, instead of
-                # a clean-looking recording with a hole in it.
-                self._loopback_drops = getattr(self, "_loopback_drops", 0) + 1
+            return
+        except _queue.Full:
+            pass
+        try:
+            oldest = self._loopback_queue.get_nowait()
+        except _queue.Empty:
+            oldest = None       # the writer has just caught up
+        if oldest is not None:
+            # The time it covered is still owed to the file: without it
+            # everything after would sit earlier than it was said.
+            silent = isinstance(oldest, int)
+            self._shed_samples += oldest if silent else len(oldest)
+            if not silent:
+                self._loopback_drops += 1
                 if self._loopback_drops in (1, 10, 100) or \
                         self._loopback_drops % 500 == 0:
                     logger.warning(
-                        "Loopback block dropped (total=%d): %s",
-                        self._loopback_drops, e)
+                        "System audio is arriving faster than it can be "
+                        "written — replaced a block with silence (total=%d)",
+                        self._loopback_drops)
+        try:
+            self._loopback_queue.put_nowait(item)
+        except _queue.Full:
+            # Another producer took the place. There is one per path, so
+            # this is not expected; account for it the same way.
+            if item is not None:
+                self._shed_samples += (item if isinstance(item, int)
+                                       else len(item))
+                self._loopback_drops += 1
 
     def _loopback_writer_sd(self):
         """Drain the loopback queue and write frames to a WAV on disk.
         An ``int`` item is a count of silent samples to write (a gap
-        filled by the native macOS path — see _start_loopback_native)."""
+        filled by the native macOS path — see _start_loopback_native).
+
+        Runs until the None that stop() puts last, not until the
+        recording stops: what is still queued then was captured."""
         import soundfile as sf
-        if self._loopback_queue is None:
-            import queue
-            self._loopback_queue = queue.Queue(maxsize=1024)
         try:
             writer = sf.SoundFile(
                 self._loopback_wav_path, mode="w",
@@ -1494,15 +1579,22 @@ class AudioCapture:
             return
         logged_first = False
         try:
-            while self._running:
+            while True:
                 try:
                     block = self._loopback_queue.get(timeout=0.5)
                 except _queue.Empty:
+                    if not self._running:
+                        break   # stopped, and the None never came
                     # Genuinely routine: fires every 0.5s whenever audio
                     # is quiet, so logging it would bury the log. Narrowed
                     # from `except Exception` — that also swallowed real
                     # queue failures and spun this loop forever.
                     continue
+                shed = self._shed_samples - self._shed_written
+                if shed:
+                    self._shed_written += shed
+                    _write_silence(writer, shed)
+                    self._report_loopback_gap(shed)
                 if block is None:
                     break
                 if isinstance(block, int):
