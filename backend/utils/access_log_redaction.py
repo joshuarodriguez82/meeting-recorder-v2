@@ -29,7 +29,8 @@ REDACTED = "REDACTED"
 # The query parameter only ever carries the 64-hex-char token, but the
 # pattern deliberately matches ANY value: a truncated, malformed, or
 # future-format token is exactly as secret as a well-formed one.
-_TOKEN_RE = re.compile(r"(token=)[^&\s\"']+")
+# ``key=`` is how some providers take an API key in a URL.
+_TOKEN_RE = re.compile(r"(token=|[?&]key=)[^&\s\"']+")
 
 
 class TokenRedactionFilter(logging.Filter):
@@ -49,7 +50,7 @@ class TokenRedactionFilter(logging.Filter):
                     else a
                     for a in record.args
                 )
-            if isinstance(record.msg, str) and "token=" in record.msg:
+            if isinstance(record.msg, str):
                 record.msg = _TOKEN_RE.sub(rf"\g<1>{REDACTED}", record.msg)
         except Exception:  # noqa: BLE001
             # nosec B110 — deliberately silent: this runs INSIDE the
@@ -97,7 +98,12 @@ class QuietPollingFilter(logging.Filter):
 def install_access_log_redaction() -> None:
     """Attach the filter to every logger that could render a request
     line. uvicorn.access is the one that does today; uvicorn.error and
-    the root are covered for the error paths that echo a URL."""
-    for name in ("uvicorn.access", "uvicorn.error"):
-        logging.getLogger(name).addFilter(TokenRedactionFilter())
-    logging.getLogger("uvicorn.access").addFilter(QuietPollingFilter())
+    the root are covered for the error paths that echo a URL. Safe to
+    call again: a logger that has the filters keeps the ones it has."""
+    wanted = [("uvicorn.access", TokenRedactionFilter),
+              ("uvicorn.error", TokenRedactionFilter),
+              ("uvicorn.access", QuietPollingFilter)]
+    for name, kind in wanted:
+        target = logging.getLogger(name)
+        if not any(isinstance(f, kind) for f in target.filters):
+            target.addFilter(kind())

@@ -102,17 +102,26 @@ def _middleware_stack(app):
     return rows
 
 
-def test_middleware_stack_is_auth_outside_cors():
-    """The token middleware sits outside CORSMiddleware, which is why it
-    lets OPTIONS through itself. app.middleware() and add_middleware()
-    both insert at the front, so the stack is the reverse of
-    registration order in server.py: the register() call for
-    routers/auth.py must stay below the CORS add_middleware() for this
-    order to hold."""
+def test_middleware_stack_is_cors_outermost():
+    """CORSMiddleware goes around the token check and the catch for
+    uncaught errors, so a 401 and a 500 carry its headers: without them
+    the window can't read the reply at all. app.middleware() and
+    add_middleware() both insert at the front, so the stack is the
+    reverse of registration order in server.py."""
     assert _middleware_stack(import_app()) == [
-        ("BaseHTTPMiddleware", "require_backend_token"),
         ("CORSMiddleware", None),
+        ("AnswerUncaughtErrors", None),
+        ("BaseHTTPMiddleware", "require_backend_token"),
     ]
+
+
+def test_no_websocket_route_goes_unauthenticated():
+    """The token check is HTTP middleware: it never sees a WebSocket.
+    Adding the first one means authenticating it, then changing this."""
+    from starlette.routing import WebSocketRoute
+
+    assert [r.path for r in import_app().routes
+            if isinstance(r, WebSocketRoute)] == []
 
 
 def test_problem_details_handlers_are_registered():

@@ -120,9 +120,9 @@ def test_the_settings_page_refuses_a_value_with_lines(client, files):
 
 
 def test_a_pasted_key_may_end_in_a_line_break(client):
-    r = client.post("/settings", json=_payload(client, hf_token="hf_x\n"))
+    r = client.post("/settings", json=_payload(client, hf_token="hf_x\n"))  # nosec B106 - synthetic
     assert r.status_code == 200, r.text
-    assert cs.Settings.from_env().hf_token == "hf_x"
+    assert cs.Settings.from_env().hf_token == "hf_x"  # nosec B105 - synthetic
 
 
 def test_a_copilot_mode_with_lines_is_refused(client):
@@ -182,15 +182,15 @@ def test_the_second_place_is_used_when_the_first_cannot_be_written(
         files, monkeypatch):
     s = cs.Settings.from_env()
     _no_write_to(monkeypatch, cs.ENV_PATH)
-    s.saved_with(hf_token="hf_x")
-    assert cs.Settings.from_env().hf_token == "hf_x"
+    s.saved_with(hf_token="hf_x")  # nosec B106 - synthetic
+    assert cs.Settings.from_env().hf_token == "hf_x"  # nosec B105 - synthetic
 
 
 def test_a_save_that_did_not_happen_is_reported(saved, client, monkeypatch):
     """It said "saved", and the old settings were back after a restart."""
     _no_write_to(monkeypatch, cs.ENV_PATH)
     quiet = TestClient(app, raise_server_exceptions=False)
-    r = quiet.post("/settings", json=_payload(client, hf_token="hf_x"))
+    r = quiet.post("/settings", json=_payload(client, hf_token="hf_x"))  # nosec B106 - synthetic
     assert r.status_code == 500
     assert "could not be saved" in r.json()["detail"]
     assert cs.Settings.from_env().hf_token == saved.hf_token
@@ -219,7 +219,7 @@ def test_a_failed_write_leaves_the_old_settings_and_no_keys(
         cs.os, "fsync",
         lambda fd: (_ for _ in ()).throw(OSError(28, "disk full")))
     with pytest.raises(cs.SettingsNotSaved):
-        saved.saved_with(hf_token="hf_x")
+        saved.saved_with(hf_token="hf_x")  # nosec B106 - synthetic
     assert cs.ENV_PATH.read_text() == before
     assert sorted(p.name for p in files.iterdir()) == ["config.env", "runtime"]
 

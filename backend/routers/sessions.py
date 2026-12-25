@@ -9,6 +9,7 @@ from typing import Optional
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from core.media_import import AUDIO_EXTS
 from routers import RouteTable, srv
 
 routes = RouteTable()
@@ -194,7 +195,8 @@ async def get_session_audio(session_id: str):
                 "the configured recordings/archive roots",
                 session_id, audio_path)
         raise HTTPException(status_code=404, detail="Audio file not found")
-    if not resolved.exists():
+    # The recordings folder also holds settings and transcripts.
+    if resolved.suffix.lower() not in AUDIO_EXTS or not resolved.is_file():
         raise HTTPException(status_code=404, detail="Audio file not found")
     return FileResponse(str(resolved), media_type="audio/wav", filename=resolved.name)
 

@@ -559,10 +559,13 @@ class RecordingService:
         /recording/screenshot handler additionally mirrors it to disk
         right away, best-effort, so a mid-recording crash doesn't
         orphan a screenshot that was already taken. Returns False if
-        there's no session or the file doesn't exist."""
-        if self._session is None:
+        there's no session, or it is not a file in this recording's own
+        screenshot folder: the picture is sent to the AI provider."""
+        folder = self.screenshot_dir()
+        if folder is None or not path:
             return False
-        if not path or not Path(path).is_file():
+        shot = Path(path)
+        if not shot.is_file() or shot.resolve().parent != folder.resolve():
             return False
         if path not in self._session.screenshots:
             self._session.screenshots.append(path)

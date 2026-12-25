@@ -297,7 +297,7 @@ async def summarize_session(session_id: str, req: TemplateRequest):
                 prompt=prompt_text,
                 notes=_llm_notes(session),
                 template_name=req.template,
-                image_paths=list(session.screenshots or []),
+                image_paths=srv()._session_images(session),
                 copilot_observations=_copilot_observations_blob(session),
                 meeting_date=_meeting_date(session),
             )

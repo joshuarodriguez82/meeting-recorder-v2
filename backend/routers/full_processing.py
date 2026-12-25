@@ -154,7 +154,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             return {"ok": False, "stages": stages}
         transcript = session.full_transcript()
         notes = _llm_notes(session)
-        images = list(session.screenshots or [])
+        images = srv()._session_images(session)
         meeting_date = _meeting_date(session)
 
         async def _do_summary():

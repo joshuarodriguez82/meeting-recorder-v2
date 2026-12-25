@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -334,16 +335,27 @@ if not hasattr(_np, 'NaN'):
 if not hasattr(_np, 'NAN'):
     _np.NAN = _np.nan
 
+
+def _full_checkpoints_by_default(load):
+    """torch.load as it was before 2.6 for callers that don't say. The
+    voice models are full checkpoints, which can run code as they load;
+    a caller that asks for weights only still gets that.
+
+    None counts as not saying: Lightning passes it explicitly, and torch
+    takes it to mean True."""
+    def wrapper(f, *args, **kwargs):
+        if kwargs.get("weights_only") is None:
+            kwargs["weights_only"] = False
+        return load(f, *args, **kwargs)
+    return wrapper
+
+
 try:
     import torch as _torch
     from torch.torch_version import TorchVersion as _TorchVersion
     _torch.serialization.add_safe_globals([_TorchVersion])
-    _orig_torch_load = _torch.load
-    def _patched_torch_load(f, *args, **kwargs):
-        kwargs['weights_only'] = False
-        return _orig_torch_load(f, *args, **kwargs)
-    _torch.load = _patched_torch_load
-except Exception:
+    _torch.load = _full_checkpoints_by_default(_torch.load)
+except Exception:  # nosec B110 - torch may be missing; said when a model loads
     # torch not installed or can't patch — will fail later with clearer msg
     pass
 
@@ -383,7 +395,7 @@ except Exception:
     pass
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -485,7 +497,9 @@ from services.speaker_profile_service import (
 from utils import events
 from utils import diagnostics_bundle
 from utils.atomic_io import copy_atomic
+from utils.endpoint_guard import llm_base_url_error, open_without_redirect
 from utils.logger import get_logger
+from utils.session_ids import is_session_id
 
 # Heavy ML imports deferred to avoid blocking startup. These load torch +
 # pyannote which take several seconds. Imported lazily inside
@@ -496,12 +510,22 @@ Summarizer = None  # type: ignore
 
 logger = get_logger(__name__)
 
+
+def _known_session_id(request: Request) -> None:
+    """For every route with a {session_id}: no file is looked up, let
+    alone deleted, for something that cannot be one."""
+    value = request.path_params.get("session_id")
+    if value is not None and not is_session_id(value):
+        raise HTTPException(status_code=404, detail="Session not found")
+
+
 # The version here is what /openapi.json advertises, which is what a
 # non-MCP assistant reads to know which build it is talking to. It
 # said "2.0.0" for 70 releases; see diagnostics_bundle.health_payload.
 app = FastAPI(title="Meeting Recorder Backend",
               version=diagnostics_bundle.app_version()
-              or diagnostics_bundle.UNKNOWN_VERSION)
+              or diagnostics_bundle.UNKNOWN_VERSION,
+              dependencies=[Depends(_known_session_id)])
 
 # Routers reach this module through routers.srv(), never `import
 # server`: in the shipped app this module is __main__. See routers/__init__.py.
@@ -535,15 +559,6 @@ _ALLOWED_ORIGINS = [
 #     origin scheme entirely.
 _ALLOWED_ORIGIN_REGEX = r"^chrome-extension://[a-z0-9]+/?$"
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_ALLOWED_ORIGINS,
-    allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 # ── Sidecar auth ─────────────────────────────────────────────────────
 #
@@ -556,7 +571,8 @@ app.add_middleware(
 #
 #   - Authorization: Bearer <token>   (the api.ts request wrapper)
 #   - ?token=<token>                  (EventSource and <audio>/<img>
-#                                      src URLs, which can't set headers)
+#                                      src URLs, which can't set headers:
+#                                      _TOKEN_IN_URL, and nothing else)
 #
 # Fails CLOSED: if MEETING_RECORDER_TOKEN is absent, every non-exempt
 # request gets 401 rather than sailing through unauthenticated. The
@@ -591,8 +607,17 @@ elif not _AUTH_TOKEN:
         "MEETING_RECORDER_AUTH_DISABLED=1 to explicitly run without auth.")
 
 
+# A URL ends up in logs and in history, where a header does not.
+_TOKEN_IN_URL = re.compile(
+    r"/recording/transcript/stream"
+    r"|/recording/screenshots/[^/]+"
+    r"|/sessions/[^/]+/audio"
+    r"|/sessions/[^/]+/screenshots/[^/]+")
+
+
 def _request_presents_token(request: Request) -> bool:
-    """True if the request carries the shared token in either channel."""
+    """True if the request carries the shared token, in the header or,
+    for the few GETs that cannot set one, in the URL."""
     import secrets as _secrets
 
     auth_header = request.headers.get("authorization", "")
@@ -600,6 +625,9 @@ def _request_presents_token(request: Request) -> bool:
         presented = auth_header[len("Bearer "):].strip()
         if presented and _secrets.compare_digest(presented, _AUTH_TOKEN):
             return True
+    if request.method != "GET" \
+            or not _TOKEN_IN_URL.fullmatch(request.url.path):
+        return False
     query_token = request.query_params.get("token", "")
     return bool(query_token) and _secrets.compare_digest(query_token, _AUTH_TOKEN)
 
@@ -611,8 +639,7 @@ from routers.auth import (  # noqa: E402,F401
     routes as _auth_routes,
 )
 
-# Middleware from routers/auth.py, registered where it used to be so
-# the middleware stack keeps its order relative to CORSMiddleware.
+# Middleware from routers/auth.py. CORS goes around it, further down.
 _auth_routes.register(app)
 
 
@@ -680,6 +707,7 @@ def _problem_response(
 # Moved to routers/problems.py and re-exported, so server.py code
 # and callers that name these keep working (see routers/__init__.py).
 from routers.problems import (  # noqa: E402,F401
+    AnswerUncaughtErrors,
     _problem_http_exception_handler,
     _problem_unhandled_handler,
     _problem_validation_handler,
@@ -688,6 +716,21 @@ from routers.problems import (  # noqa: E402,F401
 
 # Exception handlers from routers/problems.py.
 _problems_routes.register(app)
+
+# Each add_middleware() goes outside the ones before it, so from here in:
+# CORS, uncaught errors, the token check. CORS has to be the outermost.
+# A reply without its headers never reaches the window or the extension:
+# fetch() reports "Failed to fetch", so a rejected token looked like a
+# backend that was not running.
+app.add_middleware(AnswerUncaughtErrors)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ── Lazy service container ──────────────────────────────────────────
@@ -1397,16 +1440,11 @@ def _stdlib_get_json(
     import json as _json
     import urllib.request as _urlreq
 
-    class _NoRedirect(_urlreq.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
-            return None
-
     req = _urlreq.Request(
         _require_http_url(url),
         headers=headers or {"User-Agent": "MeetingRecorder/2"},
     )
-    opener = _urlreq.build_opener(_NoRedirect())
-    with opener.open(req, timeout=timeout) as resp:  # nosec B310 — scheme checked above
+    with open_without_redirect(req, timeout=timeout) as resp:
         return _json.loads(resp.read().decode("utf-8"))
 
 
@@ -1474,11 +1512,14 @@ def _fetch_gemini_models(api_key: str) -> list[dict]:
     """Gemini's native /v1beta/models endpoint (NOT the OpenAI-compat
     one — the native one returns more useful metadata including
     supported generation methods, so we filter to chat-capable models
-    only). Auth via ``?key=`` query param, not Authorization header."""
+    only). The key goes in Google's own header: in the URL it would be
+    in any log line or error that names the address."""
     if not api_key:
         return []
     data = _stdlib_get_json(
-        f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        headers={"x-goog-api-key": api_key,
+                 "User-Agent": "MeetingRecorder/2"},
     )
     out: list[dict] = []
     for m in data.get("models", []):
@@ -2700,6 +2741,20 @@ def _resolve_within_scan_roots(raw_path: Optional[str]) -> Optional[Path]:
         except ValueError:
             continue
     return None
+
+
+def _session_images(session) -> list[str]:
+    """The session's screenshots that may be sent to the AI provider.
+    The list comes from the session file (see above): without the check,
+    a synced file could have any picture on this machine uploaded."""
+    kept = []
+    for raw in session.screenshots or []:
+        if _resolve_within_scan_roots(raw) is not None:
+            kept.append(raw)
+        else:
+            logger.warning("Session %s: not sending an image from outside "
+                           "the recordings folders", session.session_id)
+    return kept
 
 
 async def _auto_extract_commitments(session) -> None:
@@ -4670,7 +4725,7 @@ async def _extract_and_save(
             return await method(
                 transcript, prompt=prompt_text,
                 notes=notes, template_name=template,
-                image_paths=list(session.screenshots or []),
+                image_paths=_session_images(session),
                 copilot_observations=_copilot_observations_blob(session),
                 meeting_date=_meeting_date(session))
         result = await _llm_call_with_retry(_summarize, method_name)
@@ -4684,7 +4739,7 @@ async def _extract_and_save(
         async def _extract():
             return await method(
                 transcript, notes=notes,
-                image_paths=list(session.screenshots or []),
+                image_paths=_session_images(session),
                 meeting_date=_meeting_date(session),
             )
         result = await _llm_call_with_retry(_extract, method_name)
@@ -4711,7 +4766,7 @@ async def _extract_structured_and_save(session_id: str) -> dict:
     parsed = await svc.summarizer.extract_structured(
         session.full_transcript(),
         notes=_llm_notes(session),
-        image_paths=list(session.screenshots or []),
+        image_paths=_session_images(session),
         meeting_date=_meeting_date(session))
     created_at = session.started_at.isoformat() if session.started_at else ""
     stamped = stamp_records(parsed, session.session_id, created_at)
@@ -4958,9 +5013,14 @@ def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
             mtime = datetime.fromtimestamp(json_path.stat().st_mtime)
         except OSError:
             mtime = now
+        # Deleting one globs for session_<id>.*, and an id of "*" would
+        # match the whole library.
+        session_id = data.get("session_id") or \
+            json_path.stem.replace("session_", "")
+        if not is_session_id(session_id):
+            continue
         out.append({
-            "session_id": data.get("session_id") or
-                          json_path.stem.replace("session_", ""),
+            "session_id": session_id,
             "display_name": data.get("display_name") or "",
             "json_path": str(json_path),
             "json_mtime_iso": mtime.isoformat(),
@@ -5360,9 +5420,12 @@ def _probe_http(url: str, timeout: float = 3.0) -> tuple[bool, str]:
         _require_http_url(url)
     except ValueError as e:
         return False, str(e)
+    refused = llm_base_url_error(url)
+    if refused:
+        return False, f"the Base URL {refused}"
     try:
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 — scheme checked above
+        with open_without_redirect(req, timeout=timeout) as resp:
             return True, f"HTTP {resp.status}"
     except urllib.error.HTTPError as e:
         # A 4xx still means something is listening — endpoint is up.
@@ -5406,8 +5469,14 @@ def _gather_diagnostics() -> dict:
         if s and s.is_configured:
             provider = (s.ai_provider or "anthropic")
             model = s.claude_model if provider != "openai" else (s.openai_base_url or "openai-compatible")
+            # Saved by a version that did not check it: no client is
+            # built for such an address (core/summarizer.py).
+            refused = (llm_base_url_error(s.openai_base_url)
+                       if provider == "openai" else None)
             add("main_provider", "AI provider (summaries/extractions)",
-                "ok", f"{provider} · {model}")
+                "error" if refused else "ok",
+                f"The Base URL {refused}. Change it in Settings."
+                if refused else f"{provider} · {model}")
         else:
             add("main_provider", "AI provider (summaries/extractions)",
                 "error", "Not configured — set keys in Settings")

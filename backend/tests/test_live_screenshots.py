@@ -53,15 +53,28 @@ def _wire(monkeypatch, session_svc, recording_svc):
     return server
 
 
-def _armed_recording_svc(session: Session) -> "rs.RecordingService":
+def _armed_recording_svc(session: Session, recordings=None,
+                         ) -> "rs.RecordingService":
     """A RecordingService with just enough state poked in to exercise
     add_screenshot() / current_session / is_recording without touching
     real audio devices, models, or Settings — mirrors
     test_capture_confidence.py's _arm_recording()."""
-    svc = rs.RecordingService(settings=None)
+    svc = rs.RecordingService(
+        settings=SimpleNamespace(recordings_dir=str(recordings))
+        if recordings else None)
     svc._recording = True
     svc._session = session
     return svc
+
+
+def _shot(recordings, session_id: str, name: str = "screenshot_1.png"):
+    """A picture where the shell saves one: the folder that GET
+    /recording/screenshot/dir names."""
+    folder = recordings / "screenshots" / f"session_{session_id}"
+    folder.mkdir(parents=True, exist_ok=True)
+    shot = folder / name
+    shot.write_bytes(b"\x89PNG")
+    return shot
 
 
 # ── persistence on attach (the crash-resilience gap) ────────────────
@@ -72,12 +85,11 @@ def test_attach_screenshot_persists_without_stop_recording(tmp_path, monkeypatch
     test — that's the mid-recording-crash scenario."""
     recordings = tmp_path / "recordings"
     recordings.mkdir()
-    shot = tmp_path / "shot.png"
-    shot.write_bytes(b"\x89PNG")
+    shot = _shot(recordings, "LIVE01")
 
     session = Session("LIVE01")
     session_svc = SessionService(str(recordings))
-    recording_svc = _armed_recording_svc(session)
+    recording_svc = _armed_recording_svc(session, recordings)
 
     import_app()
     server = _wire(monkeypatch, session_svc, recording_svc)
@@ -97,14 +109,12 @@ def test_attach_screenshot_second_capture_also_persists(tmp_path, monkeypatch):
     multiple captures in the same recording."""
     recordings = tmp_path / "recordings"
     recordings.mkdir()
-    shot1 = tmp_path / "shot1.png"
-    shot1.write_bytes(b"\x89PNG")
-    shot2 = tmp_path / "shot2.png"
-    shot2.write_bytes(b"\x89PNG")
+    shot1 = _shot(recordings, "LIVE02", "screenshot_1.png")
+    shot2 = _shot(recordings, "LIVE02", "screenshot_2.png")
 
     session = Session("LIVE02")
     session_svc = SessionService(str(recordings))
-    recording_svc = _armed_recording_svc(session)
+    recording_svc = _armed_recording_svc(session, recordings)
 
     import_app()
     server = _wire(monkeypatch, session_svc, recording_svc)
@@ -123,11 +133,10 @@ def test_attach_screenshot_save_failure_is_swallowed(tmp_path, monkeypatch):
     """Best-effort: a broken disk mirror must not raise into the
     request, fail the attach, or stop the in-memory list from growing —
     the in-memory list stays authoritative for the running recording."""
-    shot = tmp_path / "shot.png"
-    shot.write_bytes(b"\x89PNG")
+    shot = _shot(tmp_path, "LIVE03")
 
     session = Session("LIVE03")
-    recording_svc = _armed_recording_svc(session)
+    recording_svc = _armed_recording_svc(session, tmp_path)
 
     broken_session_svc = MagicMock()
     broken_session_svc.save.side_effect = OSError("disk full")
@@ -141,6 +150,20 @@ def test_attach_screenshot_save_failure_is_swallowed(tmp_path, monkeypatch):
     assert result == {"ok": True, "count": 1}
     assert session.screenshots == [str(shot)]
     broken_session_svc.save.assert_called_once()
+
+
+def test_only_this_recordings_own_pictures_can_be_attached(tmp_path):
+    """Every attached picture is sent to the AI provider."""
+    session = Session("LIVE09")
+    recording_svc = _armed_recording_svc(session, tmp_path)
+    private = tmp_path / "private.png"
+    private.write_bytes(b"\x89PNG")
+    other = _shot(tmp_path, "OTHER1")
+    sneaky = (tmp_path / "screenshots" / "session_LIVE09" / ".."
+              / "session_OTHER1" / other.name)
+    for path in (private, other, sneaky):
+        assert not recording_svc.add_screenshot(str(path)), path
+    assert session.screenshots == []
 
 
 # ── GET /recording/screenshots/{index} (the live endpoint) ──────────

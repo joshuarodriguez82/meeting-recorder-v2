@@ -17,6 +17,7 @@ from services._cloud_sync import CloudFileNotReadyError, read_text_hydrated
 from services.session_index import SessionIndex
 from utils.atomic_io import replace_with_retry
 from utils.logger import get_logger
+from utils.session_ids import checked_session_id, is_session_id
 
 logger = get_logger(__name__)
 
@@ -215,7 +216,8 @@ class SessionService:
         Raises:
             OSError: If writing or renaming fails.
         """
-        final_path = self._recordings_dir / f"session_{session.session_id}.json"
+        final_path = (self._recordings_dir / "session_{}.json".format(
+            checked_session_id(session.session_id)))
         data = json.dumps(session.to_dict(), indent=2, ensure_ascii=False)
 
         # FIX #10: write to temp file in same directory, then atomic rename
@@ -270,6 +272,8 @@ class SessionService:
         or half-synced copy from costing the user a session that is
         readable somewhere else on the same machine (see ``load``).
         """
+        if not is_session_id(session_id):
+            return []
         target_name = f"session_{session_id}.json"
         found: List[tuple] = []
         for root in self._scan_roots():
@@ -567,6 +571,10 @@ class SessionService:
             return None
 
         session_id = data.get("session_id") or path.stem.replace("session_", "")
+        if not is_session_id(session_id):
+            logger.warning(f"Skipping {path.name}: its session id is not "
+                           f"one this app makes")
+            return None
         return self._build_summary(session_id, data)
 
     @staticmethod
@@ -744,6 +752,7 @@ class SessionService:
         Best-effort per file: one locked/unreadable file must not stop
         the rest from being cleaned up.
         """
+        checked_session_id(session_id)
         primary_suffixes = (
             ".json", ".wav", ".log",
             ".embeddings.npz", ".embeddings.json", ".embeddings.pkl",

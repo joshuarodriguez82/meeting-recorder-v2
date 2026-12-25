@@ -249,13 +249,12 @@ TOKEN=$(cat ~/Library/Application\ Support/MeetingRecorder/extension-token)
 
 # The full OpenAPI 3 spec — hand this to any tool that consumes one
 curl -s "$BASE/openapi.json" -H "Authorization: Bearer $TOKEN" > meeting-recorder.json
-
-# Or browse it
-open "$BASE/docs?token=$TOKEN"
 ```
 
-Authenticate with either `Authorization: Bearer <token>` or `?token=<token>`
-(the query form exists for clients that cannot set headers).
+To browse it, open that file in any OpenAPI viewer. Send the token as
+`Authorization: Bearer <token>`. A `?token=<token>` in the URL works only
+for the live transcript stream, session audio and screenshots, which
+browsers load without headers.
 
 Endpoints worth knowing:
 

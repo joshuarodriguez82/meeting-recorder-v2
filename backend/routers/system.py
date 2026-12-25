@@ -81,13 +81,19 @@ async def open_folder(req: OpenFolderRequest):
             raise HTTPException(status_code=404,
                                 detail="Folder no longer exists")
         p = resolved
-    elif not p.exists():
+    else:
+        # Settings name these, and the clients' file can be synced.
+        p = p.expanduser().absolute()
+    if req.kind != "path" and not p.exists():
         # recordings/client dirs are app-owned; creating them on first
         # open is the fresh-install behavior the UI depends on.
         try:
             p.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             raise HTTPException(status_code=400, detail=str(e))
+    # "Opening" a file runs it, or whatever is registered for its type.
+    if not p.is_dir():
+        raise HTTPException(status_code=400, detail="That is not a folder")
     try:
         if os.name == "nt":
             os.startfile(str(p))  # type: ignore[attr-defined]  # nosec B606 - path contained to app-owned roots above
@@ -96,7 +102,10 @@ async def open_folder(req: OpenFolderRequest):
             # detached subprocess so we don't block the request, and
             # ignore exit codes — `open` returns 1 for "already open"
             # which isn't an error from the user's POV.
-            subprocess.Popen(["/usr/bin/open", str(p)],  # nosec B603 - absolute binary, contained path, no shell
+            # An application is a folder too, and `open` starts it: one
+            # whose name has an extension is shown in its parent (-R).
+            reveal = ["-R"] if p.suffix else []
+            subprocess.Popen(["/usr/bin/open", *reveal, str(p)],  # nosec B603 - absolute binary, contained path, no shell
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         else:

@@ -26,6 +26,8 @@ import pytest
 import importlib.util
 import sys
 
+from utils.session_ids import is_session_id
+
 
 def _load_scan_helper():
     """Load `_scan_ghost_sessions` from server.py without booting the
@@ -46,6 +48,7 @@ def _load_scan_helper():
                 "Path": Path,
                 "datetime": datetime,
                 "json": json,
+                "is_session_id": is_session_id,
             }
             exec(compile(mod, str(src), "exec"), ns)
             return ns["_scan_ghost_sessions"]

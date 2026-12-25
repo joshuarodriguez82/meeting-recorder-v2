@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Optional
 
 from utils.logger import get_logger
+from utils.session_ids import checked_session_id
 
 logger = get_logger(__name__)
 
@@ -70,7 +71,8 @@ def compute_item_hash(text: str) -> str:
 
 
 def _path_for(recordings_dir: Path, session_id: str) -> Path:
-    return recordings_dir / f"session_{session_id}.item_status.json"
+    return (recordings_dir
+            / f"session_{checked_session_id(session_id)}.item_status.json")
 
 
 def _empty_doc() -> dict:
