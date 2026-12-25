@@ -87,3 +87,15 @@ def test_a_failed_run_keeps_the_commitments_there_are(
     with pytest.raises(HTTPException) as e:
         asyncio.run(handler("S1"))
     assert e.value.status_code == 502 and replaced == []
+
+
+def test_a_part_without_commitments_does_not_cost_the_others(monkeypatch):
+    monkeypatch.setattr(cs, "_MAX_PART_CHARS", 60)
+    two = _session("[00:05] Jane Doe: I will send the plan tomorrow\n" * 2)
+    none = "There are no commitments in this part."
+    for answers in ([json.dumps([ONE]), none], [none, json.dumps([ONE])]):
+        assert len(_find(_AI(*answers), two)) == 1
+    # A list that broke off is something else: part of it is missing.
+    for answers in ([none, none], [json.dumps([ONE]), '[{"owner": "Ja']):
+        with pytest.raises(ValueError):
+            _find(_AI(*answers), two)

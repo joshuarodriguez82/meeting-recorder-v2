@@ -36,9 +36,14 @@ def test_a_local_model_coaches_without_a_main_provider(services):
     assert services.server._briefing_ai() is svc.live_summarizer
 
 
-def test_a_claude_model_is_not_asked_of_another_kind_of_server(services):
-    svc = services(**LOCAL, live_claude_model="", ai_provider="anthropic",
-                   anthropic_api_key="k", claude_model="claude-x")
+def test_a_claude_model_is_not_asked_of_another_hosted_provider(services):
+    main = {"live_claude_model": "", "ai_provider": "anthropic",
+            "anthropic_api_key": "k", "claude_model": "claude-x"}
+    svc = services(**LOCAL, **main)
+    assert svc.live_summarizer.kw["model"] == "claude-x", (
+        "a local server with one model answers to any name")
+    svc = services(live_ai_provider="openai", live_openai_api_key="k",
+                   live_openai_base_url="https://api.example.com/v1", **main)
     assert svc.live_summarizer is None, "and the main one is not used instead"
     assert "No model is chosen" in svc.no_ai(live=True)
     svc = services(live_ai_provider="anthropic", live_claude_model="",

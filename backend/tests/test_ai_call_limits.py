@@ -101,3 +101,27 @@ def test_cut_off_json_has_no_sentence_after_it(ask):
     cut = _reply('{"risks": []}', finish="length")
     assert ask.run(HOSTED, [cut], json_mode=True) == '{"risks": []}'
     assert "cut off" in ask.run(HOSTED, [cut])
+
+
+def _error_reply(code, message):
+    return SimpleNamespace(choices=[], error={"code": code, "message": message})
+
+
+def test_a_refusal_inside_a_200_is_asked_again_plainly(ask):
+    """OpenRouter answers 200 and puts the provider's error in the body."""
+    refused = _error_reply(400, "response_format is not supported")
+    assert ask.run(HOSTED, [refused, _reply('{"a": 1}')],
+                   json_mode=True) == '{"a": 1}'
+    assert "response_format" not in ask.requests[1]
+
+
+def test_a_rate_limit_inside_a_200_can_be_told(ask):
+    with pytest.raises(RuntimeError, match="429"):
+        ask.run(HOSTED, [_error_reply(429, "Provider returned error")],
+                json_mode=True)
+    assert len(ask.requests) == 1
+
+
+def test_a_local_servers_500_is_asked_again_plainly(ask):
+    assert ask.run(LOCAL, [_Refused(500), _reply("{}")], json_mode=True) == "{}"
+    assert "response_format" not in ask.requests[1]

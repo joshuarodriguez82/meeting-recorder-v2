@@ -183,9 +183,11 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                 method_name)
 
         async def _do_structured():
-            parsed = await svc.summarizer.extract_structured(
-                transcript, notes=notes, image_paths=images,
-                meeting_date=meeting_date)
+            parsed = await _llm_call_with_retry(
+                lambda: svc.summarizer.extract_structured(
+                    transcript, notes=notes, image_paths=images,
+                    meeting_date=meeting_date),
+                "extract_structured")
             created_at = session.started_at.isoformat() if session.started_at else ""
             return stamp_records(parsed, session.session_id, created_at)
 

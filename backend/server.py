@@ -499,7 +499,7 @@ from services.speaker_profile_service import (
 from utils import events
 from utils import diagnostics_bundle
 from utils.atomic_io import copy_atomic
-from utils.endpoint_guard import llm_base_url_error, open_without_redirect
+from utils.endpoint_guard import is_local, llm_base_url_error, open_without_redirect
 from utils.logger import get_logger
 from utils.paths import resolve_within
 from utils.session_ids import is_session_id
@@ -757,11 +757,15 @@ def _model_choice(s) -> tuple:
 
 def _live_model_name(s, live_provider: str) -> str:
     """The model the Live Co-Pilot asks for. Left blank it is the main
-    one, but only from the same kind of provider: a Claude model's name
-    means nothing to a server on the user's own machine."""
+    one, but only from the same kind of provider: a hosted one does not
+    know the other's models. A server on the user's own machine often has
+    just one and does not look at the name."""
     if s.live_claude_model:
         return s.live_claude_model
     if (live_provider == "anthropic") == (s.ai_provider != "openai"):
+        return s.claude_model
+    if live_provider == "openai" and s.claude_model and is_local(
+            s.live_openai_base_url or s.openai_base_url):
         return s.claude_model
     raise ValueError("No model is chosen for the Live Co-Pilot's provider.")
 

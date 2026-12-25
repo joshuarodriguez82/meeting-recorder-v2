@@ -550,3 +550,31 @@ def test_reading_context_waits_only_briefly(svc, hub, monkeypatch):
     monkeypatch.setattr(hps, "_open_url", noted)
     assert svc.pull_project_context("Acme") == ""
     assert len(waits) == 2 and max(waits) == hps._PULL_TIMEOUT_S
+
+
+def test_the_only_project_deleted_on_the_hub_is_made_again(svc, hub):
+    hub.projects.clear()
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    hub.delete_project("P-41")
+    for sid in ("S2", "S3"):
+        assert svc.push_session(_meeting(sid, "Acme"))["session_pushed"]
+    assert _data(svc)[CONNECTION_KEY]["clientProjects"]["acme"]["projectId"] == "P-42"
+
+
+def test_a_note_is_not_placed_where_the_client_is_unknown(svc, hub):
+    """No project is kept for the client, or it was renamed while the notes
+    were being placed. The meeting must not go to the same project twice."""
+    svc.connect(hub_url=HUB, token=TOKEN)
+    hub.projects.append("- **P-12** Acme (active)")
+    _as_2_91_left_it(svc, ["S1"], {})
+    svc.place_old_notes({"S1": "Acme"})
+    assert svc.push_session(_meeting("S1", "Acme"))["skipped"]
+
+
+def test_a_meeting_moved_away_and_back_is_not_sent_again(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, ["S1"], {"acme": "P-1", "globex": "P-37"})
+    svc.place_old_notes({"S1": "Acme"})
+    assert svc.push_session(_meeting("S1", "Globex"))["session_pushed"]
+    assert svc.push_session(_meeting("S1", "Acme"))["skipped"]

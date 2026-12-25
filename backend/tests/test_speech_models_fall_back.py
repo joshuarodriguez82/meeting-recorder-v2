@@ -164,3 +164,47 @@ def test_the_device_setting_covers_voice_prints(monkeypatch, tmp_path):
         return list(tried)
     assert load("cpu") == ["cpu"]
     assert load("auto") == ["cuda", "cpu"]
+
+
+def test_an_unreadable_file_does_not_take_the_card_away(monkeypatch, tmp_path):
+    class Whisper:
+        def __init__(self, name, device, compute_type):
+            pass
+
+        def transcribe(self, path, **_):
+            if path.endswith("bad.wav"):
+                raise ValueError("Invalid data found when processing input")
+            return [SimpleNamespace(start=0, end=1, text="Hi", words=None)], None
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        SimpleNamespace(WhisperModel=Whisper))
+    monkeypatch.setattr(transcription, "WhisperModel", Whisper, raising=False)
+    monkeypatch.setattr(transcription, "_pick_device",
+                        lambda: ("cuda", "float16"))
+    engine = transcription.TranscriptionEngine("base")
+    model = engine._model
+    for name in ("bad.wav", "good.wav"):
+        (tmp_path / name).write_bytes(b"x")
+    with pytest.raises(RuntimeError, match="Invalid data"):
+        asyncio.run(engine.transcribe(str(tmp_path / "bad.wav")))
+    assert asyncio.run(engine.transcribe(str(tmp_path / "good.wav")))
+    assert engine.device == "cuda" and engine._model is model
+
+
+@pytest.mark.parametrize("reply", [
+    "yeah i think we can do that", "i think that would be good",
+    "i can do the training plan", "we should look at that"])
+@pytest.mark.parametrize("replies_on,level", [("mic", -24), ("loopback", -24)])
+def test_a_short_reply_is_not_a_leak_of_the_long_sentence(
+        replies_on, level, reply):
+    """In scattered words the long sentence has nearly all of them."""
+    asks_on = "loopback" if replies_on == "mic" else "mic"
+    dedup = CrossStreamDeduper(clock=lambda: 0.0)
+    for i, topic in enumerate(("budget", "staff", "launch", "risk", "cost",
+                               "scope")):
+        for source, verb in ((asks_on, "covers"), (replies_on, "lists")):
+            dedup.observe(source, [i], f"{topic} {verb} {topic}s {source}", -20)
+    dedup.observe(asks_on, [50], (
+        "so what i think we should do is move the cutover to the week after "
+        "and look at the training plan again if the team can do that and i "
+        "think it would be good to have you there for that"), -20)
+    assert not dedup.observe(replies_on, [51], reply, level).drop
