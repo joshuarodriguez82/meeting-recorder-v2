@@ -119,7 +119,7 @@ def get_token(name: str, address: str) -> Optional[str]:
         return entry if set_token(name, entry, address) else None
     if same_origin(str(kept.get("address") or ""), address):
         return kept.get("token") or None
-    log.warning("The token for %s was entered for another address than the "
+    log.warning("What is saved under %s was entered for another address than the "
                 "one its binding has now; not using it", name)
     return None
 
