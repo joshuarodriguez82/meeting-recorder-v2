@@ -935,6 +935,15 @@ class Services:
         with self._processing_lock:
             return self._processing_count > 0
 
+    def _place_old_hub_notes(self) -> None:
+        try:
+            self.hub_push_svc.place_old_notes({
+                row["session_id"]: row.get("client") or ""
+                for row in self.session_svc.list_sessions()
+                if row.get("session_id")})
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"Could not place the hub's older notes: {e}")
+
     def _push_to_hub(self, session_id: str) -> None:
         """What the hub worker does for one queued meeting."""
         hub = self.hub_push_svc
@@ -984,7 +993,14 @@ class Services:
         with self._settings_lock:
             before = self.settings
             self._services_ready = False
-            self.load_settings()
+            try:
+                self.load_settings()
+            except Exception:
+                # The next call gets through, and can't tell any more
+                # whether the speech model was changed.
+                with self._model_load_lock:
+                    self.models_ready = False
+                raise
             if before is None or (
                     _model_choice(before) != _model_choice(self.settings)):
                 with self._model_load_lock:
@@ -1095,6 +1111,11 @@ class Services:
             if self.hub_push_svc is None or not same_folder:
                 self.hub_push_svc = HubPushService(
                     _recordings_dir, client_label=_hub_client_label)
+                if self.hub_push_svc.has_old_notes():
+                    # In the background: it reads the list of meetings.
+                    threading.Thread(
+                        target=self._place_old_hub_notes, daemon=True,
+                        name="hub-notes").start()
             if self.hub_push_worker is None:
                 self.hub_push_worker = HubPushWorker(self._push_to_hub)
             self._services_folder = _recordings_dir
@@ -3634,7 +3655,10 @@ def _archive_session(session_id: str) -> None:
     src_dir = Path(svc.settings.recordings_dir)
     names = [f"session_{session_id}.json"]
     for suffix in (".embeddings.npz", ".embeddings.json",
-                   ".commitments.json", ".item_status.json"):
+                   ".commitments.json", ".item_status.json",
+                   # What the Context Hub has of it: a library brought back
+                   # from the archive does not send everything again.
+                   ".hub.json"):
         names.append(f"session_{session_id}{suffix}")
     copied = 0
     for name in names:
