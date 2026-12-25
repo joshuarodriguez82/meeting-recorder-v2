@@ -2456,6 +2456,7 @@ def _copilot_deps():
         type_prompt=(svc.copilot_meeting_type_svc.get_prompt(type_name)
                      if svc.copilot_meeting_type_svc else ""),
         custom_context=getattr(s, "copilot_custom_context", "") or "",
+        hub_context=lambda: _hub_context(session.client, session.project),
     )
 
 
@@ -3817,6 +3818,16 @@ def _export_after_processing(session_id: str) -> None:
         logger.warning(
             f"Could not queue the export for {session_id} ({e}); "
             f"reconciliation will pick it up within a couple of minutes.")
+
+
+def _hub_context(client: str, project: str = "", query: str = "") -> str:
+    """What the Context Hub knows about a client. "" without one, and
+    whenever the hub can't be asked. Blocking: at most a few seconds, and
+    then not again for some minutes."""
+    hub = getattr(svc, "hub_push_svc", None)
+    if hub is None or not (client or "").strip():
+        return ""
+    return hub.pull_project_context(client, project or "", query=query)
 
 
 def _queue_hub_push(session_id: str) -> None:

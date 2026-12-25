@@ -53,6 +53,8 @@ class TickDeps:
     type_name: str = "General"
     type_prompt: str = ""
     custom_context: str = ""
+    #: What the Context Hub has about the client. May block.
+    hub_context: Callable[[], str] = lambda: ""
 
 
 class CopilotRunner:
@@ -118,10 +120,12 @@ class CopilotRunner:
             timeout = max(6.0 if hot else 8.0,
                           min(base, float(interval) - (3.0 if hot else 5.0)))
             try:
+                hub_context = await asyncio.to_thread(deps.hub_context)
                 result = await deps.coach.coach_tick(
                     segments=segments,
                     meeting_name=getattr(deps.session, "display_name", "") or "",
-                    meeting_context=meeting_context(deps.session),
+                    meeting_context=meeting_context(
+                        deps.session, hub_context=hub_context),
                     custom_context=deps.custom_context,
                     prior_ticks=list(getattr(deps.session, "copilot_ticks",
                                              None) or []),

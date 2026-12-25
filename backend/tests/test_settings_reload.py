@@ -119,7 +119,7 @@ def test_a_reload_that_fails_is_tried_again(app, monkeypatch):
 
 def test_models_chosen_during_a_load_are_the_ones_used(app, monkeypatch):
     svc = app.svc
-    choice = {"is_configured": True, "hf_token": None, "max_speakers": 4,
+    choice = {"is_configured": True, "hf_token": None, "max_speakers": 4,  # nosec B105 - no token
               "diarization_device": "auto"}
     svc.settings = SimpleNamespace(whisper_model="base", **choice)
     loaded = []
