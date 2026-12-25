@@ -257,11 +257,13 @@ class SessionPatchRequest(BaseModel):
 async def patch_session(session_id: str, req: SessionPatchRequest):
     """Update editable session metadata (name, tags, template, notes)."""
     _auto_export_to_client = srv()._auto_export_to_client
+    _queue_hub_push = srv()._queue_hub_push
     svc = srv().svc
     svc.load_settings()
     session = svc.session_svc.load_full(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
+    old_client = session.client
     if req.display_name is not None:
         session.display_name = req.display_name
     if req.client is not None:
@@ -300,6 +302,8 @@ async def patch_session(session_id: str, req: SessionPatchRequest):
     if (req.client is not None or req.project is not None
             or req.display_name is not None):
         _auto_export_to_client(session)
+    if session.client != old_client:
+        _queue_hub_push(session_id)
     return {"ok": True}
 
 

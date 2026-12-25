@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import functools
 import threading
 import time
 
@@ -736,6 +737,24 @@ app.add_middleware(
 
 
 # ── Lazy service container ──────────────────────────────────────────
+
+def _one_at_a_time(build):
+    """For Services.load_settings: one thread builds, the others wait for
+    it. Once everything is built nobody waits."""
+    @functools.wraps(build)
+    def run(self):
+        if self.settings is not None and self._services_ready:
+            return self.settings
+        with self._settings_lock:
+            return build(self)
+    return run
+
+
+def _model_choice(s) -> tuple:
+    """The settings the speech models are loaded with."""
+    return (s.whisper_model, s.hf_token, s.max_speakers,
+            s.diarization_device)
+
 class Services:
     def __init__(self):
         self.settings: Optional[Settings] = None
@@ -749,6 +768,12 @@ class Services:
         # could not record. Gating on completion instead means a failed
         # init is retried on the next call rather than being permanent.
         self._services_ready: bool = False
+        # Requests run on several threads, and two that found nothing
+        # built yet each built everything.
+        self._settings_lock = threading.RLock()
+        self._services_folder: Optional[Path] = None
+        self.portal_push_svc: Optional[PortalPushService] = None
+        self.portal_push_worker: Optional[PortalPushWorker] = None
         self.session_svc: Optional[SessionService] = None
         self.export_svc: Optional[ExportService] = None
         self.client_cfg_svc: Optional[ClientConfigService] = None
@@ -899,6 +924,19 @@ class Services:
         with self._processing_lock:
             return self._processing_count > 0
 
+    def _push_to_hub(self, session_id: str) -> None:
+        """What the hub worker does for one queued meeting."""
+        hub = self.hub_push_svc
+        if not (self.session_svc and hub):
+            return
+        session = self.session_svc.load_full(session_id)
+        if session is None or not (
+                session.summary or session.action_items_struct
+                or session.decisions_struct):
+            return
+        if hub.should_push(session.client or "", session.project or ""):
+            hub.push_session(session)
+
     def _record_status(self, msg: str) -> None:
         """Fold a status message into the pipeline model, and stash the
         rendered line so /recording/status can return both.
@@ -924,6 +962,24 @@ class Services:
             self.current_status = display
             logger.info(f"[rec] {display}")
 
+    def reload_settings(self) -> None:
+        """Take over settings that were just saved.
+
+        The services that hold something keep it: the push workers with
+        what they have queued, the locks that keep two pushes of one
+        meeting apart, the recorder with the audio it is finishing. Each
+        save used to build all of them anew and leave the old ones
+        running, two more threads every time."""
+        with self._settings_lock:
+            before = self.settings
+            self._services_ready = False
+            self.load_settings()
+            if before is None or (
+                    _model_choice(before) != _model_choice(self.settings)):
+                with self._model_load_lock:
+                    self.models_ready = False
+
+    @_one_at_a_time
     def load_settings(self) -> Settings:
         if self.settings is None or not self._services_ready:
             self.settings = Settings.from_env()
@@ -1004,12 +1060,19 @@ class Services:
             # incident note) so a flaky HTTPS endpoint can never touch
             # record → finalize → process. The URL is read per push so
             # the dev/prod host is a live setting.
-            self.portal_push_svc = PortalPushService(
-                _recordings_dir,
-                get_portal_url=lambda: getattr(
-                    self.settings, "portal_url", "") if self.settings else "")
-            self.portal_push_worker = PortalPushWorker(
-                self.portal_push_svc.push)
+            # Kept across a reload, like the hub's below: their locks are
+            # what keeps two pushes of one meeting apart.
+            same_folder = self._services_folder == _recordings_dir
+            if self.portal_push_svc is None or not same_folder:
+                self.portal_push_svc = PortalPushService(
+                    _recordings_dir,
+                    get_portal_url=lambda: getattr(
+                        self.settings, "portal_url", "")
+                    if self.settings else "")
+            if self.portal_push_worker is None:
+                self.portal_push_worker = PortalPushWorker(
+                    lambda client, project:
+                    self.portal_push_svc.push(client, project))
 
             # AI Context Hub push + pull (T-100): dedicated daemon thread
             # mirroring PortalPushService so Hub I/O never touches the
@@ -1018,18 +1081,12 @@ class Services:
                 cfg = _svc.client_cfg_svc.get(key) if _svc.client_cfg_svc else None
                 return cfg.display_name if cfg else ""
 
-            self.hub_push_svc = HubPushService(
-                _recordings_dir, client_label=_hub_client_label)
-
-            def _do_hub_push(session_id: str, _svc=self) -> None:
-                if not (_svc.session_svc and _svc.hub_push_svc):
-                    return
-                session = _svc.session_svc.load_full(session_id)
-                if session is None:
-                    return
-                _svc.hub_push_svc.push_session(session)
-
-            self.hub_push_worker = HubPushWorker(_do_hub_push)
+            if self.hub_push_svc is None or not same_folder:
+                self.hub_push_svc = HubPushService(
+                    _recordings_dir, client_label=_hub_client_label)
+            if self.hub_push_worker is None:
+                self.hub_push_worker = HubPushWorker(self._push_to_hub)
+            self._services_folder = _recordings_dir
 
             def _on_register_written(client_key: str, project_key: str,
                                      _svc=self) -> None:
@@ -1075,7 +1132,12 @@ class Services:
             # Speaker profiles stay per-machine: voice fingerprints are
             # mic-hardware-dependent, syncing them across devices with
             # different mics risks false positives.
-            self.speaker_profile_svc = SpeakerProfileService(USER_DATA_DIR)
+            # One for the whole run: each has the file in memory, and two
+            # of them would write over each other's changes.
+            if (self.speaker_profile_svc is None
+                    or self.speaker_profile_svc.path.parent
+                    != _Path(USER_DATA_DIR)):
+                self.speaker_profile_svc = SpeakerProfileService(USER_DATA_DIR)
             # "Never auto-record this meeting" list. Per-machine like
             # speaker profiles — it's tied to how this user works, not
             # account data worth syncing.
@@ -1094,11 +1156,15 @@ class Services:
             from services.insights_service import InsightsService
             self.insights_svc = InsightsService(
                 self.session_svc, self.commitments_svc, self.item_status_svc)
-            self.recording_svc = RecordingService(
-                settings=self.settings,
-                profile_service=self.speaker_profile_svc,
-                on_status=self._record_status,
-            )
+            if self.recording_svc is None:
+                self.recording_svc = RecordingService(
+                    settings=self.settings,
+                    profile_service=self.speaker_profile_svc,
+                    on_status=self._record_status,
+                )
+            else:
+                self.recording_svc.use_settings(
+                    self.settings, self.speaker_profile_svc)
             # Wire the domain glossary into the recorder so transcription
             # biases toward the user's vocabulary (Whisper initial_prompt)
             # and corrects known mis-hears afterward. Set after construction
@@ -1248,10 +1314,6 @@ class Services:
             return
 
         try:
-            s = self.load_settings()
-            if not s.is_configured:
-                raise RuntimeError("API keys not configured")
-
             # Lazy import the heavy ML modules here (torch + pyannote +
             # faster-whisper can take 3-5 seconds to import).
             global TranscriptionEngine, DiarizationEngine
@@ -1262,14 +1324,23 @@ class Services:
                 from core.diarization import DiarizationEngine as _D
                 DiarizationEngine = _D
 
-            logger.info("Loading transcription engine...")
-            self.transcription = TranscriptionEngine(s.whisper_model)
-            logger.info("Loading diarization engine...")
-            self.diarization = DiarizationEngine(
-                s.hf_token, s.max_speakers, s.diarization_device)
-            self.recording_svc.set_engines(self.transcription, self.diarization)
-            self.models_ready = True
-            logger.info("Models loaded")
+            while not self.models_ready:
+                s = self.load_settings()
+                if not s.is_configured:
+                    raise RuntimeError("API keys not configured")
+                logger.info("Loading transcription engine...")
+                self.transcription = TranscriptionEngine(s.whisper_model)
+                logger.info("Loading diarization engine...")
+                self.diarization = DiarizationEngine(
+                    s.hf_token, s.max_speakers, s.diarization_device)
+                with self._model_load_lock:
+                    if _model_choice(self.settings) == _model_choice(s):
+                        self.recording_svc.set_engines(
+                            self.transcription, self.diarization)
+                        self.models_ready = True
+                        logger.info("Models loaded")
+                    else:
+                        logger.info("Other models were chosen meanwhile")
         except Exception as e:
             logger.exception("Model load failed")
             self.models_error = str(e)
@@ -3694,14 +3765,7 @@ def _do_export_session(session_id: str, _copy_audio: bool) -> None:
     if not any((session.segments, session.summary, session.action_items,
                 session.decisions, session.requirements)):
         return
-    # Dedicated ExportService for the worker thread. export_all swaps
-    # its own `_dir` for the duration of the copy; sharing
-    # svc.export_svc would let that swap race request-path exports and
-    # land one session's artifacts in another client's folder.
-    global _WORKER_EXPORT_SVC
-    if _WORKER_EXPORT_SVC is None:
-        _WORKER_EXPORT_SVC = ExportService(svc.settings.recordings_dir)
-    _WORKER_EXPORT_SVC.export_all(
+    svc.export_svc.export_all(
         session, target_dir=folder, copy_audio=False, strict=False)
     logger.info(f"Auto-exported session {session_id} to {folder}")
     # Deliberately NOT writing exported_audio_paths back to the session
@@ -3712,10 +3776,6 @@ def _do_export_session(session_id: str, _copy_audio: bool) -> None:
     # enumerates the mirror subfolders) and sweeps them by
     # recorder-generated filename.
 
-
-# Worker-owned ExportService (see _do_export_session) — built lazily on
-# first export so it picks up the configured recordings_dir.
-_WORKER_EXPORT_SVC: Optional[ExportService] = None
 
 # Single background thread for all designated-folder / cloud-mirror
 # copies. THE INVARIANT (2026-07-09 Drive-stall incident): the record →
@@ -3754,6 +3814,15 @@ def _export_after_processing(session_id: str) -> None:
         logger.warning(
             f"Could not queue the export for {session_id} ({e}); "
             f"reconciliation will pick it up within a couple of minutes.")
+
+
+def _queue_hub_push(session_id: str) -> None:
+    """Queue a meeting for the Context Hub, which is sent what it lacks
+    of it. Never blocks or raises, and is right for any meeting: the
+    worker looks whether there is something to send, and where to."""
+    worker = getattr(svc, "hub_push_worker", None)
+    if worker is not None:
+        worker.enqueue(session_id)
 
 
 def _auto_export_to_client(session: Session, copy_audio: bool = False) -> None:
@@ -3856,9 +3925,8 @@ def _reset_shared_state_services() -> None:
     path in save_settings() (which re-migrates and reconstructs both
     services on a folder change).
     Deliberately narrower than that path's "Force reload"
-    (`svc.settings = None; svc.load_settings()`), which also tears down
-    SessionService / RecordingService / the export worker's view of
-    settings — right for a user-initiated Settings save, wrong here: this
+    (`svc.reload_settings()`), which also replaces SessionService and the
+    settings the recorder works with — right for a user-initiated Settings save, wrong here: this
     runs from a background sweep (and from POST /sessions/archive/sync)
     and must never risk disturbing an in-flight recording just because a
     config file synced in from another machine (field report 2026-08-07).
@@ -4121,6 +4189,8 @@ def _retag_sessions(session_ids: List[str], *, client=None, project=None) -> int
         if project is not None:
             session.project = project
         svc.session_svc.save(session)
+        if client:
+            _queue_hub_push(sid)
         done += 1
     return done
 

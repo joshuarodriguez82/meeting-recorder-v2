@@ -14,6 +14,7 @@ from services.hub_push_service import (
     HubTransient,
     parse_connection,
     resolve_scope_in,
+    CONNECTION_KEY,
     scope_key,
 )
 
@@ -220,7 +221,7 @@ async def hub_sync_scope(req: HubScopeRequest):
         # A client-level binding sends only meetings that no project-level
         # binding of the same client claims.
         scope, _ = resolve_scope_in(bindings, client, row_project)
-        if scope != target:
+        if scope not in (target, CONNECTION_KEY):
             continue
         worker.enqueue(row["session_id"])
         queued += 1

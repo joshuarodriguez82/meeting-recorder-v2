@@ -352,6 +352,7 @@ async def structured(session_id: str):
         raise HTTPException(status_code=400, detail=svc.no_ai())
     try:
         counts = await _extract_structured_and_save(session_id)
+        srv()._queue_hub_push(session_id)
         return {"ok": True, "counts": counts}
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))

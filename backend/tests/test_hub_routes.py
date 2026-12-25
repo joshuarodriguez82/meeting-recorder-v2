@@ -79,6 +79,19 @@ def test_client_binding_skips_meetings_a_project_binding_claims(tmp_path, monkey
     assert sorted(worker.queued) == ["s-beta", "s-none"]
 
 
+def test_the_connection_set_in_settings_covers_every_client(tmp_path, monkeypatch):
+    """It queued nothing: the scope of each meeting is the connection, and
+    was compared with that of the client."""
+    hub = _hub_svc(tmp_path, monkeypatch, [("acme", "")])
+    data = hub._read()
+    hub._write({hps.CONNECTION_KEY: data[hps.scope_key("acme", "")]})
+    monkeypatch.setattr(hub, "_token", lambda scope, binding: "t")
+    worker = _Worker()
+    _install(monkeypatch, hub, worker)
+    assert _sync("acme")["queued"] == 3
+    assert _sync("acme", "beta")["queued"] == 1
+
+
 def test_unbound_scope_is_refused(tmp_path, monkeypatch):
     worker = _Worker()
     _install(monkeypatch, _hub_svc(tmp_path, monkeypatch, [("acme", "beta")]), worker)

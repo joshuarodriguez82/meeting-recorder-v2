@@ -167,6 +167,10 @@ async def rename_client(client_name: str, req: ClientRenameRequest):
                 "documents_rekeyed": 0, "noop": True}
 
     def _do():
+        # First: a moved meeting is queued for the hub right away, and
+        # has to find the client's project under the new name.
+        if svc.hub_push_svc:
+            svc.hub_push_svc.client_renamed(plan.old, plan.new)
         source = svc.client_cfg_svc.get(plan.old)
         target = svc.client_cfg_svc.get(plan.new) if plan.is_merge else None
         if source is not None:
@@ -213,6 +217,8 @@ async def delete_client(client_name: str, untag_sessions: bool = False):
 
     def _do():
         svc.client_cfg_svc.delete(client_name)
+        if svc.hub_push_svc:
+            svc.hub_push_svc.client_deleted(client_name)
         return _retag_sessions(plan.session_ids, client="")
 
     untagged = await asyncio.to_thread(_do)

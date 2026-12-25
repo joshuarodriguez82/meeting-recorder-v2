@@ -111,7 +111,8 @@ def _save(monkeypatch, **fields):
 
     monkeypatch.setattr(server, "Settings", _FakeSettings)
     monkeypatch.setattr(server, "svc", SimpleNamespace(
-        recording_svc=None, settings=None))
+        recording_svc=None, settings=None, is_processing=False,
+        reload_settings=lambda: None))
     payload = server.SettingsDTO(**{**_REQUIRED, **fields})
     return asyncio.run(server.save_settings(payload))
 

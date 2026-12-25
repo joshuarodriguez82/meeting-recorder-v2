@@ -82,6 +82,11 @@ def finalize_slot(on_queued: Optional[Callable[[], None]] = None):
         _lock.release()
 
 
+def finalize_running() -> bool:
+    """Whether a recording is being finished right now."""
+    return _lock.locked()
+
+
 def below_normal_priority_kwargs() -> dict:
     """Extra ``subprocess.run`` kwargs that ask the OS scheduler to run
     the finalize child at below-normal CPU priority, so a live
