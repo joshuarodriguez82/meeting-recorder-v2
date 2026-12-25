@@ -34,16 +34,18 @@ import hashlib
 import itertools
 import json
 import re
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import secrets
+from services.hub_ledger import HubLedger, Sent, as_sent, nothing_sent
+from utils.atomic_io import write_text_atomic
 from utils.endpoint_guard import open_without_redirect
 from utils.logger import get_logger
 
@@ -60,7 +62,6 @@ _HTTP_TIMEOUT_S = 30
 _PULL_TIMEOUT_S = 2.5
 _CONTEXT_CACHE_TTL_S = 300.0
 _PULL_FAILURE_CACHE_TTL_S = 60.0
-_MAX_PUSHED_HISTORY = 500
 _MAX_TASKS_PER_SESSION = 20
 _MAX_MEMORIES_PER_SESSION = 10
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -150,6 +151,33 @@ def _item_fingerprint(text: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
 
+def _read_reply(resp: Any, rpc_id: int) -> str:
+    """The JSON of a hub reply.
+
+    MCP lets a server answer as an event stream, ``data:`` lines with the
+    reply in them, and the hub is told that this is fine. Read only up to
+    the reply: the stream may stay open after it."""
+    headers = getattr(resp, "headers", None)
+    kind = (headers.get("Content-Type") or "") if headers else ""
+    if "text/event-stream" not in kind.lower():
+        return resp.read().decode("utf-8", "replace")
+    last = ""
+    data: List[str] = []
+    for raw in itertools.chain(resp, [b""]):
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+        elif not line and data:
+            last, data = "\n".join(data), []
+            try:
+                message = json.loads(last)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and message.get("id") == rpc_id:
+                break
+    return last
+
+
 def _payload_fingerprint(args: Dict[str, Any]) -> str:
     """What a session record says, ignoring the order of its list fields,
     so items that only moved around do not count as a change."""
@@ -161,11 +189,21 @@ def _payload_fingerprint(args: Dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def clean_hub_url(url: str) -> str:
+    """The hub's address as it is kept: no slash at the end, and without
+    the ``/mcp`` that the hub shows for AI tools, which is added to every
+    request here."""
+    return (url or "").strip().rstrip("/").removesuffix("/mcp").rstrip("/")
+
+
 def _base_url_error(url: str) -> Optional[str]:
     if not url:
         return "no URL"
+    if any(ch.isspace() or not ch.isprintable() for ch in url):
+        return "must not contain spaces or line breaks"
     try:
         parsed = urllib.parse.urlsplit(url)
+        parsed.port  # noqa: B018 - raises when it is not a port number
     except ValueError:
         return "is not a valid URL"
     if parsed.scheme not in ("https", "http"):
@@ -186,14 +224,44 @@ def _norm_name(name: str) -> str:
 
 
 def _parse_projects(text: str) -> List[Tuple[str, str]]:
-    """(project id, name) for each active project line of list_projects."""
-    out: List[Tuple[str, str]] = []
+    """(project id, name) for each project line of list_projects: active
+    ones first, then paused, then archived."""
+    found: List[Tuple[int, str, str]] = []
     for line in (text or "").splitlines():
         m = _PROJECT_LINE_RE.match(line)
-        if m and m.group(3) == "active":
+        if m:
             name = _PRIVATE_NOTES_SUFFIX_RE.sub("", m.group(2)).strip()
-            out.append((m.group(1), name))
-    return out
+            found.append((
+                ("active", "paused", "archived").index(m.group(3)),
+                m.group(1), name))
+    found.sort(key=lambda row: row[0])
+    return [(pid, name) for _, pid, name in found]
+
+
+def _client_project(
+    conn: Dict[str, Any], client: str, name: str = ""
+) -> Optional[Dict[str, Any]]:
+    """The hub project the connection remembers for a client.
+
+    Kept by the client's name. 2.91 kept it by scope_key(), which is the
+    same for "Acme Corp", "Acme & Corp" and "Acme/Corp" and for any two
+    names without a Latin letter, so one client's meetings went to the
+    other's project. An entry of that kind counts unless it is named after
+    such another client."""
+    kept = conn.get("clientProjects")
+    if not isinstance(kept, dict):
+        return None
+    entry = kept.get(_norm_name(client))
+    if not isinstance(entry, dict):
+        entry = kept.get(scope_key(client))
+        if not isinstance(entry, dict):
+            return None
+        theirs = str(entry.get("projectName") or "")
+        names = {_norm_name(client), _norm_name(name)}
+        if (_norm_name(theirs) not in names
+                and scope_key(theirs) == scope_key(client)):
+            return None
+    return entry if str(entry.get("projectId") or "").strip() else None
 
 
 def _parse_workspaces(text: str, structured: Any) -> List[Dict[str, Any]]:
@@ -228,7 +296,7 @@ def parse_connection(text: str) -> Dict[str, str]:
     if not isinstance(blob, dict):
         raise ValueError("Context Hub connection block must be a JSON object")
 
-    hub_url = str(blob.get("hubUrl") or blob.get("hub_url") or "").strip().rstrip("/")
+    hub_url = clean_hub_url(str(blob.get("hubUrl") or blob.get("hub_url") or ""))
     workspace_id = str(blob.get("workspaceId") or blob.get("workspace_id") or "").strip()
     project_id = str(blob.get("projectId") or blob.get("project_id") or "").strip()
     token = str(blob.get("token") or "").strip()
@@ -362,6 +430,69 @@ def _build_session_payload(
     return args
 
 
+def _item_text(item: Any) -> str:
+    """What an action item or decision is told apart by."""
+    for name in ("text", "title", "decided"):
+        text = (getattr(item, name, "") or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _task_args(item: Any, sid: str, recorder_project: str) -> Dict[str, Any]:
+    owner = (getattr(item, "owner", "") or "").strip()
+    due = (getattr(item, "due", None) or "").strip()
+    args: Dict[str, Any] = {
+        "title": _item_text(item)[:200],
+        "status": "up_next",
+        "tags": ["meeting-action"],
+    }
+    about = [line for line, value in (
+        (f"Project: {recorder_project}", recorder_project),
+        (f"Owner: {owner}", owner),
+        (f"Source session: {sid}", sid),
+    ) if value]
+    if about:
+        args["description"] = "\n".join(about)
+    if due and _ISO_DATE_RE.match(due):
+        args["due_date"] = due
+    return args
+
+
+def _memory_args(dec: Any, sid: str, recorder_project: str) -> Dict[str, Any]:
+    title = (getattr(dec, "title", "") or "").strip()
+    decided = (getattr(dec, "decided", "") or "").strip()
+    rationale = (getattr(dec, "rationale", "") or "").strip()
+    body = "\n".join(p for p in (
+        decided, f"Rationale: {rationale}" if rationale else "") if p)
+    return {
+        "type": "decision",
+        "title": (title or decided)[:200],
+        "body": (body or title)[:4000],
+        "tags": ["meeting-decision"],
+    }
+
+
+def _context_key(scope: str, client: str) -> str:
+    """What pulled hub context is kept under."""
+    return f"{scope}:{_norm_name(client)}" if scope == CONNECTION_KEY else scope
+
+
+@dataclass(frozen=True)
+class _Target:
+    """Where a session's outcomes go."""
+    scope: str
+    binding: Dict[str, Any]
+    client: str
+    workspace_id: str
+    project_id: str
+    is_new: bool   # created for this push, so it holds nothing yet
+
+    @property
+    def ledger_key(self) -> str:
+        return f"{self.workspace_id}/{self.project_id}"
+
+
 class HubPushService:
     """Per-scope Context Hub bindings, outbound sync, and inbound context pull."""
 
@@ -380,22 +511,16 @@ class HubPushService:
         self._session_locks: Dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
         self._rpc_ids = itertools.count(1)
+        self._ledger = HubLedger(self._dir)
 
     def _session_lock(self, key: str) -> threading.Lock:
+        """One lock per meeting or client, kept for good: dropped while
+        somebody was about to take it, two pushes of one meeting ran at
+        once."""
         if not key:
             return threading.Lock()
         with self._session_locks_guard:
-            lock = self._session_locks.get(key)
-            if lock is None:
-                if len(self._session_locks) >= 256:
-                    for k in [
-                        k for k, lk in list(self._session_locks.items())
-                        if not lk.locked()
-                    ]:
-                        self._session_locks.pop(k, None)
-                lock = threading.Lock()
-                self._session_locks[key] = lock
-            return lock
+            return self._session_locks.setdefault(key, threading.Lock())
 
     # ── persistence ──────────────────────────────────────────────────
 
@@ -443,22 +568,8 @@ class HubPushService:
 
     def _write(self, data: Dict[str, Any]) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
-        tmp: Optional[Path] = None
-        try:
-            fd = tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=self._dir, delete=False, suffix=".tmp"
-            )
-            with fd as f:
-                tmp = Path(f.name)
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            tmp.replace(self._path)
-        except Exception:
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            raise
+        write_text_atomic(
+            self._path, json.dumps(data, ensure_ascii=False, indent=2))
 
     # ── bindings ─────────────────────────────────────────────────────
 
@@ -478,7 +589,7 @@ class HubPushService:
     ) -> Dict[str, Any]:
         if not (client_key or "").strip():
             raise ValueError("client is required")
-        hub_url = (hub_url or "").strip().rstrip("/")
+        hub_url = clean_hub_url(hub_url)
         err = _base_url_error(hub_url)
         if err:
             raise ValueError(f"hub_url {err}")
@@ -551,7 +662,7 @@ class HubPushService:
                 "broken_reason": "",
                 "last_push_at": None,
                 "last_push_result": None,
-                "pushed_sessions": existing_pushed[-_MAX_PUSHED_HISTORY:],
+                "pushed_sessions": existing_pushed,
                 "pushed_steps": existing_steps,
                 "pushed_items": existing_items,
             }
@@ -586,7 +697,7 @@ class HubPushService:
         ledgers (so nothing is sent twice) and their hub projects (so each
         client keeps the project it was bound to).
         """
-        hub_url = (hub_url or "").strip().rstrip("/")
+        hub_url = clean_hub_url(hub_url)
         err = _base_url_error(hub_url)
         if err:
             raise ValueError(f"Hub address {err}")
@@ -619,6 +730,8 @@ class HubPushService:
             )
             pushed = list(existing.get("pushed_sessions") or []) if same else []
             items = dict(existing.get("pushed_items") or {}) if same else {}
+            steps = dict(existing.get("pushed_steps") or {}) if same else {}
+            by_project: Dict[str, Dict[str, str]] = {}
             client_projects = (
                 dict(existing.get("clientProjects") or {}) if same else {}
             )
@@ -637,14 +750,26 @@ class HubPushService:
                         pushed.append(sid)
                 for sid, entry in (old.get("pushed_items") or {}).items():
                     items.setdefault(sid, entry)
-                client = (old.get("client") or "").strip()
-                if client and not (old.get("project") or "").strip():
-                    client_projects.setdefault(scope_key(client), {
-                        "projectId": (old.get("projectId") or "").strip(),
-                        "projectName": (old.get("projectName") or "").strip(),
-                    })
-            while len(items) > _MAX_PUSHED_HISTORY:
-                items.pop(next(iter(items)))
+                for sid, entry in (old.get("pushed_steps") or {}).items():
+                    steps.setdefault(sid, entry)
+                client = _norm_name(old.get("client") or "")
+                project_id_ = (old.get("projectId") or "").strip()
+                if not client or not project_id_:
+                    continue
+                entry = {
+                    "projectId": project_id_,
+                    "projectName": (old.get("projectName") or "").strip(),
+                }
+                if (old.get("project") or "").strip():
+                    by_project.setdefault(client, {})[project_id_] = entry
+                else:
+                    client_projects.setdefault(client, entry)
+            # A client bound only through its projects keeps its hub
+            # project when they all had the same one.
+            for client, entries in by_project.items():
+                if len(entries) == 1:
+                    client_projects.setdefault(
+                        client, next(iter(entries.values())))
             data[CONNECTION_KEY] = {
                 "hubUrl": hub_url,
                 "workspaceId": ws_id,
@@ -656,8 +781,9 @@ class HubPushService:
                 "broken_reason": "",
                 "last_push_at": existing.get("last_push_at") if same else None,
                 "last_push_result": existing.get("last_push_result") if same else None,
-                "pushed_sessions": pushed[-_MAX_PUSHED_HISTORY:],
+                "pushed_sessions": pushed,
                 "pushed_items": items,
+                "pushed_steps": steps,
                 "clientProjects": client_projects,
             }
             self._write(data)
@@ -751,7 +877,10 @@ class HubPushService:
         try:
             text = self._call_mcp_tool(
                 hub_url, token, "use_tool",
-                {"name": "list_projects", "arguments": {"workspace_id": workspace_id}},
+                # Paused and archived ones as well. Left out, a client whose
+                # project is paused got a second one of the same name.
+                {"name": "list_projects", "arguments": {
+                    "workspace_id": workspace_id, "include_archived": True}},
                 timeout_s=timeout_s, scope=scope,
             )
         except HubBindingBroken:
@@ -764,31 +893,63 @@ class HubPushService:
             raise ValueError(f"Could not list the workspace's projects: {e}")
         return _parse_projects(text)
 
+    def _edit_client_projects(self, change) -> None:
+        with self._lock:
+            data = self._read()
+            conn = data.get(CONNECTION_KEY)
+            if not isinstance(conn, dict):
+                return
+            before = dict(conn.get("clientProjects") or {})
+            after = dict(before)
+            change(after)
+            if after != before:
+                conn["clientProjects"] = after
+                self._write(data)
+
     def _remember_client_project(
         self, client: str, project_id: str, project_name: str
     ) -> None:
-        with self._lock:
-            data = self._read()
-            conn = data.get(CONNECTION_KEY)
-            if not isinstance(conn, dict):
-                return
-            cp = dict(conn.get("clientProjects") or {})
-            cp[scope_key(client)] = {
-                "projectId": project_id, "projectName": project_name,
-            }
-            conn["clientProjects"] = cp
-            self._write(data)
+        def change(kept: Dict[str, Any]) -> None:
+            kept[_norm_name(client)] = {
+                "projectId": project_id, "projectName": project_name}
+        self._edit_client_projects(change)
 
     def _forget_client_project(self, client: str) -> None:
         with self._lock:
-            data = self._read()
-            conn = data.get(CONNECTION_KEY)
-            if not isinstance(conn, dict):
-                return
-            cp = dict(conn.get("clientProjects") or {})
-            if cp.pop(scope_key(client), None) is not None:
-                conn["clientProjects"] = cp
-                self._write(data)
+            conn = self._read().get(CONNECTION_KEY)
+        if not isinstance(conn, dict):
+            return
+        entry = _client_project(conn, client, self._client_name(client))
+
+        def change(kept: Dict[str, Any]) -> None:
+            for key in [k for k, v in kept.items() if v == entry]:
+                del kept[key]
+        self._edit_client_projects(change)
+
+    def client_renamed(self, old: str, new: str) -> None:
+        """Keep a renamed client on the hub project it has. Merged into a
+        client that has one, its meetings go to that one."""
+        with self._lock:
+            conn = self._read().get(CONNECTION_KEY)
+        if not isinstance(conn, dict):
+            return
+        entry = _client_project(conn, old, old)
+        if entry is None:
+            return
+        has_own = _client_project(conn, new, new) not in (None, entry)
+
+        def change(kept: Dict[str, Any]) -> None:
+            for key in (_norm_name(old), scope_key(old)):
+                if kept.get(key) == entry:
+                    del kept[key]
+            if not has_own:
+                kept[_norm_name(new)] = entry
+        self._edit_client_projects(change)
+        self.clear_context_cache()
+
+    def client_deleted(self, client: str) -> None:
+        self._forget_client_project(client)
+        self.clear_context_cache()
 
     def _client_name(self, client: str, session_client: str = "") -> str:
         try:
@@ -807,23 +968,30 @@ class HubPushService:
         session_client: str = "",
         create: bool = True,
         timeout_s: float = _HTTP_TIMEOUT_S,
+        made: Optional[List[str]] = None,
     ) -> str:
         """The hub project a client's meetings go to: the one it used last,
-        else the workspace's active project with the client's name, else
-        (when create) a new project with that name."""
-        cached = (conn.get("clientProjects") or {}).get(scope_key(client))
-        if isinstance(cached, dict) and (cached.get("projectId") or "").strip():
-            return cached["projectId"].strip()
-        ws_id = (conn.get("workspaceId") or "").strip()
+        else the workspace's project with the client's name, else (when
+        create) a new project with that name, whose id is also put in
+        ``made``. "" when there is none."""
         name = self._client_name(client, session_client)
+        kept = _client_project(conn, client, name)
+        if kept:
+            return kept["projectId"].strip()
+        ws_id = (conn.get("workspaceId") or "").strip()
         scope = CONNECTION_KEY if create else None
-        with self._session_lock(f"client:{scope_key(client)}"):
+        lock = self._session_lock(f"client:{_norm_name(client)}")
+        # A push that is creating the project can take a while, and a
+        # prep brief or the live Co-Pilot does not wait for that.
+        if not lock.acquire(timeout=-1 if create else timeout_s):
+            return ""
+        try:
             # Another push may have resolved it while this one waited.
             with self._lock:
                 fresh = (self._read().get(CONNECTION_KEY) or {})
-            cached = (fresh.get("clientProjects") or {}).get(scope_key(client))
-            if isinstance(cached, dict) and (cached.get("projectId") or "").strip():
-                return cached["projectId"].strip()
+            kept = _client_project(fresh, client, name)
+            if kept:
+                return kept["projectId"].strip()
             want = _norm_name(name)
             for pid, pname in self._list_projects(
                 hub_url, token, ws_id, timeout_s=timeout_s, scope=scope
@@ -845,19 +1013,23 @@ class HubPushService:
                 }},
                 scope=CONNECTION_KEY,
             )
-            for pid, pname in self._list_projects(
-                hub_url, token, ws_id, scope=CONNECTION_KEY
-            ):
-                if _norm_name(pname) == want:
-                    self._remember_client_project(client, pid, pname)
-                    return pid
-            m = re.search(r"\bP-[1-9][0-9]*\b", reply or "")
-            if not m:
-                raise HubPermanent(
-                    f"Context Hub created no project named {name!r}"
-                )
-            self._remember_client_project(client, m.group(0), name)
-            return m.group(0)
+            pid = next(
+                (pid for pid, pname in self._list_projects(
+                    hub_url, token, ws_id, scope=CONNECTION_KEY)
+                 if _norm_name(pname) == want), "")
+            if not pid:
+                m = re.search(r"\bP-[1-9][0-9]*\b", reply or "")
+                if not m:
+                    raise HubPermanent(
+                        f"Context Hub created no project named {name!r}"
+                    )
+                pid = m.group(0)
+            self._remember_client_project(client, pid, name)
+            if made is not None:
+                made.append(pid)
+            return pid
+        finally:
+            lock.release()
 
     def _resolve_scope(
         self, client_key: str, project_key: str = ""
@@ -901,7 +1073,7 @@ class HubPushService:
         return bool(self._token(scope, binding))
 
     def _hub_address(self, binding: Dict[str, Any]) -> str:
-        return (binding.get("hubUrl") or self._get_hub_url() or "").strip().rstrip("/")
+        return clean_hub_url(binding.get("hubUrl") or self._get_hub_url() or "")
 
     def _token(self, scope: str, binding: Dict[str, Any]) -> str:
         """The binding's access token, if this machine has one for the
@@ -936,65 +1108,57 @@ class HubPushService:
                     pushed = list(b.get("pushed_sessions") or [])
                     if session_id not in pushed:
                         pushed.append(session_id)
-                    b["pushed_sessions"] = pushed[-_MAX_PUSHED_HISTORY:]
-                    # The legacy in-flight record is folded into
-                    # pushed_items by the push itself.
+                    b["pushed_sessions"] = pushed
+                    # Its ledger has taken over what an earlier build
+                    # noted here.
                     steps = dict(b.get("pushed_steps") or {})
                     steps.pop(session_id, None)
                     b["pushed_steps"] = steps
             self._write(data)
 
-    def _save_step_progress(
-        self, scope: str, session_id: str, progress: Dict[str, Any]
-    ) -> None:
-        """Persist what has been sent for one session after every call, and
-        keep it after the push completes. A retry after a 503 mid-push, a
-        forced re-sync and a re-processed meeting all read this ledger, so
-        none of them creates a second hub record for something already sent.
-        """
+    def _save_sent(self, target: "_Target", session_id: str, sent: Sent) -> None:
+        """Note what has been sent for one session, after every call. A
+        retry after a 503 mid-push, a forced re-sync and a re-processed
+        meeting all read this, so none of them creates a second hub record
+        for something already sent."""
         if not session_id:
             return
-        with self._lock:
-            data = self._read()
-            b = data.get(scope)
-            if not b:
-                return
-            items = dict(b.get("pushed_items") or {})
-            items.pop(session_id, None)  # re-insert: newest last
-            items[session_id] = {
-                "session": str(progress.get("session") or ""),
-                "tasks": [str(x) for x in progress.get("tasks") or []],
-                "memories": [str(x) for x in progress.get("memories") or []],
-            }
-            while len(items) > _MAX_PUSHED_HISTORY:
-                items.pop(next(iter(items)))
-            b["pushed_items"] = items
-            self._write(data)
+        try:
+            self._ledger.save(session_id, target.ledger_key, sent)
+        except (OSError, ValueError) as e:
+            # Not retried: without the note a retry sends everything again.
+            raise HubPermanent(
+                f"could not note what was sent for {session_id}: {e}") from e
 
-    @staticmethod
-    def _ledger_for(
-        binding: Dict[str, Any],
+    def _sent(
+        self,
+        target: "_Target",
         sid: str,
         *,
         session_fp: str,
         open_items: List[Any],
         decisions: List[Any],
-    ) -> Dict[str, Any]:
-        """What the hub already holds for this session.
+    ) -> Sent:
+        """What the hub project already holds for this session.
 
-        Read from ``pushed_items``. A session pushed by an earlier build
-        has no entry there: when it is listed in ``pushed_sessions`` every
-        current item is taken as already sent (the earlier build sent them
-        all and kept no per-item record), and an interrupted push's
-        ``pushed_steps`` entry is mapped onto the current items.
+        Read from the session's own ledger. Builds up to 2.91 kept one in
+        the bindings file (``pushed_items``), or only that the session was
+        sent (``pushed_sessions``: every current item is taken as sent),
+        or how far an interrupted push got (``pushed_steps``, mapped onto
+        the current items). None of those says to which project, so they
+        do not count for a project that was created just now.
         """
-        entry = (binding.get("pushed_items") or {}).get(sid) if sid else None
-        if isinstance(entry, dict):
-            return {
-                "session": str(entry.get("session") or ""),
-                "tasks": [str(x) for x in entry.get("tasks") or []],
-                "memories": [str(x) for x in entry.get("memories") or []],
-            }
+        if not sid:
+            return nothing_sent()
+        noted = self._ledger.sent(sid, target.ledger_key)
+        if noted is not None:
+            return noted
+        if target.is_new:
+            return nothing_sent()
+        binding = target.binding
+        entry = as_sent((binding.get("pushed_items") or {}).get(sid))
+        if entry is not None:
+            return entry
 
         task_fps = [_item_fingerprint(getattr(i, "text", "")) for i in open_items]
         mem_fps = [
@@ -1004,12 +1168,12 @@ class HubPushService:
             )
             for d in decisions
         ]
-        if sid and sid in (binding.get("pushed_sessions") or []):
+        if sid in (binding.get("pushed_sessions") or []):
             return {"session": session_fp, "tasks": task_fps, "memories": mem_fps}
 
-        steps = (binding.get("pushed_steps") or {}).get(sid) if sid else None
+        steps = (binding.get("pushed_steps") or {}).get(sid)
         if not isinstance(steps, dict):
-            return {"session": "", "tasks": [], "memories": []}
+            return nothing_sent()
 
         def _mapped(done: List[Any], fps: List[str], legacy: List[str]) -> List[str]:
             out: List[str] = []
@@ -1088,7 +1252,7 @@ class HubPushService:
         )
         try:
             with _open_url(req, timeout=timeout_s) as resp:
-                text = resp.read().decode("utf-8", "replace")
+                text = _read_reply(resp, rpc_id)
                 status = resp.status
         except urllib.error.HTTPError as e:
             status = e.code
@@ -1134,14 +1298,22 @@ class HubPushService:
 
         try:
             parsed = json.loads(text)
-        except json.JSONDecodeError as e:
+        except ValueError as e:
             raise HubTransient(f"Context Hub returned invalid JSON: {e}")
+        if not isinstance(parsed, dict):
+            raise HubTransient("Context Hub returned something other than a reply")
 
-        if isinstance(parsed.get("error"), dict):
-            msg = self._redact(str(parsed["error"].get("message") or parsed["error"]), token)
-            raise HubPermanent(f"Context Hub RPC error on {tool_name}: {msg[:300]}")
+        if parsed.get("error"):
+            error = parsed["error"]
+            message = error.get("message") if isinstance(error, dict) else None
+            msg = self._redact(str(message or error), token)[:300]
+            if scope:
+                self._record_result(scope, ok=False, note=f"hub error — {msg}")
+            raise HubPermanent(f"Context Hub RPC error on {tool_name}: {msg}")
 
-        result = parsed.get("result") or {}
+        result = parsed.get("result")
+        if not isinstance(result, dict):
+            raise HubTransient("Context Hub returned a reply without a result")
         content = result.get("content") or []
         reply_text = "\n".join(
             str(c.get("text") or "") for c in content if isinstance(c, dict)
@@ -1200,9 +1372,22 @@ class HubPushService:
     def _push_session_locked(
         self, session: Any, *, sid: str, force: bool
     ) -> Dict[str, Any]:
+        target = self._target(session)
+        try:
+            return self._send(session, target, sid=sid, force=force)
+        except HubPermanent:
+            # The client's project can have been deleted on the hub. Then
+            # there is a new one, which has nothing of the client yet.
+            if not self._project_is_gone(target):
+                raise
+            self._forget_client_project(target.client)
+            return self._send(
+                session, self._target(session), sid=sid, force=force)
+
+    def _target(self, session: Any) -> "_Target":
+        """Where a session goes."""
         client = (getattr(session, "client", "") or "").strip().lower()
         project = (getattr(session, "project", "") or "").strip().lower()
-
         scope, binding = self._resolve_scope(client, project)
         if not scope or not binding or not binding.get("enabled"):
             raise HubPermanent("no enabled Context Hub binding for this scope")
@@ -1210,100 +1395,116 @@ class HubPushService:
             raise HubBindingBroken(
                 binding.get("broken_reason") or "binding marked broken"
             )
-
-        ws_id = (binding.get("workspaceId") or "").strip()
-        is_conn = scope == CONNECTION_KEY
-        hub_url = ""
-        token = ""  # noqa: S105  # nosec B105 - filled from the keychain below
-
-        def _credentials() -> Tuple[str, str]:
-            url = self._hub_address(binding)
-            err = _base_url_error(url)
-            if err:
-                raise HubPermanent(f"Context Hub URL {err}")
-            tok = self._token(scope, binding)
-            if not tok:
-                raise HubPermanent(
-                    "no token on this device for this hub address: "
-                    "enter it in Settings, Context Hub"
-                )
-            return url, tok
-
-        if is_conn:
+        is_new = False
+        if scope == CONNECTION_KEY:
             # Every client shares the connection; the client picks the
             # hub project (named after it, created on first push).
-            cached = (binding.get("clientProjects") or {}).get(scope_key(client))
-            proj_id = (
-                (cached.get("projectId") or "").strip()
-                if isinstance(cached, dict) else ""
-            )
-            if not proj_id:
-                hub_url, token = _credentials()
+            name = self._client_name(client, getattr(session, "client", "") or "")
+            kept = _client_project(binding, client, name)
+            if kept:
+                proj_id = kept["projectId"].strip()
+            else:
+                hub_url, token = self._credentials(scope, binding)
+                made: List[str] = []
                 proj_id = self._project_for_client(
                     binding, hub_url, token, client,
                     session_client=getattr(session, "client", "") or "",
+                    made=made,
                 )
+                is_new = proj_id in made
         else:
             proj_id = (binding.get("projectId") or "").strip()
+        ws_id = (binding.get("workspaceId") or "").strip()
         if not ws_id or not proj_id:
             raise HubPermanent("Context Hub binding is missing workspaceId or projectId")
+        return _Target(scope, binding, client, ws_id, proj_id, is_new)
+
+    def _credentials(
+        self, scope: str, binding: Dict[str, Any]
+    ) -> Tuple[str, str]:
+        url = self._hub_address(binding)
+        err = _base_url_error(url)
+        if err:
+            raise HubPermanent(f"Context Hub URL {err}")
+        token = self._token(scope, binding)
+        if not token:
+            raise HubPermanent(
+                "no token on this device for this hub address: "
+                "enter it in Settings, Context Hub"
+            )
+        return url, token
+
+    def _project_is_gone(self, target: "_Target") -> bool:
+        """Whether the hub no longer has the project a client uses. False
+        when that cannot be found out."""
+        if target.scope != CONNECTION_KEY or target.is_new:
+            return False
+        try:
+            hub_url, token = self._credentials(target.scope, target.binding)
+            projects = self._list_projects(hub_url, token, target.workspace_id)
+        except (HubTransient, HubPermanent, HubBindingBroken, ValueError):
+            return False
+        return target.project_id not in {pid for pid, _ in projects}
+
+    def _send(
+        self, session: Any, target: "_Target", *, sid: str, force: bool
+    ) -> Dict[str, Any]:
         # The hub project is the client, so the recorder project it was
         # filed under travels with the record.
         recorder_project = (
-            (getattr(session, "project", "") or "").strip() if is_conn else ""
+            (getattr(session, "project", "") or "").strip()
+            if target.scope == CONNECTION_KEY else ""
         )
-
         open_items = [
             item for item in (getattr(session, "action_items_struct", None) or [])
             if (getattr(item, "status", "open") or "open").lower() == "open"
             and (getattr(item, "text", "") or "").strip()
         ][:_MAX_TASKS_PER_SESSION]
-        valid_decs = [
+        decisions = [
             dec for dec in (getattr(session, "decisions_struct", None) or [])
             if (getattr(dec, "title", "") or "").strip()
             or (getattr(dec, "decided", "") or "").strip()
         ][:_MAX_MEMORIES_PER_SESSION]
 
-        session_args = _build_session_payload(session, ws_id, proj_id)
+        session_args = _build_session_payload(
+            session, target.workspace_id, target.project_id)
         if recorder_project:
             session_args["goal"] = (
                 f"Meeting ({recorder_project}): "
                 + session_args["goal"].removeprefix("Meeting: ")
             )[:500]
         session_fp = _payload_fingerprint(session_args)
-        progress = self._ledger_for(
-            binding, sid,
-            session_fp=session_fp, open_items=open_items, decisions=valid_decs,
+        sent = self._sent(
+            target, sid,
+            session_fp=session_fp, open_items=open_items, decisions=decisions,
         )
 
         # The session record goes once. A forced sync sends it again only
         # when what it would say has changed (the meeting was re-processed);
         # an automatic push never re-records a meeting the hub already has.
-        send_session = not progress["session"] or (
-            force and progress["session"] != session_fp
+        send_session = not sent["session"] or (
+            force and sent["session"] != session_fp
         )
-        new_tasks = []
-        seen = set(progress["tasks"])
-        for item in open_items:
-            fp = _item_fingerprint(getattr(item, "text", ""))
-            if fp not in seen:
-                seen.add(fp)
-                new_tasks.append((fp, item))
-        new_decs = []
-        seen = set(progress["memories"])
-        for dec in valid_decs:
-            fp = _item_fingerprint(
-                (getattr(dec, "title", "") or "").strip()
-                or (getattr(dec, "decided", "") or "")
-            )
-            if fp not in seen:
-                seen.add(fp)
-                new_decs.append((fp, dec))
+        new: List[Tuple[str, str, str, Dict[str, Any]]] = []
+        for key, tool, items, args_for in (
+            ("tasks", "create_task", open_items, _task_args),
+            ("memories", "save_memory", decisions, _memory_args),
+        ):
+            seen = set(sent[key])
+            for item in items:
+                fp = _item_fingerprint(_item_text(item))
+                if fp not in seen:
+                    seen.add(fp)
+                    new.append((key, tool, fp, {
+                        "workspace_id": target.workspace_id,
+                        "project_id": target.project_id,
+                        **args_for(item, sid, recorder_project),
+                    }))
 
-        if not (send_session or new_tasks or new_decs):
-            # Nothing the hub lacks. Record the migrated ledger so the next
+        if not (send_session or new):
+            # Nothing the hub lacks. Note the migrated ledger so the next
             # push does not have to work it out again.
-            self._save_step_progress(scope, sid, progress)
+            self._save_sent(target, sid, sent)
             return {
                 "skipped": True,
                 "reason": "already_pushed",
@@ -1311,89 +1512,52 @@ class HubPushService:
                 "session_pushed": False,
                 "tasks_created": 0,
                 "memories_created": 0,
+                "refused": 0,
             }
 
-        if not token:
-            hub_url, token = _credentials()
-
-        session_pushed = False
+        hub_url, token = self._credentials(target.scope, target.binding)
         if send_session:
+            self._call_mcp_tool(
+                hub_url, token, "record_session", session_args,
+                scope=target.scope,
+            )
+            sent["session"] = session_fp
+            self._save_sent(target, sid, sent)
+
+        created = {"tasks": 0, "memories": 0}
+        refusals: List[HubPermanent] = []
+        for key, tool, fp, args in new:
             try:
-                self._call_mcp_tool(
-                    hub_url, token, "record_session", session_args, scope=scope
-                )
-            except HubPermanent:
-                # The client's project may have been deleted or archived
-                # on the hub: look it up afresh on the retry.
-                if is_conn:
-                    self._forget_client_project(client)
-                raise
-            progress["session"] = session_fp
-            session_pushed = True
-            self._save_step_progress(scope, sid, progress)
-
-        tasks_created = 0
-        for fp, item in new_tasks:
-            title = (getattr(item, "text", "") or "").strip()
-            owner = (getattr(item, "owner", "") or "").strip()
-            due = (getattr(item, "due", None) or "").strip()
-            task_args: Dict[str, Any] = {
-                "workspace_id": ws_id,
-                "project_id": proj_id,
-                "title": title[:200],
-                "status": "up_next",
-                "tags": ["meeting-action"],
-            }
-            desc_parts = []
-            if recorder_project:
-                desc_parts.append(f"Project: {recorder_project}")
-            if owner:
-                desc_parts.append(f"Owner: {owner}")
-            if sid:
-                desc_parts.append(f"Source session: {sid}")
-            if desc_parts:
-                task_args["description"] = "\n".join(desc_parts)
-            if due and _ISO_DATE_RE.match(due):
-                task_args["due_date"] = due
-            self._call_mcp_tool(hub_url, token, "create_task", task_args, scope=scope)
-            progress["tasks"].append(fp)
-            tasks_created += 1
-            self._save_step_progress(scope, sid, progress)
-
-        memories_created = 0
-        for fp, dec in new_decs:
-            title = (getattr(dec, "title", "") or "").strip()
-            decided = (getattr(dec, "decided", "") or "").strip()
-            rationale = (getattr(dec, "rationale", "") or "").strip()
-            body_parts = [p for p in (decided, f"Rationale: {rationale}" if rationale else "") if p]
-            body = "\n".join(body_parts) or title
-            mem_args: Dict[str, Any] = {
-                "workspace_id": ws_id,
-                "project_id": proj_id,
-                "type": "decision",
-                "title": (title or decided)[:200],
-                "body": body[:4000],
-                "tags": ["meeting-decision"],
-            }
-            self._call_mcp_tool(hub_url, token, "save_memory", mem_args, scope=scope)
-            progress["memories"].append(fp)
-            memories_created += 1
-            self._save_step_progress(scope, sid, progress)
+                self._call_mcp_tool(hub_url, token, tool, args, scope=target.scope)
+            except HubPermanent as e:
+                # One item the hub does not take is no reason to keep the
+                # others from it. It is tried again with the next push.
+                refusals.append(e)
+                continue
+            sent[key].append(fp)
+            created[key] += 1
+            self._save_sent(target, sid, sent)
+        if refusals and len(refusals) == len(new) and not send_session:
+            raise refusals[0]
 
         note = (
-            f"ok: session={sid} tasks={tasks_created} memories={memories_created}"
+            f"ok: session={sid} tasks={created['tasks']} "
+            f"memories={created['memories']}"
         )
-        self._record_result(scope, ok=True, note=note, session_id=sid or None)
+        if refusals:
+            note = (f"{len(refusals)} of {len(new)} items refused by the hub: "
+                    f"{refusals[0]}")
+        self._record_result(target.scope, ok=True, note=note, session_id=sid or None)
         with self._ctx_lock:
-            self._ctx_cache.pop(scope, None)
-            self._ctx_cache.pop(f"{scope}:{scope_key(client)}", None)
-        logger.info(f"context hub push {scope}: {note}")
+            self._ctx_cache.pop(_context_key(target.scope, target.client), None)
+        logger.info(f"context hub push {target.scope}: {note}")
         return {
             "skipped": False,
             "session_id": sid,
-            "session_pushed": session_pushed,
-            "tasks_created": tasks_created,
-            "memories_created": memories_created,
+            "session_pushed": send_session,
+            "tasks_created": created["tasks"],
+            "memories_created": created["memories"],
+            "refused": len(refusals),
         }
 
     # ── inbound pull ─────────────────────────────────────────────────
@@ -1425,9 +1589,7 @@ class HubPushService:
         if not token:
             return ""
 
-        cache_key = (
-            f"{scope}:{scope_key(client_key)}" if scope == CONNECTION_KEY else scope
-        )
+        cache_key = _context_key(scope, client_key)
         now = time.monotonic()
         with self._ctx_lock:
             cached = self._ctx_cache.get(cache_key)
@@ -1466,6 +1628,12 @@ class HubPushService:
             )
         except Exception as e:
             logger.debug(f"Context Hub pull_project_context failed for {scope}: {e}")
+            if isinstance(e, HubPermanent) and scope == CONNECTION_KEY:
+                # A project deleted on the hub is looked up by name again.
+                client = (client_key or "").strip().lower()
+                if self._project_is_gone(_Target(
+                        scope, binding, client, ws_id, proj_id, False)):
+                    self._forget_client_project(client)
             with self._ctx_lock:
                 self._ctx_cache[cache_key] = (now, _PULL_FAILURE_CACHE_TTL_S, "")
             return ""

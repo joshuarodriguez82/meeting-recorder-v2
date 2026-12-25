@@ -148,7 +148,8 @@ def test_new_decision_after_reprocess_is_sent_once(svc, calls):
 def test_ledger_survives_success_and_rebind_to_same_target(svc, calls):
     session = _sample_session()
     svc.push_session(session)
-    entry = _binding(svc)["pushed_items"]["SESS0001"]
+    [entry] = json.loads(
+        (svc._dir / "session_SESS0001.hub.json").read_text()).values()
     assert entry["session"] and len(entry["tasks"]) == 1 and len(entry["memories"]) == 1
 
     svc.bind(
@@ -206,3 +207,64 @@ def test_nothing_new_needs_no_token_on_this_device(svc, calls, monkeypatch):
     calls.clear()
     assert svc.push_session(session)["skipped"] is True
     assert calls == []
+
+
+def test_every_meeting_of_a_large_library_is_sent_once(svc, calls):
+    """The notes of all meetings were in one list of 500. Sending 501
+    dropped the first, and the second round sent every one again."""
+    sessions = [_sample_session(f"S{i:04}") for i in range(503)]
+    for session in sessions:
+        session.action_items_struct = []
+        session.decisions_struct = []
+        svc.push_session(session)
+    assert len(calls) == 503
+    calls.clear()
+    assert all(svc.push_session(s, force=True)["skipped"] for s in sessions)
+    assert calls == []
+    [entry] = svc.bindings_with_token_state().values()
+    assert entry["pushed_count"] == 503
+
+
+def test_one_refused_item_does_not_keep_the_others(svc, monkeypatch):
+    from test_hub_push import _rpc_tool_error
+    session = _sample_session()
+    session.action_items_struct = [
+        ActionItem(text=text, owner="", status="open")
+        for text in ("First", "Refused", "Third")]
+
+    def hub(req, payload):
+        if payload["params"]["arguments"].get("title") == "Refused":
+            return _rpc_tool_error("title is not allowed")
+        return _hub(req, payload)
+    calls = _patch_http(monkeypatch, hub)
+    result = svc.push_session(session)
+    assert (result["tasks_created"], result["memories_created"],
+            result["refused"]) == (2, 1, 1)
+    assert "1 of 4 items refused" in _binding(svc)["last_push_result"]
+
+    calls.clear()
+    with pytest.raises(hps.HubPermanent, match="not allowed"):
+        svc.push_session(session)
+    assert _names(calls) == ["create_task"], "only the refused one is tried again"
+
+
+def test_an_unreadable_note_does_not_send_everything_again(svc, calls):
+    session = _sample_session()
+    svc.push_session(session)
+    (svc._dir / "session_SESS0001.hub.json").write_text("{ cut off")
+    calls.clear()
+    assert svc.push_session(session, force=True)["skipped"] is True
+    assert calls == []
+
+
+def test_the_note_goes_with_the_meeting(svc, calls, tmp_path):
+    from services.session_service import SessionService
+    session = _sample_session()
+    svc.push_session(session)
+    note = tmp_path / "session_SESS0001.hub.json"
+    assert note.exists()
+    library = SessionService(str(tmp_path))
+    assert library.list_sessions() == [], "it is not a session itself"
+    library.save(session)
+    library.delete("SESS0001")
+    assert not note.exists()
