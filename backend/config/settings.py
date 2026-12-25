@@ -12,14 +12,24 @@ user's profile:
   Linux:   $XDG_CONFIG_HOME/MeetingRecorder (or ~/.config/MeetingRecorder)
 """
 
+import dataclasses
+import inspect
+import logging
 import os
+import re
 import stat
 import sys
+import tempfile
+import unicodedata
 from pathlib import Path
 from dataclasses import dataclass
 from dotenv import dotenv_values, load_dotenv
 
+from utils.atomic_io import replace_with_retry
+
 from . import secrets as _secrets
+
+logger = logging.getLogger(__name__)
 
 
 def _user_data_dir() -> Path:
@@ -53,14 +63,35 @@ def _user_data_dir() -> Path:
         base = os.getenv("XDG_CONFIG_HOME") or str(Path.home() / ".config")
         d = Path(base) / "MeetingRecorder"
     d.mkdir(parents=True, exist_ok=True)
+    # Transcripts, recordings and logs, not only the keys. A folder named
+    # by MEETING_RECORDER_DATA_DIR (above) is the user's to arrange.
+    _restrict_to_owner(d, 0o700)
     return d
+
+
+def _restrict_to_owner(path: Path, mode: int = 0o600) -> None:
+    """Take group and other access off an existing file or folder.
+
+    An install from before the owner-only write has a 0644 config.env
+    and keeps it until the next settings save, which may never come.
+    Best-effort and silent: one that is missing, or that cannot be
+    changed, is left as it is.
+    """
+    if os.name == "nt":
+        return
+    try:
+        if stat.S_IMODE(os.stat(path).st_mode) & 0o077:
+            os.chmod(path, mode)
+    except OSError:  # nosec B110 - best-effort; a missing or foreign file is left alone
+        pass
 
 
 USER_DATA_DIR = _user_data_dir()
 ENV_PATH = USER_DATA_DIR / "config.env"
-#: The dev-fallback copy next to the backend source tree, mirrored on
-#: every save. A module constant so a test can redirect it: the suite
-#: once wrote its throwaway settings here and over the real ENV_PATH.
+#: Next to the backend source tree: a developer's own settings, and
+#: where a save goes when ENV_PATH cannot be written. A module constant
+#: so a test can redirect it: the suite once wrote its throwaway
+#: settings here and over the real ENV_PATH.
 DEV_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 
@@ -70,48 +101,70 @@ def _write_owner_only(path: Path, content: str) -> None:
     config.env holds API keys in plain text. ``Path.write_text`` creates
     a file with whatever the process umask leaves, 0644 on a default
     macOS or Linux desktop, which every other account on the machine
-    can read. The mode is set when the file is created, and again on
-    the open descriptor: the creation mode does nothing for a file that
-    already exists.
+    can read.
 
-    On Windows the mode argument only controls the read-only flag;
-    access there comes from the ACL the file inherits from the user's
-    profile directory.
+    ``mkstemp`` makes a new 0600 file under a name nobody can predict,
+    and the rename carries that mode to ``path``. So the keys never go
+    into a file, or through a link, that was put there beforehand, and
+    a crash half-way leaves the old settings.
+
+    On Windows access comes from the ACL the file inherits from the
+    user's profile directory.
     """
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        if hasattr(os, "fchmod"):
-            try:
-                os.fchmod(fd, 0o600)
-            except OSError:  # nosec B110 - see below; the write must still happen
-                # A filesystem without POSIX modes (some network and
-                # FAT mounts). Losing the settings would be worse than
-                # keeping the mode the mount gave the file.
-                pass
-        fh = os.fdopen(fd, "w", encoding="utf-8")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        replace_with_retry(tmp, path)
     except BaseException:
-        os.close(fd)
+        Path(tmp).unlink(missing_ok=True)
         raise
-    with fh:
-        fh.write(content)
 
 
-def _restrict_to_owner(path: Path) -> None:
-    """Take group and other access off an existing secrets file.
+class SettingsNotSaved(Exception):
+    """The settings could not be written anywhere. The message is for
+    the person who pressed Save."""
 
-    An install from before the owner-only write has a 0644 config.env
-    and keeps it until the next settings save, which may never come.
-    Best-effort and silent: a file that is missing, or that cannot be
-    changed, is left as it is.
+
+def not_one_line(values: dict) -> list[str]:
+    """The settings in ``values`` whose text spans lines or holds other
+    control characters. config.env is one ``KEY=value`` per line, so
+    such a value could start another setting. Space around a value does
+    not count: a pasted key often ends in a line break.
+
+    The Co-Pilot context is the one setting that may have lines."""
+    return [name for name, value in values.items()
+            if isinstance(value, str) and name != "copilot_custom_context"
+            and _one_line(value) != value.strip()]
+
+
+def _one_line(value: str) -> str:
+    """``value`` without line breaks and control characters, and without
+    space around it."""
+    return "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") and ch != "\t"
+        else ch
+        for ch in value or "").strip()
+
+
+def _env_text(value: str) -> str:
+    """``value`` as it has to stand after ``KEY=`` to be read back as
+    itself, and to leave the lines after it alone.
+
+    Plain when that works, as in every config.env so far. An opening
+    quote would run on to the next quote in the file, taking the
+    settings in between with it, and `` #`` starts a comment; such a
+    value is quoted.
     """
-    if os.name == "nt":
-        return
-    try:
-        mode = stat.S_IMODE(os.stat(path).st_mode)
-        if mode & 0o077:
-            os.chmod(path, 0o600)
-    except OSError:  # nosec B110 - best-effort; a missing or foreign file is left alone
-        pass
+    text = _one_line(value)
+    if text[:1] not in ("'", '"') and not re.search(r"\s#", text):
+        return text
+    # Older dotenv versions read a backslash before the closing quote as
+    # part of an escaped quote. At the end it is only ever a separator.
+    text = text.rstrip("\\")
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 def _resolve_env_path() -> Path:
@@ -719,18 +772,30 @@ class Settings:
 
     @staticmethod
     def _write_env_file(target: Path, content: str) -> bool:
-        """Atomic-ish write of config.env to `target`, readable by its
-        owner only. Returns True on success."""
+        """Write config.env to ``target``, readable by its owner only.
+        Returns True on success."""
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(target.suffix + ".tmp")
-            # The rename carries the temp file's mode to the target, so
-            # the temp file is the one that has to be owner-only.
-            _write_owner_only(tmp, content)
-            tmp.replace(target)
+            _write_owner_only(target, content)
+            # What an interrupted save of an older version left: keys, in
+            # a file that may be readable by everyone.
+            target.with_suffix(target.suffix + ".tmp").unlink(missing_ok=True)
             return True
-        except Exception:
+        except Exception as e:
+            logger.error("Settings could not be written to %s: %s: %s",
+                         target.name, type(e).__name__, e)
             return False
+
+    def saved_with(self, **changes) -> "Settings":
+        """Save these settings with ``changes`` applied, and return the
+        result. Every other setting is carried over by name, so a new
+        one cannot be forgotten and reset by a save that is about
+        something else."""
+        new = dataclasses.replace(self, **changes)
+        Settings.save_to_env(**{
+            name: getattr(new, name)
+            for name in inspect.signature(Settings.save_to_env).parameters})
+        return new
 
     @staticmethod
     def save_to_env(
@@ -833,26 +898,28 @@ class Settings:
         # blank the file on success — config.env stays authoritative so
         # the key survives the keychain entry becoming unreadable across
         # an upgrade / re-sign / different-user context.
-        _secrets.set_secret("ANTHROPIC_API_KEY", anthropic_api_key)
-        _secrets.set_secret("HF_TOKEN", hf_token)
-        _secrets.set_secret("OPENAI_API_KEY", openai_api_key)
-        _secrets.set_secret("LIVE_OPENAI_API_KEY", live_openai_api_key)
-        _secrets.set_secret("LIVE_ANTHROPIC_API_KEY", live_anthropic_api_key)
-        env_anthropic = anthropic_api_key
-        env_hf        = hf_token
-        env_openai    = openai_api_key
-        env_live_openai_api_key    = live_openai_api_key
-        env_live_anthropic_api_key = live_anthropic_api_key
-
+        _secrets.set_secret("ANTHROPIC_API_KEY", _one_line(anthropic_api_key))
+        _secrets.set_secret("HF_TOKEN", _one_line(hf_token))
+        _secrets.set_secret("OPENAI_API_KEY", _one_line(openai_api_key))
+        _secrets.set_secret("LIVE_OPENAI_API_KEY",
+                            _one_line(live_openai_api_key))
+        _secrets.set_secret("LIVE_ANTHROPIC_API_KEY",
+                            _one_line(live_anthropic_api_key))
+        t = _env_text
+        # Newlines in copilot_custom_context would break the .env line
+        # format — escape them to literal \\n so the value round-trips
+        # cleanly through dotenv. from_env unescapes on read.
+        context = (copilot_custom_context or "").replace(
+            "\r", "").replace("\n", "\\n")
         content = (
-            f"ANTHROPIC_API_KEY={env_anthropic}\n"
-            f"HF_TOKEN={env_hf}\n"
-            f"WHISPER_MODEL={whisper_model}\n"
+            f"ANTHROPIC_API_KEY={t(anthropic_api_key)}\n"
+            f"HF_TOKEN={t(hf_token)}\n"
+            f"WHISPER_MODEL={t(whisper_model)}\n"
             f"WHISPER_LANGUAGE={_normalize_language(whisper_language)}\n"
             f"MAX_SPEAKERS={max_speakers}\n"
-            f"RECORDINGS_DIR={recordings_dir}\n"
-            f"EMAIL_TO={email_to}\n"
-            f"CLAUDE_MODEL={claude_model}\n"
+            f"RECORDINGS_DIR={t(recordings_dir)}\n"
+            f"EMAIL_TO={t(email_to)}\n"
+            f"CLAUDE_MODEL={t(claude_model)}\n"
             f"NOTIFY_MINUTES_BEFORE={notify_minutes_before}\n"
             f"AUTO_PROCESS_AFTER_STOP={'true' if auto_process_after_stop else 'false'}\n"
             f"LAUNCH_ON_STARTUP={'true' if launch_on_startup else 'false'}\n"
@@ -862,9 +929,9 @@ class Settings:
             f"RETENTION_UNPROCESSED_DAYS={retention_unprocessed_days}\n"
             f"AUTO_INDEX_KNOWLEDGE={auto_index_knowledge}\n"
             f"AUTO_INDEX_INTERVAL_MINUTES={auto_index_interval_minutes}\n"
-            f"AI_PROVIDER={ai_provider}\n"
-            f"OPENAI_API_KEY={env_openai}\n"
-            f"OPENAI_BASE_URL={openai_base_url}\n"
+            f"AI_PROVIDER={t(ai_provider)}\n"
+            f"OPENAI_API_KEY={t(openai_api_key)}\n"
+            f"OPENAI_BASE_URL={t(openai_base_url)}\n"
             f"LIVE_TRANSCRIPTION_ENABLED={'true' if live_transcription_enabled else 'false'}\n"
             f"AUTO_SCREENSHOT_INTERVAL_MINUTES={int(auto_screenshot_interval_minutes)}\n"
             f"SILENCE_WARN_MIN={silence_warn_min}\n"
@@ -874,32 +941,29 @@ class Settings:
             f"HARD_CAP_HOURS={hard_cap_hours}\n"
             f"AUTO_RECORD_ENABLED={'true' if auto_record_enabled else 'false'}\n"
             f"LIVE_COPILOT_ENABLED={'true' if live_copilot_enabled else 'false'}\n"
-            f"LIVE_AI_PROVIDER={live_ai_provider}\n"
-            f"LIVE_CLAUDE_MODEL={live_claude_model}\n"
-            f"LIVE_OPENAI_API_KEY={env_live_openai_api_key}\n"
-            f"LIVE_OPENAI_BASE_URL={live_openai_base_url}\n"
-            f"PORTAL_URL={portal_url}\n"
-            f"LIVE_ANTHROPIC_API_KEY={env_live_anthropic_api_key}\n"
-            f"LIVE_COPILOT_MODE={live_copilot_mode}\n"
-            f"LIVE_COPILOT_MEETING_TYPE={live_copilot_meeting_type}\n"
+            f"LIVE_AI_PROVIDER={t(live_ai_provider)}\n"
+            f"LIVE_CLAUDE_MODEL={t(live_claude_model)}\n"
+            f"LIVE_OPENAI_API_KEY={t(live_openai_api_key)}\n"
+            f"LIVE_OPENAI_BASE_URL={t(live_openai_base_url)}\n"
+            f"PORTAL_URL={t(portal_url)}\n"
+            f"LIVE_ANTHROPIC_API_KEY={t(live_anthropic_api_key)}\n"
+            f"LIVE_COPILOT_MODE={t(live_copilot_mode)}\n"
+            f"LIVE_COPILOT_MEETING_TYPE={t(live_copilot_meeting_type)}\n"
             f"LIVE_COPILOT_WIDE_INTERVAL_SEC={live_copilot_wide_interval_sec}\n"
             f"LIVE_COPILOT_HOT_INTERVAL_SEC={live_copilot_hot_interval_sec}\n"
-            # Newlines in copilot_custom_context would break the .env line
-            # format — escape them to literal \n so the value round-trips
-            # cleanly through dotenv. from_env unescapes on read.
-            f"COPILOT_CUSTOM_CONTEXT={(copilot_custom_context or '').replace(chr(10), '\\n').replace(chr(13), '')}\n"
+            f"COPILOT_CUSTOM_CONTEXT={t(context)}\n"
             f"TODAY_VIEW_ENABLED={'true' if today_view_enabled else 'false'}\n"
             f"AUTO_PREP_BRIEF_ENABLED={'true' if auto_prep_brief_enabled else 'false'}\n"
             f"AUTO_PREP_BRIEF_LEAD_MIN={auto_prep_brief_lead_min}\n"
-            f"CLOUD_MIRROR_DIR={cloud_mirror_dir}\n"
-            f"SESSION_ARCHIVE_DIR={session_archive_dir}\n"
+            f"CLOUD_MIRROR_DIR={t(cloud_mirror_dir)}\n"
+            f"SESSION_ARCHIVE_DIR={t(session_archive_dir)}\n"
             f"LIVE_VAD_ENABLED={'true' if live_vad_enabled else 'false'}\n"
             f"LIVE_SPEAKER_SPLIT_ENABLED={'true' if live_speaker_split_enabled else 'false'}\n"
             # Not validated on write — from_env normalizes any garbage
             # value back to "auto" on read (see _normalize_diarization_device
             # above), so a bad value here is self-healing rather than a
             # crash risk.
-            f"DIARIZATION_DEVICE={diarization_device}\n"
+            f"DIARIZATION_DEVICE={t(diarization_device)}\n"
             f"AUDIO_MIX_FORMAT_LOOKUP_ENABLED="
             f"{'true' if audio_mix_format_lookup_enabled else 'false'}\n"
             f"ECHO_CANCELLATION_ENABLED="
@@ -910,15 +974,34 @@ class Settings:
             # Not validated on write — from_env normalizes any garbage
             # value back to "auto" on read (see _normalize_calendar_source
             # above), matching diarization_device's self-healing pattern.
-            f"CALENDAR_SOURCE={calendar_source}\n"
+            f"CALENDAR_SOURCE={t(calendar_source)}\n"
         )
-        # Write to the canonical LOCALAPPDATA location first. In rare cases
-        # a Tauri-spawned Python child cannot open files under LOCALAPPDATA
-        # (OneDrive KFM, filter drivers, some AV products — CreateFileW
-        # returns ERROR_FILE_NOT_FOUND on files that exist from the user's
-        # shell view). Mirror the write to the backend/ .env dev fallback
-        # so the next backend spawn still finds the settings via
-        # _resolve_env_path() even when the canonical path is unreachable
-        # from the child process.
-        Settings._write_env_file(ENV_PATH, content)
-        Settings._write_env_file(DEV_ENV_PATH, content)
+        # In rare cases a Tauri-spawned Python child cannot open files under
+        # LOCALAPPDATA (OneDrive KFM, filter drivers, some AV products —
+        # CreateFileW returns ERROR_FILE_NOT_FOUND on files that exist from
+        # the user's shell view). Then, and only then, the settings go next
+        # to the backend source, where _resolve_env_path() also looks: it
+        # is one more plain-text copy of every key.
+        if Settings._write_env_file(ENV_PATH, content) and ENV_PATH.exists():
+            _remove_old_mirror()
+            return
+        # With config.env still there, only the old settings would ever be
+        # read again, and the save would look as if it had worked.
+        if (ENV_PATH.exists()
+                or not Settings._write_env_file(DEV_ENV_PATH, content)):
+            raise SettingsNotSaved(
+                f"The settings could not be saved to {ENV_PATH.parent}. "
+                "Check that the folder exists, is writable, and that the "
+                "disk is not full.")
+
+
+def _remove_old_mirror() -> None:
+    """Every save used to write a second copy of the settings, keys
+    included, into the unpacked backend beside config.env. Only that one
+    is removed: outside the data folder, ``.env`` is a developer's own
+    file."""
+    try:
+        if DEV_ENV_PATH.is_relative_to(USER_DATA_DIR):
+            DEV_ENV_PATH.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning("Could not remove the old settings copy: %s", e)

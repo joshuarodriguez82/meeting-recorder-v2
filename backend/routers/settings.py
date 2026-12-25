@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from config.settings import not_one_line
 from routers import RouteTable, srv
 from utils.endpoint_guard import llm_base_url_error
 
@@ -256,6 +257,14 @@ async def save_settings(payload: SettingsDTO):
                 "track of where it's writing and the audio can't be "
                 "finalized cleanly."
             ),
+        )
+
+    broken = not_one_line(payload.model_dump())
+    if broken:
+        raise HTTPException(
+            status_code=400,
+            detail=("These settings must be a single line of text: "
+                    + ", ".join(n.replace("_", " ") for n in broken) + "."),
         )
 
     # A base URL decides where transcript text and the stored key for
