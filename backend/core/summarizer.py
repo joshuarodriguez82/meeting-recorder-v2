@@ -336,6 +336,15 @@ def _flag_truncation(text: str, truncated: bool, limit: int, model: str,
 _FORMAT_REFUSED = frozenset({400, 404, 415, 422, 501})
 
 
+class NoAnswer(RuntimeError):
+    """A reply without an answer. ``status_code`` is the error it carries,
+    so that it is handled like the same error sent as a status."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def _first_choice(resp, model: str):
     """The answer in an OpenAI-compatible reply. OpenRouter reports an
     upstream failure as a 200 with an ``error`` and no choices."""
@@ -343,9 +352,14 @@ def _first_choice(resp, model: str):
     if choices:
         return choices[0]
     error = getattr(resp, "error", None)
-    why = error.get("message") if isinstance(error, dict) else error
-    raise RuntimeError(
-        f"{model} sent no answer" + (f": {str(why)[:200]}" if why else ""))
+    why, code = error, None
+    if isinstance(error, dict):
+        why, code = error.get("message"), error.get("code")
+    status = int(code) if str(code).isdecimal() else None
+    raise NoAnswer(
+        f"{model} sent no answer"
+        + (f" (error {status})" if status else "")
+        + (f": {str(why)[:200]}" if why else ""), status)
 
 
 def _coerce_json(text: str) -> Optional[dict]:
@@ -722,7 +736,11 @@ class Summarizer:
                     note=False,
                 )
             except Exception as e:
-                if getattr(e, "status_code", None) not in _FORMAT_REFUSED:
+                status = getattr(e, "status_code", None)
+                # Some local servers answer 500 to a parameter they can't
+                # read. From a hosted one it is a failure like any other.
+                if status not in _FORMAT_REFUSED and not (
+                        status == 500 and self._local):
                     raise
                 logger.info(
                     "response_format=json_object rejected by %s (%s); "

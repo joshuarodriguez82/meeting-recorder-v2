@@ -449,6 +449,7 @@ async def extract_commitments_from_session(
     today = getattr(session, "started_at", None) or datetime.now()
     parts = _transcript_parts(transcript)
     items: list = []
+    no_list: Optional[NoList] = None
     for number, part in enumerate(parts, 1):
         prompt = COMMITMENTS_EXTRACTION_PROMPT.format(
             today_iso=today.date().isoformat(),
@@ -465,7 +466,15 @@ async def extract_commitments_from_session(
             return summarizer._chat(
                 prompt, max_tokens=summarizer._budget(4096), timeout=120.0)
         raw = await (call(ask, "commitments") if call else ask())
-        items.extend(_commitment_items(raw))
+        try:
+            items.extend(_commitment_items(raw))
+        except NoList as e:
+            # Small models answer "there are none in this part" in words.
+            # That must not cost what the other parts have.
+            logger.warning(f"Commitments, part {number} of {len(parts)}: {e}")
+            no_list = e
+    if no_list and not items:
+        raise no_list
     return _commitments_from(items, session, today)
 
 
@@ -492,6 +501,10 @@ def _transcript_parts(transcript: str) -> List[str]:
     return parts
 
 
+class NoList(ValueError):
+    """The model answered in words, with no list at all."""
+
+
 def _commitment_items(raw: str) -> list:
     # Strip code fences and any prose surrounding the JSON. Claude is
     # generally good at "output ONLY JSON" but the strip is cheap
@@ -513,7 +526,8 @@ def _commitment_items(raw: str) -> list:
         logger.warning(
             f"Commitment extraction: JSON parse failed ({e}); "
             f"first 300 chars: {text[:300]!r}")
-        raise ValueError(
+        kind = ValueError if "[" in text else NoList
+        raise kind(
             "The AI model's list of commitments could not be read.") from e
     if not isinstance(items, list):
         raise ValueError("The AI model did not answer with a list.")

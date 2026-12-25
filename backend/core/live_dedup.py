@@ -68,6 +68,11 @@ COVERAGE = 0.7
 #: Relative levels closer than this can't say which copy leaked.
 AMBIGUOUS_DB = 3.0
 
+#: How far below its stream's usual level a few words have to be to count
+#: as a leak of a longer sentence. Leaks lose 15 to 25 dB; people answer a
+#: few dB quieter, in words the long sentence often has too.
+SHORT_LEAK_DB = 10.0
+
 #: Recent chunk levels kept per source for the median.
 LEVEL_HISTORY = 30
 
@@ -87,6 +92,15 @@ def _coverage(needle: Sequence[str], haystack: Sequence[str]) -> float:
     sm = SequenceMatcher(None, needle, haystack, autojunk=False)
     matched = sum(b.size for b in sm.get_matching_blocks())
     return matched / float(len(needle))
+
+
+def _longest_run(needle: Sequence[str], haystack: Sequence[str]) -> float:
+    """Fraction of ``needle`` found inside ``haystack`` in one piece. Of a
+    long sentence almost any short reply can be found in scattered words."""
+    if not needle or not haystack:
+        return 0.0
+    sm = SequenceMatcher(None, needle, haystack, autojunk=False)
+    return sm.find_longest_match().size / float(len(needle))
 
 
 @dataclass
@@ -164,9 +178,9 @@ class CrossStreamDeduper:
                 # copy up as the leak, but is never taken back for it: that
                 # would lose the rest of the sentence.
                 longer = [c for c in others if c not in matched
-                          and _coverage(chunk.words, c.words) >= self._coverage]
+                          and _longest_run(chunk.words, c.words) >= self._coverage]
                 if longer and chunk.rel_db < min(
-                        c.rel_db for c in longer) - self._ambiguous_db:
+                        c.rel_db for c in longer) - SHORT_LEAK_DB:
                     decision.drop = True
                 elif matched:
                     loudest = max(c.rel_db for c in matched)
