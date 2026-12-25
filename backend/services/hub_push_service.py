@@ -953,7 +953,9 @@ class HubPushService:
         """Add to 2.91's notes which hub project each meeting went to: the
         one of the client it has now (``client_of``, by session id). Done
         at the first start after the update, before a meeting is moved to
-        another client, whose project would then count as having it."""
+        another client, whose project would then count as having it. A
+        meeting whose client has no project here stays out: where it went
+        is not known, and _sent() then takes the careful view."""
         with self._lock:
             data = self._read()
             conn = data.get(CONNECTION_KEY)
@@ -968,7 +970,9 @@ class HubPushService:
                     continue
                 client = client_of[sid] or ""
                 entry = _client_project(conn, client, self._client_name(client))
-                placed[sid] = str((entry or {}).get("projectId") or "").strip()
+                if entry or not client.strip():
+                    placed[sid] = str(
+                        (entry or {}).get("projectId") or "").strip()
             conn["notedFor"] = placed
             self._write(data)
 
@@ -1218,10 +1222,13 @@ class HubPushService:
         if not sid:
             return nothing_sent()
         noted = self._ledger.sent(sid, target.ledger_key)
-        if noted is not None:
-            return noted
         binding = target.binding
         project = (binding.get("notedFor") or {}).get(sid)
+        # Its own note counts, unless that is only about other projects and
+        # the older one is about this: a meeting that was moved and is back.
+        if noted is not None and (
+                noted != nothing_sent() or project != target.project_id):
+            return noted
         if target.is_new if project is None else project != target.project_id:
             return nothing_sent()
         entry = as_sent((binding.get("pushed_items") or {}).get(sid))
@@ -1443,10 +1450,10 @@ class HubPushService:
         target = self._target(session)
         try:
             return self._send(session, target, sid=sid, force=force)
-        except HubPermanent:
+        except HubPermanent as e:
             # The client's project can have been deleted on the hub. Then
             # there is a new one, which has nothing of the client yet.
-            if not self._project_is_gone(target):
+            if not self._project_is_gone(target, e):
                 raise
             self._forget_client_project(target.client)
             return self._send(
@@ -1503,10 +1510,12 @@ class HubPushService:
         return url, token
 
     def _project_is_gone(
-        self, target: "_Target", timeout_s: float = _HTTP_TIMEOUT_S
+        self, target: "_Target", error: Exception,
+        timeout_s: float = _HTTP_TIMEOUT_S,
     ) -> bool:
-        """Whether the hub no longer has the project a client uses. False
-        when that cannot be found out."""
+        """Whether the hub no longer has the project a client uses, after
+        it refused a call about it with ``error``. False when that cannot
+        be found out."""
         if target.scope != CONNECTION_KEY or target.is_new:
             return False
         try:
@@ -1515,10 +1524,13 @@ class HubPushService:
                 hub_url, token, target.workspace_id, timeout_s=timeout_s)
         except (HubTransient, HubPermanent, HubBindingBroken, ValueError):
             return False
-        # An answer with no project in it at all is one that was not
-        # understood. Taken as "gone", it would send everything again.
-        return bool(projects) and target.project_id not in {
-            pid for pid, _ in projects}
+        if projects:
+            return target.project_id not in {pid for pid, _ in projects}
+        # No project in the list at all: this was the only one, or the
+        # answer was not understood. Taken as "gone" then, everything would
+        # be sent again, so the refusal itself has to say so.
+        why = str(error).lower()
+        return "not found" in why and target.project_id.lower() in why
 
     def _send(
         self, session: Any, target: "_Target", *, sid: str, force: bool
@@ -1709,7 +1721,7 @@ class HubPushService:
                 # A project deleted on the hub is looked up by name again.
                 client = (client_key or "").strip().lower()
                 if self._project_is_gone(_Target(
-                        scope, binding, client, ws_id, proj_id, False),
+                        scope, binding, client, ws_id, proj_id, False), e,
                         timeout_s=_PULL_TIMEOUT_S):
                     self._forget_client_project(client)
             with self._ctx_lock:
