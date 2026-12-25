@@ -91,6 +91,19 @@ def test_the_api_answers_404_and_touches_nothing(library, bad):
     assert library.everything() == before
 
 
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_the_state_of_items_is_not_kept_under_another_id(library, bad):
+    """Checked where the file name is made, for callers other than the
+    API, which checks the id itself."""
+    before = library.everything()
+    items = ItemStatusService(library.svc)
+    with pytest.raises(ValueError):
+        items.set_follow_up(bad, "0" * 40, True)
+    with pytest.raises(ValueError):
+        items.get(bad)
+    assert library.everything() == before
+
+
 def test_real_ids_still_work(library):
     assert library.client.get("/sessions/CCCC3333").status_code == 200
     assert library.client.patch(
