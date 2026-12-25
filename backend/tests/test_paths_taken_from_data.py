@@ -8,6 +8,7 @@ must not be opened, sent or served.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import json
 import os
@@ -143,6 +144,117 @@ def test_the_recording_is_still_served(library):
     assert reply.status_code == 200 and reply.content == b"RIFF"
 
 
+def _names(library, path, sid="AAAA1111", **fields):
+    """The session as the app has it once its file names ``path``."""
+    _session(library.recordings, sid, audio_path=path, **fields)
+    return library.svc.load_full(sid)
+
+
+@pytest.mark.parametrize("where", ["private.wav", "recordings/config.env"])
+def test_a_file_that_is_not_a_recording_is_not_opened(library, tmp_path, where):
+    """At launch the app picks up meetings whose processing was cut
+    short. One synced session file was enough to have any audio file on
+    the computer transcribed and sent to the AI provider."""
+    target = tmp_path / where
+    target.write_bytes(b"x" * 4096)
+    session = _names(library, str(target))
+    assert session.audio_path is None
+
+    # Said plainly, and not lost when the session is saved.
+    from services.recording_service import RecordingService
+    recorder = RecordingService.__new__(RecordingService)
+    recorder._session = None
+    with pytest.raises(RuntimeError, match="outside the recordings folder"):
+        asyncio.run(recorder.process_session(session))
+    library.svc.save(session)
+    assert library.svc.load("AAAA1111")["audio_path"] == str(target)
+
+
+def test_a_link_out_of_the_recordings_is_not_opened(library, tmp_path):
+    private = tmp_path / "private.wav"
+    private.write_bytes(b"RIFF")
+    link = library.recordings / "session_AAAA1111.wav"
+    link.symlink_to(private)
+    assert _names(library, str(link)).audio_path is None
+
+
+@pytest.mark.parametrize("path", [7, ["a"], "a\x00b.wav", "~nobody-here/x.wav"])
+def test_what_is_not_a_path_does_not_stop_a_session_from_loading(library, path):
+    session = _names(library, path, summary="Done")
+    assert session.summary == "Done"
+
+
+def test_a_recording_here_and_one_that_is_gone_keep_their_path(library):
+    here = library.archive / "session_AAAA1111.wav"
+    here.write_bytes(b"RIFF")
+    assert _names(library, str(here)).audio_path == str(here)
+    elsewhere = "C:\\Recordings\\session_AAAA1111.wav"
+    assert _names(library, elsewhere).audio_path == elsewhere
+
+
+def test_the_recordings_folder_in_other_letter_case_is_the_same(
+        library, monkeypatch, tmp_path):
+    """macOS and Windows ignore the case of a folder's name. A second
+    name for the folder stands in for that here."""
+    from utils import paths
+    other = tmp_path / "RECORDINGS"
+    if not other.exists():
+        other.mkdir()
+        real = paths._identity
+        monkeypatch.setattr(paths, "_identity", lambda p: real(
+            library.recordings if p == other else p))
+    wav = other / "session_AAAA1111.wav"
+    wav.write_bytes(b"RIFF")
+    assert _names(library, str(wav)).audio_path == str(wav)
+
+
+def test_a_session_is_the_one_its_file_is_named_after(library):
+    """With another meeting's id inside, saving this one overwrote it."""
+    other = library.recordings / "session_BBBB2222.json"
+    before = other.read_bytes()
+    path = library.recordings / "session_AAAA1111.json"
+    path.write_text(json.dumps({"session_id": "BBBB2222", "summary": "x"}))
+
+    session = library.svc.load_full("AAAA1111")
+    session.summary = "changed"
+    library.svc.save(session)
+
+    assert other.read_bytes() == before
+    assert library.svc.load("AAAA1111")["summary"] == "changed"
+
+
+@pytest.mark.parametrize("text", ["[]", "null", "7"])
+def test_a_file_that_holds_no_session_is_reported_as_corrupt(library, text):
+    (library.recordings / "session_AAAA1111.json").write_text(text)
+    with pytest.raises(ValueError, match="Corrupt session file"):
+        library.svc.load("AAAA1111")
+
+
+def test_the_working_copy_stays_in_its_folder(tmp_path, monkeypatch):
+    """It is deleted before and after use, whatever it is."""
+    from utils import audio_utils
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(audio_utils, "_processing_temp_dir", lambda: scratch)
+    song = tmp_path / "song.wav"
+    song.write_bytes(b"x" * 4096)
+    for use in (lambda: audio_utils.purge_processing_temp("../song"),
+                lambda: audio_utils.copy_audio_to_local_for_processing(
+                    str(song), "../song")):
+        with pytest.raises(ValueError):
+            use()
+    assert song.read_bytes() == b"x" * 4096
+
+
+@pytest.mark.parametrize("entry", [
+    7, None, {"a": 1}, "a\x00b.png", "~nobody-here/x.png", "x" * 5000])
+def test_one_unusable_picture_does_not_stop_the_summary(library, entry):
+    mine = library.recordings / "slide.png"
+    session = Session("AAAA1111")
+    session.screenshots = [entry, str(mine)]
+    assert server._session_images(session) == [str(mine)]
+
+
 def test_only_pictures_from_the_recordings_are_sent_to_the_ai(library, tmp_path):
     private = tmp_path / "private.png"
     private.write_bytes(b"\x89PNG")
@@ -224,6 +336,17 @@ def test_an_application_is_shown_and_not_started(library, opener, monkeypatch):
         ["/usr/bin/open", str(library.recordings)]]
 
 
+@pytest.mark.parametrize("name", ["Release 2.91", "St. Mary", "Acme Inc."])
+def test_a_folder_with_a_dot_in_its_name_opens(library, opener, monkeypatch,
+                                               name):
+    from routers import system
+    monkeypatch.setattr(system.sys, "platform", "darwin")
+    folder = library.recordings / name
+    folder.mkdir()
+    assert opener.post(kind="path", path=str(folder)).status_code == 200
+    assert opener.opened == [["/usr/bin/open", str(folder)]]
+
+
 # ── what the audio clean-up may delete ───────────────────────────────
 
 @pytest.fixture
@@ -281,6 +404,29 @@ def test_clean_up_still_removes_what_the_recorder_made(old_session):
     copy = old_session.client / "Weekly sync.wav"
     assert old_session.clean(*made, copies=[copy]) == 3
     assert not any(p.exists() for p in [*made, copy])
+
+
+def test_clean_up_leaves_another_meetings_recording(old_session):
+    """The old session is done; the one whose recording it names has not
+    been transcribed."""
+    waiting = old_session.recordings / "session_BBBB2222.wav"
+    _session(old_session.recordings, "BBBB2222", audio_path=str(waiting),
+             started_at=datetime.datetime.now().isoformat())
+    assert old_session.clean(waiting) == 0
+    assert waiting.exists()
+
+
+def test_clean_up_knows_a_home_relative_client_folder(
+        old_session, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    copy = old_session.client / "Weekly sync.wav"
+    copy.write_bytes(b"x")
+    _session(old_session.recordings, "AAAA1110", segments=[{}],
+             started_at="2025-01-01T09:00:00", exported_audio_paths=[str(copy)])
+    done = retention_service.cleanup(str(old_session.recordings),
+                                     client_export_dirs=["~/drive/Acme"])
+    assert done["deleted_count"] == 1 and not copy.exists()
 
 
 def test_an_absolute_path_reaches_the_opener(library, opener, monkeypatch):

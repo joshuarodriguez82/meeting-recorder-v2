@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from utils.logger import get_logger
+from utils.paths import resolve_within
 
 logger = get_logger(__name__)
 
@@ -118,20 +119,21 @@ def _base_name(data: dict) -> str:
     return f"session_{data.get('session_id') or ''}"
 
 
-def _own_audio(path: Path, folders: List[Path]) -> bool:
-    """Whether ``path``, as named by a session file, may be deleted.
+def _own_audio(path: Path, session_id: str, folders: List[Path]) -> bool:
+    """Whether ``path``, as named by that session's file, may be deleted.
 
     Session files are synced between machines, so one can be damaged,
     out of date or not written by this app, and whatever it names was
     deleted. Only audio counts, and only in the recordings folder and
     the clients' Designated Folders. Elsewhere, such as a recordings
-    folder used earlier, the name has to be one the recorder gives."""
+    folder used earlier, the name has to be one the recorder gives.
+    Another session's recording is never this one's to delete: that
+    meeting may not have been transcribed yet."""
     if path.suffix.lower() not in _AUDIO_EXTS:
         return False
     if re.fullmatch(r"session_[0-9a-fA-F]{4,}", path.stem):
-        return True
-    real = path.resolve()
-    return any(real.is_relative_to(f) for f in folders)
+        return path.stem.lower() == f"session_{session_id}".lower()
+    return resolve_within(path, folders) is not None
 
 
 def cleanup(
@@ -171,7 +173,7 @@ def cleanup(
     processed_deleted = 0
     unprocessed_deleted = 0
     orphans_deleted = 0
-    own_folders = [Path(d).resolve()
+    own_folders = [Path(d).expanduser().resolve()
                    for d in [recordings_dir, *(client_export_dirs or [])] if d]
 
     # 1. Walk session JSONs and delete their WAV based on processing status
@@ -197,7 +199,8 @@ def cleanup(
         def owned(p: Path) -> bool:
             if not p.is_file():
                 return False
-            if not _own_audio(p, own_folders):
+            if not _own_audio(p, json_path.stem.removeprefix("session_"),
+                              own_folders):
                 logger.warning(
                     "Retention: %s names a file that is not this app's "
                     "audio; left alone", json_path.name)

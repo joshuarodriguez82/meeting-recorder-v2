@@ -13,6 +13,7 @@ from scipy.signal import resample_poly
 from utils.aec import apply_offline_aec_to_mic_file
 from utils.atomic_io import replace_with_retry
 from utils.logger import get_logger
+from utils.session_ids import checked_session_id
 
 logger = get_logger(__name__)
 
@@ -90,7 +91,7 @@ def copy_audio_to_local_for_processing(audio_path: str, session_id: str) -> str:
     except (AttributeError, ValueError):
         pass
 
-    dst = _processing_temp_dir() / f"{session_id}.wav"
+    dst = _processing_temp_dir() / f"{checked_session_id(session_id)}.wav"
     if dst.exists():
         try:
             dst.unlink()
@@ -151,7 +152,7 @@ def purge_processing_temp(session_id: str) -> None:
     """Delete the session's local working WAV. Called from
     process_session's finally so a re-process starts from a fresh
     copy and %TEMP% doesn't accumulate scratch files."""
-    p = _processing_temp_dir() / f"{session_id}.wav"
+    p = _processing_temp_dir() / f"{checked_session_id(session_id)}.wav"
     if p.exists():
         try:
             p.unlink()

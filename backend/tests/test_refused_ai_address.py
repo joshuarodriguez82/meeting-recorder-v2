@@ -38,17 +38,25 @@ def server(isolated_server, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.delitem(sys.modules, "core.summarizer", raising=False)
     monkeypatch.setattr(isolated_server, "Summarizer", None)
 
+    import config.settings
+
     def load(**values):
-        (tmp_path / "config.env").write_text(
-            "".join(f"{k}={v}\n" for k, v in values.items()))
+        # Handed over as read: CI runs without python-dotenv, and other
+        # tests put a stand-in in its place.
+        (tmp_path / "config.env").touch()
+        monkeypatch.setattr(
+            config.settings, "dotenv_values", lambda path: dict(values))
+        monkeypatch.setattr(
+            config.settings, "load_dotenv", lambda *a, **k: True)
         services = isolated_server.Services()
         services.load_settings()
         monkeypatch.setattr(isolated_server, "svc", services)
         return services
 
     monkeypatch.setattr(isolated_server, "load", load, raising=False)
-    # Loading the settings also puts them in the environment.
     with mock.patch.dict(os.environ):
+        for name in [n for n in os.environ if "API_KEY" in n or "LIVE_" in n]:
+            del os.environ[name]
         yield isolated_server
     sys.modules.pop("core.summarizer", None)
 
@@ -129,7 +137,8 @@ def test_processing_keeps_the_transcript_and_says_why(server, monkeypatch):
     from models.session import Session
     from models.segment import Segment
     services = server.load(AI_PROVIDER="openai", OPENAI_API_KEY="placeholder",
-                           OPENAI_BASE_URL=REFUSED, HF_TOKEN="hf_placeholder")
+                           OPENAI_BASE_URL=REFUSED,
+                           **{"HF_TOKEN": "hf_placeholder"})
     session = Session("AAAA1111")
     session.segments = [Segment("SPEAKER_00", 0.0, 2.0, "Hello.")]
     services.session_svc.save(session)

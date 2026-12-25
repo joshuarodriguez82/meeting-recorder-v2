@@ -499,6 +499,7 @@ from utils import diagnostics_bundle
 from utils.atomic_io import copy_atomic
 from utils.endpoint_guard import llm_base_url_error, open_without_redirect
 from utils.logger import get_logger
+from utils.paths import resolve_within
 from utils.session_ids import is_session_id
 
 # Heavy ML imports deferred to avoid blocking startup. These load torch +
@@ -2746,17 +2747,7 @@ def _resolve_within_scan_roots(raw_path: Optional[str]) -> Optional[Path]:
     """
     if not raw_path:
         return None
-    try:
-        resolved = Path(raw_path).expanduser().resolve()
-    except OSError:
-        return None
-    for root in svc.session_svc.scan_roots():
-        try:
-            resolved.relative_to(root)
-            return resolved
-        except ValueError:
-            continue
-    return None
+    return resolve_within(raw_path, svc.session_svc.scan_roots())
 
 
 def _session_images(session) -> list[str]:
@@ -4187,15 +4178,10 @@ def _resolve_within_app_data_dir(raw_path: str) -> Optional[Path]:
     test (and a future relocation) can point it elsewhere.
     """
     try:
-        resolved = Path(raw_path).expanduser().resolve()
         root = Path(USER_DATA_DIR).expanduser().resolve()
     except OSError:
         return None
-    try:
-        resolved.relative_to(root)
-        return resolved
-    except ValueError:
-        return None
+    return resolve_within(raw_path, [root])
 
 
 def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
@@ -4204,10 +4190,6 @@ def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
     per-client Drive folders), but they are still app-configured
     destinations — a path inside one is a path the app itself wrote to.
     Returns None on any failure or non-containment."""
-    try:
-        resolved = Path(raw_path).expanduser().resolve()
-    except OSError:
-        return None
     try:
         configs = (svc.client_cfg_svc.get_all() or {}).values() \
             if svc.client_cfg_svc else []
@@ -4218,10 +4200,12 @@ def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
         if not folder:
             continue
         try:
-            resolved.relative_to(Path(folder).expanduser().resolve())
-            return resolved
-        except (ValueError, OSError):
+            root = Path(folder).expanduser().resolve()
+        except (OSError, ValueError, RuntimeError):
             continue
+        resolved = resolve_within(raw_path, [root])
+        if resolved is not None:
+            return resolved
     return None
 
 

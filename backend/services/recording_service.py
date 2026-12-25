@@ -1680,6 +1680,11 @@ class RecordingService:
         # both call sites in server.py now pass the session explicitly.
         if session is None:
             session = self._session
+        if session and session.audio_path_not_used and not session.audio_path:
+            raise RuntimeError(
+                "This meeting points to an audio file outside the "
+                "recordings folder, so it is not opened. Move the file "
+                "into the recordings folder, or import it.")
         if not session or not session.audio_path:
             raise RuntimeError("No recorded session to process.")
         if not self.can_process:

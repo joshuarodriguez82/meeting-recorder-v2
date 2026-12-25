@@ -12,11 +12,13 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
+from core.media_import import AUDIO_EXTS
 from models.session import Session
 from services._cloud_sync import CloudFileNotReadyError, read_text_hydrated
 from services.session_index import SessionIndex
 from utils.atomic_io import replace_with_retry
 from utils.logger import get_logger
+from utils.paths import resolve_within
 from utils.session_ids import checked_session_id, is_session_id
 
 logger = get_logger(__name__)
@@ -389,6 +391,12 @@ class SessionService:
                 # app (and its tests) recognise a corrupt session by.
                 errors.append(f"Corrupt session file {path}: {e}")
                 continue
+            if not isinstance(data, dict):
+                errors.append(f"Corrupt session file {path}: not a session")
+                continue
+            # The id is the one the file is named after. The one inside
+            # can be another meeting's, and saving would overwrite it.
+            data["session_id"] = session_id
             if index > 0:
                 # The preferred copy did not open and this one did.
                 # Recorded as a countable event, not just a log line,
@@ -419,7 +427,32 @@ class SessionService:
         data = self.load(session_id)
         if data is None:
             return None
-        return Session.from_dict(data)
+        session = Session.from_dict(data)
+        if session.audio_path and not self._may_open_audio(session.audio_path):
+            logger.warning(
+                "Session %s names a file that is not audio in one of the "
+                "recordings folders; not using it", session_id)
+            session.audio_path_not_used = session.audio_path
+            session.audio_path = None
+        return session
+
+    def _may_open_audio(self, raw: object) -> bool:
+        """Whether the audio path in a session file is one to open.
+
+        Everything that has a session reads that file: it is transcribed,
+        and the transcript goes to the AI provider; it is copied to the
+        client's folder; its header is repaired in place. Session files
+        are synced, so one could name any file on this computer. A path
+        with no file, such as another computer's, does no harm and keeps
+        its own error message."""
+        try:
+            path = Path(raw).expanduser()    # type: ignore[arg-type]
+            if not path.exists():
+                return True
+        except (OSError, TypeError, ValueError, RuntimeError):
+            return False
+        return (path.suffix.lower() in AUDIO_EXTS
+                and resolve_within(raw, self._scan_roots()) is not None)
 
     def _build_summary(self, session_id: str, data: dict) -> dict:
         """The list_sessions() summary shape for one already-parsed

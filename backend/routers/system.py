@@ -4,6 +4,7 @@ System route: open a folder in the OS file manager
 """
 
 import os
+import re
 import subprocess  # nosec B404 - fixed-argv folder openers only
 import sys
 from pathlib import Path
@@ -103,8 +104,10 @@ async def open_folder(req: OpenFolderRequest):
             # ignore exit codes — `open` returns 1 for "already open"
             # which isn't an error from the user's POV.
             # An application is a folder too, and `open` starts it: one
-            # whose name has an extension is shown in its parent (-R).
-            reveal = ["-R"] if p.suffix else []
+            # whose name ends like one is shown in its parent (-R). The
+            # dot in "Release 2.91" or "St. Mary" is no extension.
+            reveal = (["-R"] if re.fullmatch(r"\.[A-Za-z][A-Za-z0-9]*",
+                                             p.suffix) else [])
             subprocess.Popen(["/usr/bin/open", *reveal, str(p)],  # nosec B603 - absolute binary, contained path, no shell
                              stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)

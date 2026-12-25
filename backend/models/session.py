@@ -20,6 +20,10 @@ class Session:
         self.started_at: datetime.datetime = datetime.datetime.now()
         self.ended_at: Optional[datetime.datetime] = None
         self.audio_path: Optional[str] = None
+        # The path in the session file when it is one the app does not
+        # open (SessionService.load_full). Kept, so that saving the
+        # session does not lose it.
+        self.audio_path_not_used: Optional[str] = None
         self.speakers: Dict[str, Speaker] = {}
         self.segments: List[Segment] = []
         self.summary: Optional[str] = None
@@ -312,7 +316,7 @@ class Session:
             "display_name": self.display_name,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
-            "audio_path": self.audio_path,
+            "audio_path": self.audio_path or self.audio_path_not_used,
             "speakers": {k: v.to_dict() for k, v in self.speakers.items()},
             "segments": [s.to_dict() for s in self.segments],
             "summary": self.summary,
