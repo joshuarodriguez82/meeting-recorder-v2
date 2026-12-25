@@ -39,9 +39,9 @@ async function renderLastCapture() {
     if (c.teams) parts.push(`T:${c.teams}`);
     if (c.inbox) parts.push(`I:${c.inbox}`);
     if (c.chat) parts.push(`C:${c.chat}`);
-    el.innerHTML = `Last: ${ago} · ✓ ${parts.join(" ") || "(empty)"}`;
+    el.textContent = `Last: ${ago} · ✓ ${parts.join(" ") || "(empty)"}`;
   } else if (cfg.lastResult) {
-    el.innerHTML = `Last: ${ago} · ✗ failed`;
+    el.textContent = `Last: ${ago} · ✗ failed`;
   } else {
     el.textContent = `Last: ${ago}`;
   }
@@ -72,7 +72,7 @@ async function renderCalendarStatus() {
       // N candidates, none had a parseable time" — each points at a
       // completely different fix, so say which one (field report
       // 2026-08-14). See Settings → Diagnose calendar capture for more.
-      el.innerHTML = `Calendar: ${ago} · 0 events (${r.zeroReason || "reason unknown"})`;
+      el.textContent = `Calendar: ${ago} · 0 events (${r.zeroReason || "reason unknown"})`;
     } else {
       const layerLabel = r.layer === "aria-label" ? "structured"
         : r.layer === "generic-node" ? "structured (fallback nodes)"
@@ -100,11 +100,11 @@ async function renderCalendarStatus() {
       extras.push(joins > 0
         ? `join link on ${joins}/${n}`
         : "no join link in any label");
-      el.innerHTML = `Calendar: ${ago} · ${n} event${n === 1 ? "" : "s"} · ` +
+      el.textContent = `Calendar: ${ago} · ${n} event${n === 1 ? "" : "s"} · ` +
         `${layerLabel} · ${extras.join(" · ")}`;
     }
   } else if (r) {
-    el.innerHTML = `Calendar: ${ago} · ✗ ${r.error || "failed"}`;
+    el.textContent = `Calendar: ${ago} · ✗ ${r.error || "failed"}`;
   } else {
     el.textContent = `Calendar: ${ago}`;
   }

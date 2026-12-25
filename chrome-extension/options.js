@@ -78,13 +78,17 @@ function renderLastCapture(ts, result) {
     : `${mins} min ago`;
   if (result?.ok) {
     const counts = result.counts || {};
-    el.innerHTML = `Last capture: ${ago_str} · ✓ success. <span class="source-counts">` +
-      Object.entries(counts)
-        .map(([k, v]) => `<span>${k}: ${v}</span>`)
-        .join("") +
-      `</span>`;
+    el.textContent = `Last capture: ${ago_str} · ✓ success. `;
+    const list = document.createElement("span");
+    list.className = "source-counts";
+    for (const [k, v] of Object.entries(counts)) {
+      const item = document.createElement("span");
+      item.textContent = `${k}: ${v}`;
+      list.append(item);
+    }
+    el.append(list);
   } else if (result) {
-    el.innerHTML = `Last capture: ${ago_str} · ✗ ${result.error || "failed"}`;
+    el.textContent = `Last capture: ${ago_str} · ✗ ${result.error || "failed"}`;
   } else {
     el.textContent = `Last capture: ${ago_str}.`;
   }
@@ -145,7 +149,8 @@ $("testBtn").addEventListener("click", async () => {
   }
   showStatus("ok", "Testing…");
   try {
-    const res = await fetch(`${backendUrl}/health`, {
+    // Not /health: that answers without a token, so a wrong one passed.
+    const res = await fetch(`${backendUrl}/extension/info`, {
       method: "GET",
       headers: { "Authorization": `Bearer ${token}` },
     });
@@ -161,6 +166,21 @@ $("testBtn").addEventListener("click", async () => {
   }
 });
 
+/** Follow the capture that is running to its end, and return its result. */
+async function captureResult() {
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 1000));
+    let run;
+    try {
+      run = await chrome.runtime.sendMessage({ type: "get-capture-run" });
+    } catch (_) {
+      continue;  // the worker is just being started again
+    }
+    if (!run?.running) return run?.result;
+    showStatus("ok", `${run.stage || "Capturing…"} Tabs open in the background and close themselves. Up to about three minutes.`);
+  }
+}
+
 $("captureNowBtn").addEventListener("click", async () => {
   const backendUrl = normalizeUrl($("backendUrl").value);
   const token = $("token").value.trim();
@@ -171,10 +191,12 @@ $("captureNowBtn").addEventListener("click", async () => {
   showStatus("ok", "Capturing… 4 tabs will open in the background and close themselves. ~30–60 seconds.");
   $("captureNowBtn").disabled = true;
   try {
-    const result = await chrome.runtime.sendMessage({
+    // Answered at once; the capture itself is followed below.
+    await chrome.runtime.sendMessage({
       type: "capture-and-send",
       backendUrl, token,
     });
+    const result = await captureResult();
     if (result?.ok) {
       const c = result.counts || {};
       const calN = c.calendar ?? 0;

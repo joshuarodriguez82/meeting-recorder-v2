@@ -319,11 +319,11 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
     // covers the don't-care case; this button is for "I know there's
     // never coming a WAV for these."
     if (ghostCount == null || ghostCount === 0) return;
-    if (!confirm(
-      `Delete ${ghostCount} empty session row(s)?\n\n` +
+    if (!(await confirmDialog(
       "They have no audio, transcript, summary or notes. " +
-      "If another computer records into the same folder, let it finish syncing first."
-    )) return;
+      "If another computer records into the same folder, let it finish syncing first.",
+      { title: `Delete ${ghostCount} empty session row(s)?` },
+    ))) return;
     setPurging(true);
     try {
       // Pass min_age_days: 0 so the endpoint deletes everything the

@@ -277,6 +277,7 @@ export default function Home() {
   // Derived, not stored. There is no local "am I recording" state to
   // fall out of date: the badge renders whatever the last successful
   // poll said, full stop.
+  const [stopping, setStopping] = useState(false);
   const recordingNow = useMemo(() => ({
     isRecording: !!recordingStatus?.is_recording,
     sessionId: recordingStatus?.session_id ?? null,
@@ -994,8 +995,10 @@ export default function Home() {
             </button>
             <button
               type="button"
+              disabled={stopping}
               onClick={async (e) => {
                 e.stopPropagation();
+                setStopping(true);
                 try {
                   await api.stopRecording();
                   toast.success("Recording stopped");
@@ -1018,6 +1021,8 @@ export default function Home() {
                         + "backend is reachable again.",
                     },
                   );
+                } finally {
+                  setStopping(false);
                 }
                 // Either way, ask the server immediately rather than
                 // waiting out the poll interval.

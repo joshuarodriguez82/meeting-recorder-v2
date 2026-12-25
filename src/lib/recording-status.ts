@@ -120,6 +120,17 @@ function ensurePollInterval(ms: number) {
  */
 let lastPushedShellFlag: boolean | null = null;
 
+/**
+ * Take over a poll's result, unless it says what the last one said. Every
+ * subscriber renders again when this changes, the whole app among them, so
+ * an idle app that got a new object each second rendered each second.
+ */
+function publish(next: RecordingStatusSnapshot) {
+  if (JSON.stringify(next) === JSON.stringify(snapshot)) return;
+  snapshot = next;
+  emit();
+}
+
 function emit() {
   for (const cb of subscribers) cb();
 }
@@ -156,7 +167,7 @@ async function poll() {
     // case where a Stop request failed and local state still thinks a
     // recording is running.
     reconcileShellFlag(!!status.is_recording);
-    snapshot = { status, reachable: true, consecutiveFailures: 0 };
+    publish({ status, reachable: true, consecutiveFailures: 0 });
     ensurePollInterval(
       status.is_recording ? RECORDING_POLL_INTERVAL_MS : POLL_INTERVAL_MS
     );
@@ -164,15 +175,14 @@ async function poll() {
     // Backend unreachable — almost always a watchdog respawn. Keep the
     // last known status: a real recording must NOT be cleared just
     // because we briefly can't reach the process capturing it.
-    snapshot = {
+    publish({
       status: snapshot.status,
       reachable: false,
       consecutiveFailures: snapshot.consecutiveFailures + 1,
-    };
+    });
   } finally {
     inFlight = false;
   }
-  emit();
 }
 
 function subscribe(cb: () => void): () => void {

@@ -382,7 +382,7 @@ chrome.runtime.onStartup.addListener(async () => {
 // rather than waiting for the next browser restart.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if (changes.autoCapture || changes.captureTimes) {
+  if (changes.autoCapture || changes.captureTimes || changes.calendarRefreshMinutes) {
     setupAlarms().catch((e) => console.warn("[ext] re-arm failed:", e));
   }
 });
@@ -520,6 +520,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm?.name === CALENDAR_ALARM_NAME) {
     const cfg = await chrome.storage.local.get({
       backendUrl: "", token: "", lastCalendarCaptureAt: 0,
+      lastCalendarResult: null,
     });
     if (!cfg.backendUrl || !cfg.token) {
       console.warn("[ext] calendar-refresh fired but extension not configured; skipping");
@@ -527,13 +528,23 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         "not-configured", "Backend URL or token not configured.");
       return;
     }
-    if (Date.now() - cfg.lastCalendarCaptureAt < CALENDAR_DEDUP_WINDOW_MS) {
+    // Never longer than half the chosen interval, or a short one would
+    // skip its own next turn.
+    const refreshMins = await calendarRefreshMinutes();
+    const dedupeMs = refreshMins > 0
+      ? Math.min(CALENDAR_DEDUP_WINDOW_MS, refreshMins * 30_000)
+      : CALENDAR_DEDUP_WINDOW_MS;
+    // An attempt without a token captured nothing to be a duplicate of.
+    const captured = cfg.lastCalendarResult?.reason !== "not-configured";
+    if (captured && Date.now() - cfg.lastCalendarCaptureAt < dedupeMs) {
       const mins = Math.round((Date.now() - cfg.lastCalendarCaptureAt) / 60_000);
       console.log(`[ext] calendar-refresh dedupe: last capture ${mins} min ago, skipping`);
-      await recordCalendarAlarmOutcome(
-        "deduped",
-        `Skipped — last calendar capture was ${mins} min ago ` +
-        `(dedupe window ${CALENDAR_DEDUP_WINDOW_MS / 60_000} min).`);
+      // Noted on its own. Written over the capture it refers to, it
+      // showed a good one as failed, and with a new time that made the
+      // next alarm a duplicate too, and so on for ever.
+      await chrome.storage.local.set({
+        lastCalendarSkip: { reason: "deduped", ts: Date.now() },
+      });
       return;
     }
     try {
@@ -644,7 +655,13 @@ async function getCaptureRun() {
  * acknowledgement, and everything after that is reported through
  * storage.
  */
+let captureInFlight = false;
+
 function startCapture(backendUrl, token) {
+  // The popup and the settings page can both ask. A second run would open
+  // the same five tabs again and write over the first one's progress.
+  if (captureInFlight) return;
+  captureInFlight = true;
   setCaptureRun({
     running: true, startedAt: Date.now(), stage: "Starting…", result: null,
   });
@@ -654,7 +671,8 @@ function startCapture(backendUrl, token) {
       running: false,
       stage: "",
       result: { ok: false, error: e?.message || String(e) },
-    }));
+    }))
+    .finally(() => { captureInFlight = false; });
 }
 
 
