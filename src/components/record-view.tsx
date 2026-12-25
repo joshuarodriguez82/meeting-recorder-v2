@@ -997,8 +997,14 @@ export function RecordView({
     }
 
     // Keep the captured session_id fresh in case we missed the rising
-    // edge (e.g. view mounted after recording was already in progress).
-    if (s.is_recording && s.session_id && !activeSessionId) {
+    // edge (e.g. view mounted after recording was already in progress),
+    // or one recording followed another between two polls. Without the
+    // second, an edit went to the meeting that was over.
+    if (s.is_recording && s.session_id && s.session_id !== activeSessionId) {
+      if (activeSessionId) {
+        endDetails(activeSessionId);
+        notifiedCodesRef.current = new Set();
+      }
       setActiveSessionId(s.session_id);
     }
   }, [recordingStatus, activeSessionId, onSessionsChanged]);
