@@ -429,7 +429,14 @@ export default function Home() {
             duration: 12000,
             action: {
               label: "Download",
-              onClick: () => { downloadUpdate(result.release); },
+              onClick: () => {
+                downloadUpdate(result.release).catch((e: unknown) => {
+                  toast.error("The update was not installed", {
+                    description: e instanceof Error ? e.message : String(e),
+                    duration: Infinity,
+                  });
+                });
+              },
             },
           });
         }

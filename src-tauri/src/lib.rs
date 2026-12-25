@@ -11,6 +11,7 @@ mod answer;
 #[cfg(target_os = "macos")]
 mod calendar_macos;
 mod turnover;
+mod update;
 
 struct BackendProcess(Mutex<Option<Child>>);
 
@@ -179,27 +180,21 @@ fn write_persisted_token(token: &str) -> std::io::Result<()> {
 /// `std::fs::write` creates the file with whatever the process umask
 /// leaves: 0644 on a default macOS or Linux desktop, readable by every
 /// other account on the machine. This token is the only thing between
-/// a local process and the backend API. The mode is set when the file
-/// is created and again on the open handle, because the creation mode
-/// does nothing for a file that already exists.
-#[cfg(unix)]
+/// a local process and the backend API.
+///
+/// The secret goes into a new file with a name nobody can predict,
+/// which is then renamed into place. So it never lands in a file or
+/// behind a link that was put there beforehand, and a crash half-way
+/// leaves the old token. The new file is 0600 on macOS and Linux;
+/// Windows has no mode bits, and there it inherits the access list of
+/// the user's profile folder, which already limits it to that account.
 fn write_owner_only(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())
-}
-
-/// Windows has no mode bits: the file inherits the ACL of the user's
-/// profile directory, which already limits it to that account.
-#[cfg(not(unix))]
-fn write_owner_only(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
-    std::fs::write(path, contents)
+    let folder = path.parent().unwrap_or(std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(contents.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// Take group and other access off an existing secret file.
@@ -1837,44 +1832,58 @@ fn restart_backend(
     Ok(())
 }
 
-/// Tauri command: download a release installer to the temp dir and
-/// launch it, so an in-app update doesn't dump the user in a browser.
-/// Windows only — the NSIS `.exe` runs itself (UAC prompts as usual);
-/// on macOS the unsigned `.zip` can't auto-install (Gatekeeper), so the
-/// frontend keeps the browser path there. We shell out via PowerShell
-/// (already the pattern in this file) to avoid pulling an HTTP crate.
-/// Best-effort: any failure returns Err and the caller falls back to
-/// opening the asset URL in the browser, so this can't make updating
-/// worse than before.
+/// Download the installer of the latest release, check it, and start it.
+/// Windows only: elsewhere an update is dragged into place by hand. The
+/// page falls back to the browser when `kind` is "unavailable", and must
+/// not when it is "unverified". See update.rs.
 #[tauri::command]
-fn download_and_run_update(url: String) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let dest = std::env::temp_dir().join("MeetingRecorder-Update-Setup.exe");
-        let dest_s = dest.to_string_lossy().replace('\'', "''");
-        let url_s = url.replace('\'', "''");
-        let ps = format!(
-            "$ErrorActionPreference='Stop'; \
-             $ProgressPreference='SilentlyContinue'; \
-             Invoke-WebRequest -Uri '{url}' -OutFile '{dest}'; \
-             Start-Process -FilePath '{dest}'",
-            url = url_s,
-            dest = dest_s,
-        );
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", ps.as_str()]);
-        no_window(&mut cmd);
-        let status = cmd.status().map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err(format!("update download/launch failed ({status})"));
-        }
-        Ok(())
+async fn download_and_run_update(url: String) -> Result<(), update::UpdateError> {
+    if !cfg!(windows) {
+        return Err(update::unavailable(
+            "Installing an update from the app is only supported on Windows."));
     }
-    #[cfg(not(windows))]
-    {
-        let _ = url;
-        Err("auto-run installer is only supported on Windows".into())
+    let setup = update::fetch_installer(&url).await.map_err(|e| {
+        rlog(&format!("Update not installed ({}): {}", e.kind, e.message));
+        e
+    })?;
+    // Start-Process and not a plain spawn, because an installer may ask
+    // for administrator rights. The path goes in as a variable, so
+    // nothing in it can be read as a command.
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-Command",
+              "$ErrorActionPreference='Stop'; \
+               Start-Process -FilePath $env:MEETING_RECORDER_SETUP"])
+        .env("MEETING_RECORDER_SETUP", &setup);
+    no_window(&mut cmd);
+    match cmd.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(update::unavailable(
+            format!("The installer did not start ({status})."))),
+        Err(e) => Err(update::unavailable(e)),
     }
+}
+
+/// The folder the backend made for the current recording's screenshots,
+/// `<recordings>/screenshots/session_<id>`. It is only ever that: the
+/// folder has to exist already, so a page that asks for another place
+/// gets neither a picture nor a new folder there.
+fn screenshot_folder(dir: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(dir);
+    let name = |p: Option<&std::path::Path>| {
+        p.and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let expected = path.is_absolute()
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && name(Some(&path)).starts_with("session_")
+        && name(path.parent()) == "screenshots";
+    if !expected || !path.is_dir() {
+        return Err("That is not the recording's screenshot folder.".into());
+    }
+    Ok(path)
 }
 
 /// Tauri command: capture a screenshot of the user's screen into `dir`
@@ -1901,12 +1910,9 @@ fn capture_screenshot(
     height: u32,
     scale: f64,
 ) -> Result<String, String> {
-    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let target_dir = PathBuf::from(&dir);
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Could not create screenshot dir: {}", e))?;
+    let target_dir = screenshot_folder(&dir)?;
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -2088,6 +2094,22 @@ mod secret_file_mode_tests {
         assert_eq!(mode(&path), 0o600);
     }
 
+    /// Someone who can create files beside the token must not be able to
+    /// have it written somewhere they can read.
+    #[test]
+    fn a_link_in_its_place_is_replaced_not_followed() {
+        let path = scratch("link");
+        let elsewhere = path.with_file_name("elsewhere");
+        std::fs::write(&elsewhere, "untouched").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        write_owner_only(&path, "secret").unwrap();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "untouched");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert_eq!(mode(&path), 0o600);
+        // And nothing half-written stays behind.
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
+    }
+
     #[test]
     fn an_existing_token_file_is_tightened_without_being_rewritten() {
         let path = scratch("existing");
@@ -2104,6 +2126,29 @@ mod secret_file_mode_tests {
         let path = scratch("missing");
         restrict_to_owner(&path);
         assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod screenshot_folder_tests {
+    use super::screenshot_folder;
+
+    #[test]
+    fn only_a_recordings_existing_screenshot_folder_will_do() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("screenshots").join("session_AB12CD34");
+        let ask = |p: &std::path::Path| screenshot_folder(&p.to_string_lossy());
+        // Not there yet: the backend makes it, this side never does.
+        assert!(ask(&folder).is_err());
+        assert!(!folder.exists());
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(ask(&folder).unwrap(), folder);
+
+        assert!(ask(root.path()).is_err());
+        assert!(ask(&root.path().join("screenshots")).is_err());
+        assert!(ask(&folder.join("..").join("session_AB12CD34")).is_err());
+        assert!(screenshot_folder("screenshots/session_AB12CD34").is_err());
+        assert!(screenshot_folder("").is_err());
     }
 }
 

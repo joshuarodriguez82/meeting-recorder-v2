@@ -1,0 +1,43 @@
+{
+  "tag_name": "v2.91.1",
+  "draft": false,
+  "prerelease": false,
+  "assets": [
+    {
+      "name": "chrome-extension.zip",
+      "label": "",
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 136681,
+      "digest": "sha256:639f4e1580b8118a1fafb57aa801b737989d9bfa1d4e0b37ff14665464d5d01d",
+      "browser_download_url": "https://github.com/joshuarodriguez82/meeting-recorder-v2/releases/download/v2.91.1/chrome-extension.zip"
+    },
+    {
+      "name": "Meeting.Recorder_2.91.1_universal.zip",
+      "label": "",
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 13701313,
+      "digest": "sha256:739d6697c3e6de3db76b95c24ee8907da271bcd74e10876d4a42506a66a301cb",
+      "browser_download_url": "https://github.com/joshuarodriguez82/meeting-recorder-v2/releases/download/v2.91.1/Meeting.Recorder_2.91.1_universal.zip"
+    },
+    {
+      "name": "Meeting.Recorder_2.91.1_x64-setup.exe",
+      "label": "Meeting Recorder_2.91.1_x64-setup.exe",
+      "content_type": "application/x-msdos-program",
+      "state": "uploaded",
+      "size": 7352450,
+      "digest": "sha256:01337b415784bc04b80e1a823cf247f2417c31e6dc83dd650122516bcf3ab8ec",
+      "browser_download_url": "https://github.com/joshuarodriguez82/meeting-recorder-v2/releases/download/v2.91.1/Meeting.Recorder_2.91.1_x64-setup.exe"
+    },
+    {
+      "name": "Meeting.Recorder_2.91.1_x64_en-US.msi",
+      "label": "Meeting Recorder_2.91.1_x64_en-US.msi",
+      "content_type": "application/x-msdownload",
+      "state": "uploaded",
+      "size": 9113600,
+      "digest": "sha256:c604c0166f038c83f3074752703fb5b2af6799720ac890dee3d11da3dd69cc45",
+      "browser_download_url": "https://github.com/joshuarodriguez82/meeting-recorder-v2/releases/download/v2.91.1/Meeting.Recorder_2.91.1_x64_en-US.msi"
+    }
+  ]
+}
