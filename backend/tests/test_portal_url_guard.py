@@ -24,6 +24,7 @@ than a patched opener: the behaviour under test IS the opener.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import json
 import threading
@@ -50,7 +51,7 @@ from tests.test_portal_push import TOKEN, fake_secrets  # noqa: E402,F401
     "http://[::1]:8080",
 ])
 def test_real_portal_urls_are_accepted(url):
-    assert pps._base_url_error(url) is None
+    assert pps.base_url_error(url) is None
 
 
 @pytest.mark.parametrize("url", [
@@ -68,13 +69,16 @@ def test_real_portal_urls_are_accepted(url):
     # it is refused when the URL is first seen instead.
     "https://portal.example:notaport/api",
     "https://portal.example:99999/api",
+    # The path of the customer is added at the end.
+    "https://portal.example/api?x=1",
+    "https://portal.example/#/clients",
     # The URL is stored and logged as one line.
     "https://portal.example/api path",
     "https://portal.example/api\nX-Injected: 1",
     "https://portal.example/api\t",
 ])
 def test_spoofed_and_unsafe_urls_are_refused(url):
-    assert pps._base_url_error(url) is not None
+    assert pps.base_url_error(url) is not None
 
 
 def test_a_connection_block_with_a_spoofed_api_host_is_refused():
@@ -154,6 +158,18 @@ def servers():
         srv.server_close()
 
 
+def _bound(folder, api_base, customer_id="cust-1"):
+    """A service with one binding and the register it pushes."""
+    svc = PortalPushService(folder, get_portal_url=lambda: "")
+    svc.bind("acme", "genesys migration", customer_id=customer_id,
+             opportunity_name="Genesys Migration", parent_name="",
+             edit_token=TOKEN, api_base=api_base)
+    svc.register_path("acme", "genesys migration").write_text(
+        json.dumps({"client": "acme", "action_items": []}),
+        encoding="utf-8")
+    return svc
+
+
 @pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_a_redirect_is_refused_and_the_token_goes_nowhere(
         tmp_path, fake_secrets, servers, code):  # noqa: F811
@@ -161,14 +177,7 @@ def test_a_redirect_is_refused_and_the_token_goes_nowhere(
     portal = servers(_redirector(
         code, f"http://127.0.0.1:{target.server_port}/elsewhere"))
 
-    svc = PortalPushService(tmp_path, get_portal_url=lambda: "")
-    svc.bind("acme", "genesys migration", customer_id="cust-1",
-             opportunity_name="Genesys Migration", parent_name="",
-             edit_token=TOKEN,
-             api_base=f"http://127.0.0.1:{portal.server_port}")
-    svc.register_path("acme", "genesys migration").write_text(
-        json.dumps({"client": "acme", "action_items": []}),
-        encoding="utf-8")
+    svc = _bound(tmp_path, f"http://127.0.0.1:{portal.server_port}")
 
     with pytest.raises(PortalPermanent) as e:
         svc.push("acme", "genesys migration")
@@ -179,3 +188,69 @@ def test_a_redirect_is_refused_and_the_token_goes_nowhere(
     binding = svc.binding_for("acme", "genesys migration")
     assert "redirect refused" in binding["last_push_result"]
     assert not binding.get("broken")
+
+
+# ── what goes into the address, and what comes back out ──────────────
+
+def test_the_customer_id_stays_one_part_of_the_path(
+        tmp_path, fake_secrets, monkeypatch):  # noqa: F811
+    asked = []
+
+    def record(req, timeout):
+        asked.append(req.full_url)
+        raise OSError("not reached")
+    monkeypatch.setattr(pps, "_open_url", record)
+    svc = _bound(tmp_path, "https://portal.example/api",
+                 customer_id="../../admin?x=/y")
+    with pytest.raises(pps.PortalTransient):
+        svc.push("acme", "genesys migration")
+    assert asked == ["https://portal.example/api/customers/"
+                     "..%2F..%2Fadmin%3Fx%3D%2Fy/engagement/ingest"]
+
+
+def test_an_error_page_cannot_give_away_part_of_the_token(
+        tmp_path, fake_secrets, servers):  # noqa: F811
+    """The answer was cut to 300 characters first. A token across that
+    line was no longer recognised, and most of it was stored and shown."""
+    answer = ("x" * (300 - len(TOKEN) + 2) + TOKEN).encode()
+
+    class _Echo(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(400)
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *a):
+            pass
+    srv = servers(_Echo)
+    svc = _bound(tmp_path, f"http://127.0.0.1:{srv.server_port}")
+    with pytest.raises(PortalPermanent) as e:
+        svc.push("acme", "genesys migration")
+    stored = (tmp_path / pps.BINDINGS_FILENAME).read_text()
+    for text in (str(e.value), stored):
+        assert TOKEN[:10] not in text
+
+
+def test_settings_refuses_a_portal_address_that_would_be_refused_later(
+        monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from routers import settings as route
+    saved = []
+    server = SimpleNamespace(
+        Settings=SimpleNamespace(save_to_env=lambda **kw: saved.append(kw)),
+        _ensure_auto_record_service=None, _reconcile_archive=None,
+        logger=None, svc=SimpleNamespace(
+            recording_svc=None,
+            settings=SimpleNamespace(portal_url="https://portal.example")))
+    monkeypatch.setattr(route, "srv", lambda: server)
+    payload = SimpleNamespace(
+        model_dump=dict, openai_base_url="", live_openai_base_url="",
+        portal_url="http://localhost@evil.example")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(route.save_settings(payload))
+    assert e.value.status_code == 400 and "Portal" in e.value.detail
+    assert saved == []

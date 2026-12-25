@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import secrets
+from utils.endpoint_guard import open_without_redirect
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -124,23 +125,10 @@ def resolve_scope_in(
     return None, None
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse HTTP 3xx redirects so Authorization headers are never
-    forwarded to a different host or downgraded to plaintext HTTP."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
-
-
 def _open_url(req: urllib.request.Request, timeout: float):
-    # URL scheme and host are allow-listed (https / loopback http) and
-    # redirects are disabled so Authorization never leaves the target host.
-    return _NO_REDIRECT_OPENER.open(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-        req, timeout=timeout
-    )
+    # URL scheme and host are allow-listed (https / loopback http), and a
+    # redirect is refused so Authorization never leaves the target host.
+    return open_without_redirect(req, timeout)
 
 
 def _legacy_item_fingerprint(*parts: str) -> str:

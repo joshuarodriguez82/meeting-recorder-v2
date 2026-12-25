@@ -40,6 +40,7 @@ from core._precision import (
 # Same "state it once" reasoning as _precision above: the roster rules
 # are text, they live in one module, and no builder paraphrases them.
 from core.speaker_roster import roster_block, roster_names
+from utils.endpoint_guard import llm_base_url_error
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -477,7 +478,7 @@ class Summarizer:
             # need the openai wheel installed. Any error surfaces at
             # first call rather than at Summarizer construction.
             try:
-                from openai import AsyncOpenAI
+                from openai import AsyncOpenAI, DefaultAsyncHttpxClient
             except ImportError as e:
                 raise RuntimeError(
                     "The 'openai' package is required for non-Anthropic "
@@ -487,6 +488,11 @@ class Summarizer:
             # the easiest "free models" entry point and doesn't require
             # anything running on the user's machine.
             effective_base = (base_url or "").strip() or "https://openrouter.ai/api/v1"
+            # Settings checks the address when it is saved, but one can
+            # also come from an older version or from the file itself.
+            refused = llm_base_url_error(effective_base)
+            if refused:
+                raise ValueError(f"The AI provider's Base URL {refused}.")
             # Ollama accepts any non-empty key. OpenRouter / OpenAI need a
             # real one. We pass a literal placeholder so the client can
             # construct even when the user forgot to paste a key — the
@@ -495,6 +501,11 @@ class Summarizer:
             self._openai_client = AsyncOpenAI(
                 api_key=effective_key,
                 base_url=effective_base,
+                # The SDK follows a redirect by default, and a 307 or 308
+                # sends the whole transcript to the new address. Its own
+                # client class keeps the SDK's timeouts and limits, and
+                # exists whichever HTTP library it is built on.
+                http_client=DefaultAsyncHttpxClient(follow_redirects=False),
             )
 
     def _budget(self, base: int) -> int:

@@ -9,7 +9,9 @@ import time
 from typing import Optional
 
 from routers import RouteTable, srv
-from utils.endpoint_guard import llm_base_url_error, same_origin
+from utils.endpoint_guard import (
+    is_host, llm_base_url_error, port_of, same_origin,
+)
 
 routes = RouteTable()
 
@@ -127,16 +129,16 @@ async def get_provider_available_models(
             models = await asyncio.to_thread(
                 _fetch_anthropic_models, anthropic_key)
         elif prov == "openai":
-            base_lower = base.lower()
-            if "generativelanguage.googleapis" in base_lower:
+            # By the parsed host, never by text found in the URL: with
+            # https://api.example.com/generativelanguage.googleapis the
+            # key saved for example.com went to Google.
+            if is_host(base, "generativelanguage.googleapis.com"):
                 # Use Gemini's NATIVE endpoint (richer metadata) even
                 # though the user's base_url points at /v1beta/openai/.
                 # We have the key either way.
                 models = await asyncio.to_thread(
                     _fetch_gemini_models, openai_key)
-            elif ("ollama" in base_lower or
-                  ":11434" in base_lower or
-                  "localhost:11434" in base_lower):
+            elif port_of(base) == 11434:    # Ollama's own
                 models = await asyncio.to_thread(
                     _fetch_ollama_local_models, base)
             else:

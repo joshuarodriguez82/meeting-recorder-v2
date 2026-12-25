@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from config.settings import not_one_line
 from routers import RouteTable, srv
+from services.portal_push_service import base_url_error as portal_url_error
 from utils.endpoint_guard import llm_base_url_error
 
 routes = RouteTable()
@@ -282,6 +283,17 @@ async def save_settings(payload: SettingsDTO):
                 detail=f"{label} Base URL {reason}.",
             )
 
+    # The portal address gets the same treatment, once it changes: a
+    # push checks it again, and one saved by an older version should not
+    # keep the other settings from being saved.
+    new_portal = (payload.portal_url or "").strip().rstrip("/")
+    old_portal = getattr(svc.settings, "portal_url", "") or ""
+    if new_portal and new_portal != old_portal:
+        reason = portal_url_error(new_portal)
+        if reason:
+            raise HTTPException(
+                status_code=400, detail=f"SA Tools Portal: {reason}.")
+
     # Capture the previous launch_on_startup value BEFORE writing the new
     # one — we only call into the OS to install/remove the auto-launch
     # entry when it actually changes. Otherwise every Save Settings click
@@ -357,7 +369,7 @@ async def save_settings(payload: SettingsDTO):
         live_claude_model=(payload.live_claude_model or "").strip(),
         live_openai_api_key=payload.live_openai_api_key or "",
         live_openai_base_url=(payload.live_openai_base_url or "").strip(),
-        portal_url=(payload.portal_url or "").strip().rstrip("/"),
+        portal_url=new_portal,
         live_anthropic_api_key=payload.live_anthropic_api_key or "",
         live_copilot_mode=(payload.live_copilot_mode or "").strip() or "SA",
         live_copilot_meeting_type=(payload.live_copilot_meeting_type or "").strip() or "General",
