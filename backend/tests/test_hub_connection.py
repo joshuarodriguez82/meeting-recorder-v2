@@ -483,6 +483,10 @@ def test_a_new_client_with_a_renamed_ones_old_name_gets_its_own_project(
 def test_deleting_a_client_leaves_another_on_the_shared_project(svc, hub):
     svc.connect(hub_url=HUB, token=TOKEN)
     _as_2_91_left_it(svc, [], {"acme": "P-37", "globex": "P-37"})
+    data = _data(svc)       # one entry, as folding in 2.90's leaves it
+    for entry in data[CONNECTION_KEY]["clientProjects"].values():
+        entry["projectName"] = "Work"
+    svc._path.write_text(json.dumps(data))
     svc.client_deleted("Acme")
     assert list(_data(svc)[CONNECTION_KEY]["clientProjects"]) == ["globex"]
 
