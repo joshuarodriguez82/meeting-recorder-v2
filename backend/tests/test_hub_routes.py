@@ -27,6 +27,8 @@ def _hub_svc(tmp_path, monkeypatch, scopes):
     present for each, and no network."""
     store = {}
     monkeypatch.setattr(hps.secrets, "get_secret", lambda k: store.get(k, ""))
+    monkeypatch.setattr(hps.secrets, "set_secret",
+                        lambda k, v: store.update({k: v}) or True)
     svc = hps.HubPushService(tmp_path)
     data = {}
     for client, project in scopes:
@@ -115,6 +117,8 @@ ROWS_WITH_UNASSIGNED = ROWS + [
 def _connected_svc(tmp_path, monkeypatch, *, token=True, broken=False):
     store = {}
     monkeypatch.setattr(hps.secrets, "get_secret", lambda k: store.get(k, ""))
+    monkeypatch.setattr(hps.secrets, "set_secret",
+                        lambda k, v: store.update({k: v}) or True)
     svc = hps.HubPushService(tmp_path)
     svc._write({hps.CONNECTION_KEY: {
         "hubUrl": "https://hub.example.com", "workspaceId": "aaaaaaaaa2",

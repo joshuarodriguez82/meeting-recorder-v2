@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from config import secrets
+from utils.endpoint_guard import open_without_redirect
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -124,23 +125,10 @@ def resolve_scope_in(
     return None, None
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Refuse HTTP 3xx redirects so Authorization headers are never
-    forwarded to a different host or downgraded to plaintext HTTP."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
-
-
 def _open_url(req: urllib.request.Request, timeout: float):
-    # URL scheme and host are allow-listed (https / loopback http) and
-    # redirects are disabled so Authorization never leaves the target host.
-    return _NO_REDIRECT_OPENER.open(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-        req, timeout=timeout
-    )
+    # URL scheme and host are allow-listed (https / loopback http), and a
+    # redirect is refused so Authorization never leaves the target host.
+    return open_without_redirect(req, timeout)
 
 
 def _legacy_item_fingerprint(*parts: str) -> str:
@@ -527,7 +515,8 @@ class HubPushService:
             # Read (and quarantine if corrupt) BEFORE writing the keychain so
             # a read/permission error never leaves an orphaned keychain token.
             data = self._read(raise_on_error=True, recover_corrupt=True)
-            if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), token.strip()):
+            if not secrets.set_token(
+                    _TOKEN_KEY_FMT.format(scope=scope), token.strip(), hub_url):
                 raise RuntimeError(
                     "the OS keychain rejected the Context Hub token; binding was not created"
                 )
@@ -575,7 +564,7 @@ class HubPushService:
         scope = scope_key(client_key, project_key)
         with self._lock:
             data = self._read(raise_on_error=True, recover_corrupt=True)
-            secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), "")
+            secrets.forget_token(_TOKEN_KEY_FMT.format(scope=scope))
             existed = scope in data
             data.pop(scope, None)
             self._write(data)
@@ -607,7 +596,7 @@ class HubPushService:
             with self._lock:
                 existing = self._read().get(CONNECTION_KEY) or {}
             if (existing.get("hubUrl") or "").strip().rstrip("/") == hub_url:
-                token = (secrets.get_secret(token_key) or "").strip()
+                token = (secrets.get_token(token_key, hub_url) or "").strip()
         if not token:
             raise ValueError("Personal access token is required")
 
@@ -619,7 +608,7 @@ class HubPushService:
 
         with self._lock:
             data = self._read(raise_on_error=True, recover_corrupt=True)
-            if not secrets.set_secret(token_key, token):
+            if not secrets.set_token(token_key, token, hub_url):
                 raise RuntimeError(
                     "the OS keychain rejected the Context Hub token; nothing was saved"
                 )
@@ -635,7 +624,7 @@ class HubPushService:
             )
             for key in [k for k in data if k != CONNECTION_KEY]:
                 old = data.pop(key)
-                secrets.set_secret(_TOKEN_KEY_FMT.format(scope=key), "")
+                secrets.forget_token(_TOKEN_KEY_FMT.format(scope=key))
                 if not isinstance(old, dict):
                     continue
                 if (
@@ -678,7 +667,7 @@ class HubPushService:
     def disconnect(self) -> bool:
         with self._lock:
             data = self._read(raise_on_error=True, recover_corrupt=True)
-            secrets.set_secret(_TOKEN_KEY_FMT.format(scope=CONNECTION_KEY), "")
+            secrets.forget_token(_TOKEN_KEY_FMT.format(scope=CONNECTION_KEY))
             existed = CONNECTION_KEY in data
             data.pop(CONNECTION_KEY, None)
             self._write(data)
@@ -707,9 +696,7 @@ class HubPushService:
             "hub_url": conn.get("hubUrl", ""),
             "workspace_id": conn.get("workspaceId", ""),
             "workspace_name": conn.get("workspaceName", ""),
-            "token_present": bool(
-                secrets.get_secret(_TOKEN_KEY_FMT.format(scope=CONNECTION_KEY))
-            ),
+            "token_present": bool(self._token(CONNECTION_KEY, conn)),
             "enabled": bool(conn.get("enabled")),
             "broken": bool(conn.get("broken")),
             "broken_reason": conn.get("broken_reason", ""),
@@ -895,9 +882,7 @@ class HubPushService:
         for scope, b in self.bindings().items():
             entry = dict(b) if isinstance(b, dict) else b
             if isinstance(entry, dict):
-                entry["token_present"] = bool(
-                    secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope))
-                )
+                entry["token_present"] = bool(self._token(scope, entry))
                 # The per-item ledger can hold hundreds of sessions; the
                 # settings screen needs only how many meetings went up.
                 entry["pushed_count"] = len(entry.get("pushed_sessions") or [])
@@ -913,7 +898,17 @@ class HubPushService:
         scope, binding = self._resolve_scope(client_key, project_key)
         if not (scope and binding and binding.get("enabled") and not binding.get("broken")):
             return False
-        return bool(secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)))
+        return bool(self._token(scope, binding))
+
+    def _hub_address(self, binding: Dict[str, Any]) -> str:
+        return (binding.get("hubUrl") or self._get_hub_url() or "").strip().rstrip("/")
+
+    def _token(self, scope: str, binding: Dict[str, Any]) -> str:
+        """The binding's access token, if this machine has one for the
+        hub the binding names."""
+        return secrets.get_token(
+            _TOKEN_KEY_FMT.format(scope=scope), self._hub_address(binding)
+        ) or ""
 
     def _record_result(
         self,
@@ -1222,14 +1217,15 @@ class HubPushService:
         token = ""  # noqa: S105  # nosec B105 - filled from the keychain below
 
         def _credentials() -> Tuple[str, str]:
-            url = (binding.get("hubUrl") or self._get_hub_url() or "").strip().rstrip("/")
+            url = self._hub_address(binding)
             err = _base_url_error(url)
             if err:
                 raise HubPermanent(f"Context Hub URL {err}")
-            tok = secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)) or ""
+            tok = self._token(scope, binding)
             if not tok:
                 raise HubPermanent(
-                    "no Context Hub token on this device: enter it in Settings, Context Hub"
+                    "no token on this device for this hub address: "
+                    "enter it in Settings, Context Hub"
                 )
             return url, tok
 
@@ -1422,10 +1418,10 @@ class HubPushService:
         scope, binding = self._resolve_scope(client_key, project_key)
         if not scope or not binding or not binding.get("enabled") or binding.get("broken"):
             return ""
-        hub_url = (binding.get("hubUrl") or self._get_hub_url() or "").strip().rstrip("/")
+        hub_url = self._hub_address(binding)
         if _base_url_error(hub_url):
             return ""
-        token = secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)) or ""
+        token = self._token(scope, binding)
         if not token:
             return ""
 

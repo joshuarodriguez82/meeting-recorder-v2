@@ -152,9 +152,15 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             svc.pipeline.fail(
                 "Processing produced no transcript for this recording.")
             return {"ok": False, "stages": stages}
+        if svc.summarizer is None:
+            # Every extraction needs it, and none would say why it
+            # failed. The transcript is saved, and still goes where the
+            # meeting's files go.
+            _export_after_processing(session_id)
+            raise HTTPException(status_code=400, detail=svc.no_ai())
         transcript = session.full_transcript()
         notes = _llm_notes(session)
-        images = list(session.screenshots or [])
+        images = srv()._session_images(session)
         meeting_date = _meeting_date(session)
 
         async def _do_summary():
@@ -457,7 +463,7 @@ async def create_follow_up_drafts(session_id: str, req: FollowUpDraftsRequest):
     svc = srv().svc
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400, detail="Anthropic API key required")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")

@@ -9,6 +9,7 @@ from datetime import datetime
 
 from routers import RouteTable, srv
 from services.ghost_sessions import clear
+from utils.access_log_redaction import install_access_log_redaction
 from utils.session_activity import busy_session_ids
 
 routes = RouteTable()
@@ -16,6 +17,9 @@ routes = RouteTable()
 
 @routes.on_event("startup")
 async def startup():
+    # Here as well as in server.py's __main__, for a server started
+    # another way.
+    install_access_log_redaction()
     ACTIVE_CAPTURE_WINDOW_S = srv().ACTIVE_CAPTURE_WINDOW_S
     STATUS_SKIPPED_ACTIVE = srv().STATUS_SKIPPED_ACTIVE
     _AUTO_PROCESS_MAX_CRASH_RESUMES = srv()._AUTO_PROCESS_MAX_CRASH_RESUMES

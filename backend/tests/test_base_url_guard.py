@@ -58,6 +58,10 @@ def test_accepted_base_urls(url):
     "ftp://api.example.com/v1",
     "file:///etc/hosts",
     "javascript:alert(1)",
+    # "/models" and the like are added at the end.
+    "https://api.example.com/v1?key=x",
+    "https://api.example.com/v1#frag",
+    "https://api.example.com/v1?",
     "api.example.com/v1",                     # no scheme
     "https:///v1",                            # no host
     "https://api.example.com/v1\nOPENAI_API_KEY=x",   # a second config.env line
@@ -236,6 +240,30 @@ def test_gemini_key_only_goes_out_for_the_saved_gemini_endpoint(monkeypatch):
     assert calls and all(key in ("", None) for _, _, key in calls)
 
 
+@pytest.mark.parametrize("path", [
+    "/generativelanguage.googleapis", "/generativelanguage.googleapis.com/v1",
+])
+def test_a_key_does_not_go_to_google_because_the_path_says_so(
+        monkeypatch, path):
+    """Same origin as the saved endpoint, so the key is sent; it has to
+    be sent THERE. It went to Google, in a query string."""
+    _, calls = _list_models(monkeypatch, SAVED,
+                            base_url=f"https://api.example.com{path}")
+    assert calls == [("openai_compat", f"https://api.example.com{path}",
+                      "main-key-placeholder")]
+
+
+def test_only_ollamas_port_means_ollama(monkeypatch):
+    """Its listing sends no key, so a hosted endpoint with the word in
+    its address came back empty or refused."""
+    url = "https://api.example.com/ollama:11434/v1"
+    _, calls = _list_models(monkeypatch, SAVED, base_url=url)
+    assert calls == [("openai_compat", url, "main-key-placeholder")]
+    lan = "http://192.168.1.50:11434/v1"
+    _, calls = _list_models(monkeypatch, dict(openai_base_url=lan))
+    assert calls == [("ollama", lan, None)]
+
+
 def test_local_ollama_listing_still_works(monkeypatch):
     _, calls = _list_models(
         monkeypatch, dict(openai_base_url="http://localhost:11434/v1"))
@@ -322,3 +350,102 @@ def test_the_model_list_fetch_still_reads_a_direct_answer():
                 "data": [{"id": "m1"}]}
     finally:
         srv.shutdown()
+
+
+# ── the client that sends the transcript ─────────────────────────────
+
+@pytest.fixture
+def openai_sdk(monkeypatch):
+    """The two names core/summarizer.py takes from the SDK. Recorded, not
+    imitated: with the real package a client built this way was checked
+    not to follow a 307 or 308."""
+    import sys
+    built = SimpleNamespace(clients=[], transports=[])
+
+    class DefaultAsyncHttpxClient:
+        def __init__(self, **kw):
+            built.transports.append(kw)
+
+    class AsyncOpenAI:
+        def __init__(self, **kw):
+            built.clients.append(kw)
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(
+        AsyncOpenAI=AsyncOpenAI,
+        DefaultAsyncHttpxClient=DefaultAsyncHttpxClient))
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(
+        AsyncAnthropic=object))
+    # Imported against the stand-ins, so not left for other tests.
+    monkeypatch.delitem(sys.modules, "core.summarizer", raising=False)
+    yield built
+    sys.modules.pop("core.summarizer", None)
+
+
+def _summarizer(base_url):
+    from core.summarizer import Summarizer
+    return Summarizer(api_key="", model="m", provider="openai",
+                      base_url=base_url, openai_api_key="key-placeholder")
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost.evil.example/v1", "http://api.example.com/v1",
+    "http://169.254.169.254/latest",
+])
+def test_no_client_is_built_for_an_address_settings_would_refuse(
+        openai_sdk, url):
+    """config.env may hold one from before the check, or be edited."""
+    with pytest.raises(ValueError, match="Base URL"):
+        _summarizer(url)
+    assert openai_sdk.clients == []
+
+
+def test_the_client_does_not_follow_redirects(openai_sdk):
+    _summarizer("https://api.example.com/v1")
+    _summarizer("")     # the default provider
+    assert openai_sdk.transports == [{"follow_redirects": False}] * 2
+    assert all(c["http_client"] is not None for c in openai_sdk.clients)
+
+
+# ── the reachability check in Diagnostics ────────────────────────────
+
+def test_the_probe_neither_asks_metadata_addresses_nor_follows(monkeypatch):
+    asked = []
+
+    class _Metadata(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    target = _serve(_Metadata)
+
+    class _Redirects(_Metadata):
+        def do_GET(self):
+            self.send_response(307)
+            self.send_header(
+                "Location", f"http://127.0.0.1:{target.server_port}/secret")
+            self.end_headers()
+    hop = _serve(_Redirects)
+    try:
+        ok, detail = server._probe_http(
+            f"http://127.0.0.1:{hop.server_port}/v1/models")
+        assert ok and "307" in detail       # something is listening
+        assert asked == []
+        ok, _ = server._probe_http(
+            f"http://127.0.0.1:{target.server_port}/v1/models")
+        assert ok and asked == ["/v1/models"]
+    finally:
+        target.shutdown(), hop.shutdown()
+    ok, detail = server._probe_http("http://169.254.169.254/v1/models")
+    assert not ok and "https" in detail
+
+
+def test_diagnostics_names_an_address_that_is_refused(monkeypatch):
+    monkeypatch.setattr(server.svc, "settings", SimpleNamespace(
+        is_configured=True, ai_provider="openai", recordings_dir="",
+        openai_base_url="http://nas.example/v1", live_copilot_enabled=False,
+        claude_model="m"))
+    checks = {c["id"]: c for c in server._gather_diagnostics()["checks"]}
+    assert checks["main_provider"]["status"] == "error"
+    assert "https://" in checks["main_provider"]["detail"]

@@ -70,12 +70,14 @@ import re
 import tempfile
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from config import secrets
+from utils.endpoint_guard import open_without_redirect
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -112,19 +114,48 @@ def scope_key(client_key: str, project_key: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", raw.strip().lower())
 
 
-def _base_url_error(url: str) -> Optional[str]:
-    """Scheme allow-list for any base URL a push could target: https
-    only, plus http for a localhost dev portal. urllib would happily
-    open file:// or a custom scheme otherwise — this is the actual
-    mitigation the B310/semgrep audit rules exist to prompt."""
+#: The only hosts plain http may reach: this machine, for a dev portal.
+#: Compared against the PARSED hostname. A prefix test on the raw string
+#: accepted http://localhost.evil.example and http://localhost@evil.example
+#: — a different host in both cases — and would have sent the register
+#: and the edit token there in clear text.
+_LOCAL_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+_URL_RULE = "URL must be https:// (or http://localhost for a dev portal)"
+
+
+def base_url_error(url: str) -> Optional[str]:
+    """Allow-list for any base URL a push could target: https to a named
+    host, plus http to this machine for a dev portal. urllib would
+    happily open file:// or a custom scheme otherwise — this is the
+    actual mitigation the B310/semgrep audit rules exist to prompt."""
     if not url:
         return "no URL"
-    if not (url.startswith("https://")
-            or url.startswith("http://127.0.0.1")
-            or url.startswith("http://localhost")):
-        return ("URL must be https:// (or http://localhost for a dev "
-                "portal)")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return "URL must not contain spaces or line breaks"
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        has_credentials = (parsed.username is not None
+                           or parsed.password is not None)
+        parsed.port  # noqa: B018 - raises ValueError on a bad port
+    except ValueError:
+        return "URL is not valid"
+    if parsed.scheme not in ("https", "http") or not host:
+        return _URL_RULE
+    if has_credentials:
+        return "URL must not carry a username or password"
+    if "?" in url or "#" in url:
+        return "URL must not contain ? or #"
+    if parsed.scheme == "http" and host not in _LOCAL_HTTP_HOSTS:
+        return _URL_RULE
     return None
+
+
+def _open_url(req: urllib.request.Request, timeout: float):
+    """Open a request whose URL base_url_error has accepted. A redirect
+    is refused, so X-Edit-Token reaches no other host."""
+    return open_without_redirect(req, timeout)
 
 
 def parse_connection(text: str) -> Dict[str, str]:
@@ -156,7 +187,7 @@ def parse_connection(text: str) -> Dict[str, str]:
     if missing:
         raise ValueError(
             f"the connection block is missing {', '.join(missing)}")
-    err = _base_url_error(api)
+    err = base_url_error(api)
     if err:
         raise ValueError(f"the connection block's api {err}")
     return {
@@ -220,7 +251,7 @@ class PortalPushService:
             raise ValueError("edit_token is required")
         api_base = (api_base or "").strip().rstrip("/")
         if api_base:
-            err = _base_url_error(api_base)
+            err = base_url_error(api_base)
             if err:
                 raise ValueError(f"api {err}")
         if not (project_key or "").strip():
@@ -230,8 +261,15 @@ class PortalPushService:
             raise ValueError("bindings are per project; a client-level "
                              "binding would push the rollup register")
         scope = scope_key(client_key, project_key)
-        if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope),
-                                  edit_token.strip()):
+        address = self._push_address({"apiBase": api_base})
+        if not address:
+            # The token would go to whichever address turned up first.
+            raise ValueError("the portal's address is missing: paste the "
+                             "whole connection block, or set the SA Tools "
+                             "Portal address in Settings")
+        if not secrets.set_token(
+                _TOKEN_KEY_FMT.format(scope=scope), edit_token.strip(),
+                address):
             # A binding whose token silently failed to store would push
             # tokenless forever and read as portal breakage. Refuse.
             raise RuntimeError(
@@ -259,7 +297,7 @@ class PortalPushService:
 
     def unbind(self, client_key: str, project_key: str) -> bool:
         scope = scope_key(client_key, project_key)
-        secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), "")
+        secrets.forget_token(_TOKEN_KEY_FMT.format(scope=scope))
         with self._lock:
             data = self._read()
             existed = scope in data
@@ -288,8 +326,7 @@ class PortalPushService:
         for scope, b in self.bindings().items():
             entry = dict(b) if isinstance(b, dict) else b
             if isinstance(entry, dict):
-                entry["token_present"] = bool(secrets.get_secret(
-                    _TOKEN_KEY_FMT.format(scope=scope)))
+                entry["token_present"] = bool(self._token(scope, entry))
             out[scope] = entry
         return out
 
@@ -306,8 +343,20 @@ class PortalPushService:
         # with the recordings dir, the keychain does not. A machine
         # without the token quietly declines instead of erroring on
         # every register write.
-        scope = scope_key(client_key, project_key)
-        return bool(secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)))
+        return bool(self._token(scope_key(client_key, project_key), b))
+
+    def _push_address(self, binding: dict) -> str:
+        """Where a binding pushes to: its own api base, from the pasted
+        connection block. The Settings portal URL is only a fallback for
+        bindings made before the block carried one."""
+        own = (binding.get("apiBase") or "").strip().rstrip("/")
+        return own or (self._get_portal_url() or "").strip().rstrip("/")
+
+    def _token(self, scope: str, binding: dict) -> str:
+        """The binding's edit token, if this machine has one for the
+        address the binding pushes to."""
+        return secrets.get_token(_TOKEN_KEY_FMT.format(scope=scope),
+                                 self._push_address(binding)) or ""
 
     def _record_result(self, scope: str, *, ok: bool, note: str,
                        broken: bool = False) -> None:
@@ -343,12 +392,7 @@ class PortalPushService:
             raise PortalBindingBroken(
                 binding.get("broken_reason") or "binding marked broken")
 
-        # The binding's own api base (from the pasted connection block)
-        # is the push target. The Settings portal URL is only a fallback
-        # for bindings made before the block carried the api host.
-        base_url = (binding.get("apiBase") or "").strip().rstrip("/")
-        if not base_url:
-            base_url = (self._get_portal_url() or "").strip().rstrip("/")
+        base_url = self._push_address(binding)
         if not base_url:
             raise PortalPermanent(
                 "this binding has no api URL — re-bind by pasting the "
@@ -356,11 +400,11 @@ class PortalPushService:
         # Scheme allow-list, checked BEFORE the request is built:
         # bind() validates at bind time, but the bindings file and the
         # Settings value are both user-editable on disk.
-        err = _base_url_error(base_url)
+        err = base_url_error(base_url)
         if err:
             raise PortalPermanent(f"portal api {err}")
 
-        token = secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)) or ""
+        token = self._token(scope, binding)
         if not token:
             # PER-MACHINE state, never binding damage. The bindings
             # file can live in a synced folder and roam between the
@@ -373,8 +417,9 @@ class PortalPushService:
             # does not push; should_push() already keeps it out of
             # the queue.
             raise PortalPermanent(
-                "no edit token on this device — paste the portal's "
-                "connection block once on this machine to push from it")
+                "no edit token on this device for this portal address. "
+                "Paste the portal's connection block once on this machine "
+                "to push from it")
 
         reg_path = self.register_path(client_key, project_key)
         try:
@@ -388,7 +433,8 @@ class PortalPushService:
         # VERBATIM. The file's parsed object, under one key. Nothing
         # renamed, resolved, flattened or filtered.
         body = json.dumps({"register": register}).encode("utf-8")
-        url = (f"{base_url}/customers/{binding['customerId']}"
+        customer = urllib.parse.quote(str(binding["customerId"]), safe="")
+        url = (f"{base_url}/customers/{customer}"
                f"/engagement/ingest")
         req = urllib.request.Request(
             url, data=body, method="POST",
@@ -398,11 +444,9 @@ class PortalPushService:
             })
 
         try:
-            # The URL's scheme is allow-listed (https / localhost http)
-            # a few lines up — the mitigation the audit rules below
-            # exist to prompt.
-            with urllib.request.urlopen(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-                    req, timeout=_HTTP_TIMEOUT_S) as resp:
+            # The URL is allow-listed (https / this-machine http) a few
+            # lines up, and _open_url refuses to follow a redirect.
+            with _open_url(req, _HTTP_TIMEOUT_S) as resp:
                 text = resp.read().decode("utf-8", "replace")
                 status = resp.status
         except urllib.error.HTTPError as e:
@@ -431,7 +475,8 @@ class PortalPushService:
             logger.info(f"portal push {scope}: {note}")
             return parsed
 
-        detail = self._redact(text.strip()[:300], token)
+        # Redacted first: a cut through the token would leave most of it.
+        detail = self._redact(text.strip(), token)[:300]
         if status == 403:
             # Broken binding, by contract. Mark it so the enqueue filter
             # stops future pushes, and refuse to be retried.
@@ -440,6 +485,16 @@ class PortalPushService:
                 note=f"403 — edit token rejected; re-bind this project "
                      f"in Settings. {detail}")
             raise PortalBindingBroken("edit token rejected (403)")
+        if 300 <= status < 400:
+            # Refused, not followed (see _open_url). The api URL is
+            # wrong or has moved; retrying the same URL cannot fix that.
+            self._record_result(
+                scope, ok=False,
+                note=f"{status} — redirect refused; check the portal "
+                     f"api URL")
+            raise PortalPermanent(
+                f"portal answered with a redirect ({status}); refusing "
+                f"to follow it")
         if status in (400, 422):
             self._record_result(scope, ok=False,
                                 note=f"{status} — {detail}")

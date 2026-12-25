@@ -83,7 +83,7 @@ async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
     svc.load_settings()
     if not svc.summarizer:
         raise HTTPException(status_code=400,
-                            detail="AI provider not configured")
+                            detail=svc.no_ai())
 
     sessions = svc.session_svc.list_sessions()
     related = []
@@ -299,7 +299,7 @@ async def prep_brief(req: PrepBriefRequest):
     svc = srv().svc
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400, detail="Anthropic API key required")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     sessions = svc.session_svc.list_sessions()
     # Filter: when client+project are both set we AND them (project always
     # belongs to a client). When only one is set, filter by that alone.

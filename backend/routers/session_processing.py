@@ -96,7 +96,7 @@ async def make_catch_up(session_id: str):
     svc = srv().svc
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400, detail="AI provider not configured.")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -278,7 +278,7 @@ async def summarize_session(session_id: str, req: TemplateRequest):
     svc = srv().svc
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400, detail="Anthropic API key required")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -297,7 +297,7 @@ async def summarize_session(session_id: str, req: TemplateRequest):
                 prompt=prompt_text,
                 notes=_llm_notes(session),
                 template_name=req.template,
-                image_paths=list(session.screenshots or []),
+                image_paths=srv()._session_images(session),
                 copilot_observations=_copilot_observations_blob(session),
                 meeting_date=_meeting_date(session),
             )
@@ -349,7 +349,7 @@ async def structured(session_id: str):
     svc = srv().svc
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400, detail="AI provider not configured")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     try:
         counts = await _extract_structured_and_save(session_id)
         return {"ok": True, "counts": counts}

@@ -358,6 +358,8 @@ def test_processing_skips_the_speech_models_for_a_transcript(
     monkeypatch.setattr(server.svc, "_services_ready", True)
     monkeypatch.setattr(server.svc, "session_svc", svc)
 
+    monkeypatch.setattr(server.svc, "summarizer", object())
+
     loads = []
     monkeypatch.setattr(server.svc, "ensure_models_loaded",
                         lambda: loads.append(1))

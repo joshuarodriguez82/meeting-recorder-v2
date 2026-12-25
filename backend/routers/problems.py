@@ -1,6 +1,7 @@
 """
 RFC 7807 exception handlers: HTTPException, request validation errors
-and uncaught exceptions all answer with application/problem+json. The
+and uncaught exceptions all answer with application/problem+json.
+AnswerUncaughtErrors sends the last of these from inside CORS. The
 response builder and status phrases stay in server.py and are read from
 it at call time (see routers/__init__.py).
 """
@@ -70,3 +71,35 @@ async def _problem_unhandled_handler(request: Request, exc: Exception):
         problem_type="tag:meeting-recorder/errors/unhandled",
         exception_class=exc.__class__.__name__,
     )
+
+
+class AnswerUncaughtErrors:
+    """Sends the 500 for an uncaught exception from inside CORSMiddleware.
+
+    Starlette runs the handler for Exception in a layer of its own that
+    is outside every middleware an app adds, so those replies had no CORS
+    headers and the window saw "Failed to fetch" instead of the reason.
+    Plain ASGI, so a streamed response passes straight through."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def note_start(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, note_start)
+        except Exception as exc:
+            if started:
+                # Half a reply is out: only closing the connection is left.
+                raise
+            response = await _problem_unhandled_handler(Request(scope), exc)
+            await response(scope, receive, send)

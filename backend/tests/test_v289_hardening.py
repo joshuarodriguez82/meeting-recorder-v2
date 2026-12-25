@@ -76,7 +76,9 @@ def test_hub_base_url_accepts_valid_urls(good_url):
     assert _base_url_error(good_url) is None
 
 
-def test_hub_http_client_refuses_redirects_and_never_forwards_token(tmp_path):
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_hub_http_client_refuses_redirects_and_never_forwards_token(
+        tmp_path, status):
     target_hits = []
 
     class _TargetHandler(http.server.BaseHTTPRequestHandler):
@@ -85,6 +87,9 @@ def test_hub_http_client_refuses_redirects_and_never_forwards_token(tmp_path):
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b"{}")
+
+        # What a client that follows a redirected POST usually sends.
+        do_GET = do_POST
 
         def log_message(self, *args):
             pass
@@ -96,7 +101,7 @@ def test_hub_http_client_refuses_redirects_and_never_forwards_token(tmp_path):
 
     class _RedirectHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            self.send_response(302)
+            self.send_response(status)
             self.send_header("Location", f"http://127.0.0.1:{target_port}/steal")
             self.end_headers()
 

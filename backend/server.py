@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -334,16 +335,27 @@ if not hasattr(_np, 'NaN'):
 if not hasattr(_np, 'NAN'):
     _np.NAN = _np.nan
 
+
+def _full_checkpoints_by_default(load):
+    """torch.load as it was before 2.6 for callers that don't say. The
+    voice models are full checkpoints, which can run code as they load;
+    a caller that asks for weights only still gets that.
+
+    None counts as not saying: Lightning passes it explicitly, and torch
+    takes it to mean True."""
+    def wrapper(f, *args, **kwargs):
+        if kwargs.get("weights_only") is None:
+            kwargs["weights_only"] = False
+        return load(f, *args, **kwargs)
+    return wrapper
+
+
 try:
     import torch as _torch
     from torch.torch_version import TorchVersion as _TorchVersion
     _torch.serialization.add_safe_globals([_TorchVersion])
-    _orig_torch_load = _torch.load
-    def _patched_torch_load(f, *args, **kwargs):
-        kwargs['weights_only'] = False
-        return _orig_torch_load(f, *args, **kwargs)
-    _torch.load = _patched_torch_load
-except Exception:
+    _torch.load = _full_checkpoints_by_default(_torch.load)
+except Exception:  # nosec B110 - torch may be missing; said when a model loads
     # torch not installed or can't patch — will fail later with clearer msg
     pass
 
@@ -383,7 +395,7 @@ except Exception:
     pass
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -486,7 +498,10 @@ from services.speaker_profile_service import (
 from utils import events
 from utils import diagnostics_bundle
 from utils.atomic_io import copy_atomic
+from utils.endpoint_guard import llm_base_url_error, open_without_redirect
 from utils.logger import get_logger
+from utils.paths import resolve_within
+from utils.session_ids import is_session_id
 
 # Heavy ML imports deferred to avoid blocking startup. These load torch +
 # pyannote which take several seconds. Imported lazily inside
@@ -497,12 +512,22 @@ Summarizer = None  # type: ignore
 
 logger = get_logger(__name__)
 
+
+def _known_session_id(request: Request) -> None:
+    """For every route with a {session_id}: no file is looked up, let
+    alone deleted, for something that cannot be one."""
+    value = request.path_params.get("session_id")
+    if value is not None and not is_session_id(value):
+        raise HTTPException(status_code=404, detail="Session not found")
+
+
 # The version here is what /openapi.json advertises, which is what a
 # non-MCP assistant reads to know which build it is talking to. It
 # said "2.0.0" for 70 releases; see diagnostics_bundle.health_payload.
 app = FastAPI(title="Meeting Recorder Backend",
               version=diagnostics_bundle.app_version()
-              or diagnostics_bundle.UNKNOWN_VERSION)
+              or diagnostics_bundle.UNKNOWN_VERSION,
+              dependencies=[Depends(_known_session_id)])
 
 # Routers reach this module through routers.srv(), never `import
 # server`: in the shipped app this module is __main__. See routers/__init__.py.
@@ -536,15 +561,6 @@ _ALLOWED_ORIGINS = [
 #     origin scheme entirely.
 _ALLOWED_ORIGIN_REGEX = r"^chrome-extension://[a-z0-9]+/?$"
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_ALLOWED_ORIGINS,
-    allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 # ── Sidecar auth ─────────────────────────────────────────────────────
 #
@@ -557,7 +573,8 @@ app.add_middleware(
 #
 #   - Authorization: Bearer <token>   (the api.ts request wrapper)
 #   - ?token=<token>                  (EventSource and <audio>/<img>
-#                                      src URLs, which can't set headers)
+#                                      src URLs, which can't set headers:
+#                                      _TOKEN_IN_URL, and nothing else)
 #
 # Fails CLOSED: if MEETING_RECORDER_TOKEN is absent, every non-exempt
 # request gets 401 rather than sailing through unauthenticated. The
@@ -592,8 +609,17 @@ elif not _AUTH_TOKEN:
         "MEETING_RECORDER_AUTH_DISABLED=1 to explicitly run without auth.")
 
 
+# A URL ends up in logs and in history, where a header does not.
+_TOKEN_IN_URL = re.compile(
+    r"/recording/transcript/stream"
+    r"|/recording/screenshots/[^/]+"
+    r"|/sessions/[^/]+/audio"
+    r"|/sessions/[^/]+/screenshots/[^/]+")
+
+
 def _request_presents_token(request: Request) -> bool:
-    """True if the request carries the shared token in either channel."""
+    """True if the request carries the shared token, in the header or,
+    for the few GETs that cannot set one, in the URL."""
     import secrets as _secrets
 
     auth_header = request.headers.get("authorization", "")
@@ -601,6 +627,9 @@ def _request_presents_token(request: Request) -> bool:
         presented = auth_header[len("Bearer "):].strip()
         if presented and _secrets.compare_digest(presented, _AUTH_TOKEN):
             return True
+    if request.method != "GET" \
+            or not _TOKEN_IN_URL.fullmatch(request.url.path):
+        return False
     query_token = request.query_params.get("token", "")
     return bool(query_token) and _secrets.compare_digest(query_token, _AUTH_TOKEN)
 
@@ -612,8 +641,7 @@ from routers.auth import (  # noqa: E402,F401
     routes as _auth_routes,
 )
 
-# Middleware from routers/auth.py, registered where it used to be so
-# the middleware stack keeps its order relative to CORSMiddleware.
+# Middleware from routers/auth.py. CORS goes around it, further down.
 _auth_routes.register(app)
 
 
@@ -681,6 +709,7 @@ def _problem_response(
 # Moved to routers/problems.py and re-exported, so server.py code
 # and callers that name these keep working (see routers/__init__.py).
 from routers.problems import (  # noqa: E402,F401
+    AnswerUncaughtErrors,
     _problem_http_exception_handler,
     _problem_unhandled_handler,
     _problem_validation_handler,
@@ -689,6 +718,21 @@ from routers.problems import (  # noqa: E402,F401
 
 # Exception handlers from routers/problems.py.
 _problems_routes.register(app)
+
+# Each add_middleware() goes outside the ones before it, so from here in:
+# CORS, uncaught errors, the token check. CORS has to be the outermost.
+# A reply without its headers never reaches the window or the extension:
+# fetch() reports "Failed to fetch", so a rejected token looked like a
+# backend that was not running.
+app.add_middleware(AnswerUncaughtErrors)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ── Lazy service container ──────────────────────────────────────────
@@ -757,6 +801,10 @@ class Services:
         # `live_ai_provider` is set; otherwise we point this at the same
         # instance as `summarizer` so the tick code can stay branch-free.
         self.live_summarizer: Optional[Summarizer] = None
+        # Why a client that is configured could not be built, for the
+        # person who asks for it. Empty when nothing went wrong.
+        self.ai_problem = ""
+        self.live_ai_problem = ""
         self.current_session: Optional[Session] = None
         self.models_ready = False
         self.models_loading = False
@@ -1070,6 +1118,7 @@ class Services:
             # endpoint (openai_base_url / openai_api_key, or a local Ollama
             # URL which needs no real key).
             s = self.settings
+            self.ai_problem = self.live_ai_problem = ""
             have_llm = False
             if s.ai_provider == "openai":
                 have_llm = bool(s.openai_api_key) or bool(s.openai_base_url)
@@ -1095,6 +1144,10 @@ class Services:
                     # surface the error at first use.
                     logger.warning(f"Summarizer init failed: {e}")
                     self.summarizer = None
+                    self.ai_problem = str(e)
+            else:
+                # Not the one from before: its key was just removed.
+                self.summarizer = None
             # Live Co-Pilot override summarizer. When `live_ai_provider`
             # is set we build a second Summarizer pointing at whatever
             # cheap/free model the user picked for live ticks (local
@@ -1125,10 +1178,13 @@ class Services:
                             openai_api_key=s.live_openai_api_key,
                         )
                 except Exception as e:
+                    # Not the main one instead: whoever chose a model on
+                    # their own network for live calls would have every
+                    # call sent to the main provider without knowing.
                     logger.warning(
-                        f"Live Co-Pilot summarizer init failed "
-                        f"(falling back to main summarizer): {e}")
-                    self.live_summarizer = self.summarizer
+                        f"Live Co-Pilot summarizer init failed: {e}")
+                    self.live_summarizer = None
+                    self.live_ai_problem = str(e)
             else:
                 self.live_summarizer = self.summarizer
             # QAService threads search_svc + summarizer together. Either
@@ -1140,6 +1196,15 @@ class Services:
             # purpose — see _services_ready in __init__.
             self._services_ready = True
         return self.settings
+
+    def no_ai(self, live: bool = False) -> str:
+        """Why there is no AI client (``live``: for the Live Co-Pilot),
+        in words for the person who asked for something that needs one."""
+        problem = (self.live_ai_problem if live else "") or self.ai_problem
+        if problem:
+            return f"{problem} Change it in Settings, then try again."
+        return ("No AI provider is set up. Add an API key or a local "
+                "model's address in Settings, then try again.")
 
     def ensure_models_loaded(self):
         """Blocking: load transcription + diarization engines if not loaded.
@@ -1398,16 +1463,11 @@ def _stdlib_get_json(
     import json as _json
     import urllib.request as _urlreq
 
-    class _NoRedirect(_urlreq.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, hdrs, newurl):
-            return None
-
     req = _urlreq.Request(
         _require_http_url(url),
         headers=headers or {"User-Agent": "MeetingRecorder/2"},
     )
-    opener = _urlreq.build_opener(_NoRedirect())
-    with opener.open(req, timeout=timeout) as resp:  # nosec B310 — scheme checked above
+    with open_without_redirect(req, timeout=timeout) as resp:
         return _json.loads(resp.read().decode("utf-8"))
 
 
@@ -1475,11 +1535,14 @@ def _fetch_gemini_models(api_key: str) -> list[dict]:
     """Gemini's native /v1beta/models endpoint (NOT the OpenAI-compat
     one — the native one returns more useful metadata including
     supported generation methods, so we filter to chat-capable models
-    only). Auth via ``?key=`` query param, not Authorization header."""
+    only). The key goes in Google's own header: in the URL it would be
+    in any log line or error that names the address."""
     if not api_key:
         return []
     data = _stdlib_get_json(
-        f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        headers={"x-goog-api-key": api_key,
+                 "User-Agent": "MeetingRecorder/2"},
     )
     out: list[dict] = []
     for m in data.get("models", []):
@@ -2303,7 +2366,7 @@ def _copilot_deps():
     transcriber = rec.live_transcriber
     if transcriber is None or not transcriber.is_running:
         return None
-    coach = svc.live_summarizer or svc.summarizer
+    coach = svc.live_summarizer
     session = rec.current_session
     if coach is None or session is None:
         return None
@@ -2350,10 +2413,8 @@ def _copilot_precheck() -> None:
         raise HTTPException(
             status_code=409,
             detail="Live transcription isn't running for this recording.")
-    if (svc.live_summarizer or svc.summarizer) is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Summarizer not ready — check provider/API key in Settings.")
+    if svc.live_summarizer is None:
+        raise HTTPException(status_code=503, detail=svc.no_ai(live=True))
 
 
 # ── In-call recap and notes ─────────────────────────────────────────
@@ -2690,17 +2751,21 @@ def _resolve_within_scan_roots(raw_path: Optional[str]) -> Optional[Path]:
     """
     if not raw_path:
         return None
-    try:
-        resolved = Path(raw_path).expanduser().resolve()
-    except OSError:
-        return None
-    for root in svc.session_svc.scan_roots():
-        try:
-            resolved.relative_to(root)
-            return resolved
-        except ValueError:
-            continue
-    return None
+    return resolve_within(raw_path, svc.session_svc.scan_roots())
+
+
+def _session_images(session) -> list[str]:
+    """The session's screenshots that may be sent to the AI provider.
+    The list comes from the session file (see above): without the check,
+    a synced file could have any picture on this machine uploaded."""
+    kept = []
+    for raw in session.screenshots or []:
+        if _resolve_within_scan_roots(raw) is not None:
+            kept.append(raw)
+        else:
+            logger.warning("Session %s: not sending an image from outside "
+                           "the recordings folders", session.session_id)
+    return kept
 
 
 async def _auto_extract_commitments(session) -> None:
@@ -4117,15 +4182,10 @@ def _resolve_within_app_data_dir(raw_path: str) -> Optional[Path]:
     test (and a future relocation) can point it elsewhere.
     """
     try:
-        resolved = Path(raw_path).expanduser().resolve()
         root = Path(USER_DATA_DIR).expanduser().resolve()
     except OSError:
         return None
-    try:
-        resolved.relative_to(root)
-        return resolved
-    except ValueError:
-        return None
+    return resolve_within(raw_path, [root])
 
 
 def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
@@ -4134,10 +4194,6 @@ def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
     per-client Drive folders), but they are still app-configured
     destinations — a path inside one is a path the app itself wrote to.
     Returns None on any failure or non-containment."""
-    try:
-        resolved = Path(raw_path).expanduser().resolve()
-    except OSError:
-        return None
     try:
         configs = (svc.client_cfg_svc.get_all() or {}).values() \
             if svc.client_cfg_svc else []
@@ -4148,10 +4204,12 @@ def _resolve_within_client_export_folders(raw_path: str) -> Optional[Path]:
         if not folder:
             continue
         try:
-            resolved.relative_to(Path(folder).expanduser().resolve())
-            return resolved
-        except (ValueError, OSError):
+            root = Path(folder).expanduser().resolve()
+        except (OSError, ValueError, RuntimeError):
             continue
+        resolved = resolve_within(raw_path, [root])
+        if resolved is not None:
+            return resolved
     return None
 
 
@@ -4416,8 +4474,7 @@ async def _run_extraction(session_id: str, extractor_name: str, field_name: str,
                            export_fn_name: str, extra_arg=None):
     svc.load_settings()
     if not svc.summarizer:
-        raise HTTPException(status_code=400,
-                            detail="Anthropic API key required")
+        raise HTTPException(status_code=400, detail=svc.no_ai())
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -4671,7 +4728,7 @@ async def _extract_and_save(
             return await method(
                 transcript, prompt=prompt_text,
                 notes=notes, template_name=template,
-                image_paths=list(session.screenshots or []),
+                image_paths=_session_images(session),
                 copilot_observations=_copilot_observations_blob(session),
                 meeting_date=_meeting_date(session))
         result = await _llm_call_with_retry(_summarize, method_name)
@@ -4685,7 +4742,7 @@ async def _extract_and_save(
         async def _extract():
             return await method(
                 transcript, notes=notes,
-                image_paths=list(session.screenshots or []),
+                image_paths=_session_images(session),
                 meeting_date=_meeting_date(session),
             )
         result = await _llm_call_with_retry(_extract, method_name)
@@ -4712,7 +4769,7 @@ async def _extract_structured_and_save(session_id: str) -> dict:
     parsed = await svc.summarizer.extract_structured(
         session.full_transcript(),
         notes=_llm_notes(session),
-        image_paths=list(session.screenshots or []),
+        image_paths=_session_images(session),
         meeting_date=_meeting_date(session))
     created_at = session.started_at.isoformat() if session.started_at else ""
     stamped = stamp_records(parsed, session.session_id, created_at)
@@ -5359,9 +5416,12 @@ def _probe_http(url: str, timeout: float = 3.0) -> tuple[bool, str]:
         _require_http_url(url)
     except ValueError as e:
         return False, str(e)
+    refused = llm_base_url_error(url)
+    if refused:
+        return False, f"the Base URL {refused}"
     try:
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 — scheme checked above
+        with open_without_redirect(req, timeout=timeout) as resp:
             return True, f"HTTP {resp.status}"
     except urllib.error.HTTPError as e:
         # A 4xx still means something is listening — endpoint is up.
@@ -5405,8 +5465,14 @@ def _gather_diagnostics() -> dict:
         if s and s.is_configured:
             provider = (s.ai_provider or "anthropic")
             model = s.claude_model if provider != "openai" else (s.openai_base_url or "openai-compatible")
+            # Saved by a version that did not check it: no client is
+            # built for such an address (core/summarizer.py).
+            refused = (llm_base_url_error(s.openai_base_url)
+                       if provider == "openai" else None)
             add("main_provider", "AI provider (summaries/extractions)",
-                "ok", f"{provider} · {model}")
+                "error" if refused else "ok",
+                f"The Base URL {refused}. Change it in Settings."
+                if refused else f"{provider} · {model}")
         else:
             add("main_provider", "AI provider (summaries/extractions)",
                 "error", "Not configured — set keys in Settings")

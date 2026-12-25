@@ -6,17 +6,21 @@ Uses atomic write (temp file + rename) to prevent corrupt JSON on crash.
 import datetime
 import json
 import os
+import re
 import shutil
 import tempfile
 import uuid
 from pathlib import Path
 from typing import List, Optional
 
+from core.media_import import AUDIO_EXTS
 from models.session import Session
 from services._cloud_sync import CloudFileNotReadyError, read_text_hydrated
 from services.session_index import SessionIndex
 from utils.atomic_io import replace_with_retry
 from utils.logger import get_logger
+from utils.paths import on_unknown_host, resolve_within
+from utils.session_ids import checked_session_id, is_session_id
 
 logger = get_logger(__name__)
 
@@ -215,7 +219,8 @@ class SessionService:
         Raises:
             OSError: If writing or renaming fails.
         """
-        final_path = self._recordings_dir / f"session_{session.session_id}.json"
+        final_path = (self._recordings_dir / "session_{}.json".format(
+            checked_session_id(session.session_id)))
         data = json.dumps(session.to_dict(), indent=2, ensure_ascii=False)
 
         # FIX #10: write to temp file in same directory, then atomic rename
@@ -270,6 +275,8 @@ class SessionService:
         or half-synced copy from costing the user a session that is
         readable somewhere else on the same machine (see ``load``).
         """
+        if not is_session_id(session_id):
+            return []
         target_name = f"session_{session_id}.json"
         found: List[tuple] = []
         for root in self._scan_roots():
@@ -385,6 +392,12 @@ class SessionService:
                 # app (and its tests) recognise a corrupt session by.
                 errors.append(f"Corrupt session file {path}: {e}")
                 continue
+            if not isinstance(data, dict):
+                errors.append(f"Corrupt session file {path}: not a session")
+                continue
+            # The id is the one the file is named after. The one inside
+            # can be another meeting's, and saving would overwrite it.
+            data["session_id"] = session_id
             if index > 0:
                 # The preferred copy did not open and this one did.
                 # Recorded as a countable event, not just a log line,
@@ -415,7 +428,48 @@ class SessionService:
         data = self.load(session_id)
         if data is None:
             return None
-        return Session.from_dict(data)
+        session = Session.from_dict(data)
+        if session.audio_path and not self._may_open_audio(
+                session_id, session.audio_path):
+            logger.warning(
+                "Session %s names a file that is not audio in one of the "
+                "recordings folders; not using it", session_id)
+            session.audio_path_not_used = str(session.audio_path)
+            session.audio_path = self._moved_audio(session.audio_path)
+        return session
+
+    def _moved_audio(self, raw: object) -> Optional[str]:
+        """The file of the same name in the recordings folder: people are
+        told to move it there."""
+        name = re.split(r"[\\/]", str(raw))[-1]
+        moved = resolve_within(self._recordings_dir / name,
+                               [self._recordings_dir.resolve()])
+        if (moved and moved.suffix.lower() in AUDIO_EXTS
+                and moved.is_file()):
+            return str(moved)
+        return None
+
+    def _may_open_audio(self, session_id: str, raw: object) -> bool:
+        """Whether the audio path in a session file is one to open.
+
+        Everything that has a session reads that file: it is transcribed,
+        and the transcript goes to the AI provider; it is copied to the
+        client's folder; its header is repaired in place. Session files
+        are synced, so one could name any file on this computer. A path
+        with no file, such as another computer's, does no harm and keeps
+        its own error message. A recording this app made is fine wherever
+        it is: it stays behind when the recordings folder is changed."""
+        if on_unknown_host(raw, self._scan_roots()):
+            return False
+        try:
+            path = Path(raw).expanduser()    # type: ignore[arg-type]
+            if not path.exists():
+                return True
+        except (OSError, TypeError, ValueError, RuntimeError):
+            return False
+        return (path.suffix.lower() in AUDIO_EXTS
+                and (path.resolve().name.startswith(f"session_{session_id}.")
+                     or resolve_within(raw, self._scan_roots()) is not None))
 
     def _build_summary(self, session_id: str, data: dict) -> dict:
         """The list_sessions() summary shape for one already-parsed
@@ -424,7 +478,10 @@ class SessionService:
         parse callback, and both are guaranteed to produce identical
         summaries for identical file content."""
         audio_path = data.get("audio_path")
-        audio_exists = bool(audio_path) and Path(audio_path).exists()
+        audio_exists = (
+            isinstance(audio_path, str) and bool(audio_path)
+            and not on_unknown_host(audio_path, self._scan_roots())
+            and Path(audio_path).exists())
 
         # Duration from started/ended_at
         duration_s = 0
@@ -567,6 +624,10 @@ class SessionService:
             return None
 
         session_id = data.get("session_id") or path.stem.replace("session_", "")
+        if not is_session_id(session_id):
+            logger.warning(f"Skipping {path.name}: its session id is not "
+                           f"one this app makes")
+            return None
         return self._build_summary(session_id, data)
 
     @staticmethod
@@ -744,6 +805,7 @@ class SessionService:
         Best-effort per file: one locked/unreadable file must not stop
         the rest from being cleaned up.
         """
+        checked_session_id(session_id)
         primary_suffixes = (
             ".json", ".wav", ".log",
             ".embeddings.npz", ".embeddings.json", ".embeddings.pkl",

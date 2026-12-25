@@ -65,7 +65,7 @@ from services import calendar_service  # noqa: E402
 
 # ── 1. Settings plumbing ─────────────────────────────────────────────
 
-def _real_dotenv_values(path) -> dict:
+def _real_dotenv_values(path, **_) -> dict:
     out: dict = {}
     try:
         with open(path, "r", encoding="utf-8") as fh:

@@ -559,10 +559,13 @@ class RecordingService:
         /recording/screenshot handler additionally mirrors it to disk
         right away, best-effort, so a mid-recording crash doesn't
         orphan a screenshot that was already taken. Returns False if
-        there's no session or the file doesn't exist."""
-        if self._session is None:
+        there's no session, or it is not a file in this recording's own
+        screenshot folder: the picture is sent to the AI provider."""
+        folder = self.screenshot_dir()
+        if folder is None or not path:
             return False
-        if not path or not Path(path).is_file():
+        shot = Path(path)
+        if not shot.is_file() or shot.resolve().parent != folder.resolve():
             return False
         if path not in self._session.screenshots:
             self._session.screenshots.append(path)
@@ -1677,6 +1680,11 @@ class RecordingService:
         # both call sites in server.py now pass the session explicitly.
         if session is None:
             session = self._session
+        if session and session.audio_path_not_used and not session.audio_path:
+            raise RuntimeError(
+                "This meeting points to an audio file outside the "
+                "recordings folder, so it is not opened. Move the file "
+                "into the recordings folder, or import it.")
         if not session or not session.audio_path:
             raise RuntimeError("No recorded session to process.")
         if not self.can_process:

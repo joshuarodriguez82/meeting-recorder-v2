@@ -88,6 +88,7 @@ class QAService:
         self,
         query: str,
         context: str,
+        summarizer,
     ) -> AsyncIterator[str]:
         """Stream a Claude answer grounded in a single inline context
         blob — no semantic retrieval. Used by the in-call search panel
@@ -99,7 +100,7 @@ class QAService:
         link infrastructure during a live call — they're listening to
         the source themselves.
         """
-        if self._summarizer is None:
+        if summarizer is None:
             yield (
                 "AI search needs a provider configured (Anthropic, "
                 "OpenRouter, Ollama, Groq, Gemini, …) — open Settings → "
@@ -140,7 +141,7 @@ class QAService:
             f"LIVE TRANSCRIPT:\n{context}\n\n"
             "ANSWER:"
         )
-        async for fragment in self._summarizer.stream_chat(
+        async for fragment in summarizer.stream_chat(
             prompt, max_tokens=512,
         ):
             yield fragment

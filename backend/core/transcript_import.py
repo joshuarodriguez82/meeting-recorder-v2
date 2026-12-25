@@ -52,6 +52,8 @@ MAX_NAME_CHARS = 60
 #: A four-hour meeting's document.xml is a few MB; anything near this
 #: is not a transcript.
 MAX_DOCX_XML_BYTES = 50 * 1024 * 1024
+#: The same for the plain-text formats, which carry far less markup.
+MAX_TEXT_BYTES = 20 * 1024 * 1024
 
 
 class TranscriptError(ValueError):
@@ -307,6 +309,9 @@ def read_transcript(path) -> List[Cue]:
         cues = parse_cues(joined) if "-->" in joined \
             else parse_speaker_blocks(paragraphs)
     elif suffix in (".vtt", ".srt", ".txt"):
+        if path.stat().st_size > MAX_TEXT_BYTES:
+            raise TranscriptError(
+                f"{path.name} is too large to be a meeting transcript.")
         try:
             text = path.read_text(encoding="utf-8-sig")
         except UnicodeDecodeError:

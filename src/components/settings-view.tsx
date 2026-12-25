@@ -3296,7 +3296,16 @@ function AppUpdatesCard() {
   const openDownload = async () => {
     if (state.kind !== "available") return;
     const { downloadUpdate } = await import("@/lib/updater");
-    const asset = await downloadUpdate(state.release);
+    let asset: string | null;
+    try {
+      asset = await downloadUpdate(state.release);
+    } catch (e) {
+      toast.error("The update was not installed", {
+        description: e instanceof Error ? e.message : String(e),
+        duration: Infinity,
+      });
+      return;
+    }
     toast.success(
       asset
         ? `Downloading ${asset} — run it when it finishes to update.`

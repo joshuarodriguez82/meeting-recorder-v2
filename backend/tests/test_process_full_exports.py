@@ -112,6 +112,19 @@ class _Settings:
     is_configured = True
 
 
+class _Model:
+    """An AI client that answers every extraction."""
+
+    async def _text(self, *a, **kw):
+        return "- something"
+
+    summarize = extract_action_items = _text
+    extract_decisions = extract_requirements = _text
+
+    async def extract_structured(self, *a, **kw):
+        return {}
+
+
 class _Worker:
     def __init__(self):
         self.enqueued = []
@@ -149,12 +162,7 @@ def _wire(monkeypatch, session=None, extractions_ok=True):
     monkeypatch.setattr(server, "_raise_if_finalizing", lambda s: None,
                         raising=False)
     monkeypatch.setattr(server, "_EXPORT_WORKER", worker, raising=False)
-    # The extraction half needs an LLM; short-circuit it so the test is
-    # about the export, not about Claude.
-    async def _no_extractions(*a, **kw):
-        return {}
-    monkeypatch.setattr(server, "_extract_and_save", _no_extractions,
-                        raising=False)
+    monkeypatch.setattr(server.svc, "summarizer", _Model())
     return session, worker
 
 

@@ -4,11 +4,14 @@ POST /settings).
 """
 
 import asyncio
+import tempfile
 from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
+from config.settings import not_one_line, without_quotes
 from routers import RouteTable, srv
+from services.portal_push_service import base_url_error as portal_url_error
 from utils.endpoint_guard import llm_base_url_error
 
 routes = RouteTable()
@@ -258,6 +261,16 @@ async def save_settings(payload: SettingsDTO):
             ),
         )
 
+    payload = payload.model_copy(
+        update=without_quotes(payload.model_dump()))
+    broken = not_one_line(payload.model_dump())
+    if broken:
+        raise HTTPException(
+            status_code=400,
+            detail=("These settings must be a single line of text: "
+                    + ", ".join(n.replace("_", " ") for n in broken) + "."),
+        )
+
     # A base URL decides where transcript text and the stored key for
     # that endpoint are sent. Checked before anything is written, so a
     # refused value leaves the saved settings as they were. The rules
@@ -272,6 +285,17 @@ async def save_settings(payload: SettingsDTO):
                 status_code=400,
                 detail=f"{label} Base URL {reason}.",
             )
+
+    # The portal address gets the same treatment, once it changes: a
+    # push checks it again, and one saved by an older version should not
+    # keep the other settings from being saved.
+    new_portal = (payload.portal_url or "").strip().rstrip("/")
+    old_portal = getattr(svc.settings, "portal_url", "") or ""
+    if new_portal and new_portal != old_portal:
+        reason = portal_url_error(new_portal)
+        if reason:
+            raise HTTPException(
+                status_code=400, detail=f"SA Tools Portal: {reason}.")
 
     # Capture the previous launch_on_startup value BEFORE writing the new
     # one — we only call into the OS to install/remove the auto-launch
@@ -294,6 +318,22 @@ async def save_settings(payload: SettingsDTO):
     prev_archive_dir = (
         (svc.settings.session_archive_dir or "").strip() if svc.settings else ""
     )
+
+    # The app cannot start without a recordings folder it can write to.
+    # Saved first, one it can't left the app failing at every start, with
+    # no Settings to change it in.
+    try:
+        folder = Path(payload.recordings_dir or ".")
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except (OSError, ValueError) as e:
+        raise HTTPException(
+            status_code=400,
+            detail=("The recordings folder cannot be used: "
+                    f"{payload.recordings_dir} ({e}). "
+                    "Nothing was saved."),
+        ) from e
 
     # Validate the Session Archive folder BEFORE writing it. Deliberately
     # does NOT mkdir a missing path — this setting exists specifically to
@@ -348,7 +388,7 @@ async def save_settings(payload: SettingsDTO):
         live_claude_model=(payload.live_claude_model or "").strip(),
         live_openai_api_key=payload.live_openai_api_key or "",
         live_openai_base_url=(payload.live_openai_base_url or "").strip(),
-        portal_url=(payload.portal_url or "").strip().rstrip("/"),
+        portal_url=new_portal,
         live_anthropic_api_key=payload.live_anthropic_api_key or "",
         live_copilot_mode=(payload.live_copilot_mode or "").strip() or "SA",
         live_copilot_meeting_type=(payload.live_copilot_meeting_type or "").strip() or "General",

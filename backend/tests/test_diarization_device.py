@@ -158,7 +158,7 @@ def test_unknown_setting_falls_back_to_auto_behavior():
 
 # ── Settings round-trip ─────────────────────────────────────────────────
 
-def _real_dotenv_values(path) -> dict:
+def _real_dotenv_values(path, **_) -> dict:
     out: dict = {}
     try:
         with open(path, "r", encoding="utf-8") as fh:
