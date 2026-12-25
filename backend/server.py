@@ -461,7 +461,9 @@ from services.retention_service import cleanup as run_retention_cleanup, folder_
 from services.recovery_service import (
     ACTIVE_CAPTURE_WINDOW_S,
     STATUS_SKIPPED_ACTIVE,
+    cancel_recheck,
     recover_orphans,
+    schedule_recheck,
 )
 from services.commitments_service import (
     CommitmentsService, extract_commitments_from_session,
@@ -1884,6 +1886,10 @@ def _start_recording_sync(req: StartRecordingRequest):
                                           session.organizer)
     except Exception as e:
         logger.debug(f"Live roster not applied: {e}")
+    # The stub on disk was written before any of the above was known. A
+    # crash from here on is recovered from that file, so write it again:
+    # otherwise the recovered session has lost its name, client and invite.
+    svc.recording_svc.save_session_stub(session)
     svc.current_session = session
     svc.record_started_at = datetime.now()
     return session
@@ -2335,7 +2341,11 @@ def merge_recording_notes(current: str, base: Optional[str], incoming: str) -> s
     return f"{incoming}{sep}{extra}"
 
 
-def _stop_recording_sync():
+def _stop_recording_sync(expected_session_id: Optional[str] = None):
+    """Stop, finalize and save the running recording.
+
+    Returns None when there was nothing to stop, which includes the
+    recording named by ``expected_session_id`` having ended already."""
     # In-flight indicator, same mechanism as process_session/process_full
     # — see Services._end_processing. This runs off the event loop (via
     # asyncio.to_thread from every call site), and finalize itself can
@@ -2349,7 +2359,7 @@ def _stop_recording_sync():
     # stops the instant finalize is actually done, whichever way it ends.
     svc._begin_processing()
     try:
-        session = svc.recording_svc.stop_recording()
+        session = svc.recording_svc.stop_recording(expected_session_id)
         if session:
             svc.current_session = session
             svc.session_svc.save(session)
@@ -5521,7 +5531,8 @@ async def _watchdog_loop():
                     f"Watchdog (timer-driven) auto-stopping recording: "
                     f"{reason}")
                 try:
-                    session = await asyncio.to_thread(_stop_recording_sync)
+                    session = await asyncio.to_thread(
+                        _stop_recording_sync, decision.get("session_id"))
                     # Auto-process the watchdog-stopped session too — this
                     # is the path that silently skipped processing before
                     # (auto-recorded meeting that auto-stops on silence /
@@ -5970,8 +5981,11 @@ async def _parent_pid_watchdog():
                 # pick it up, but a clean stop is better.
                 try:
                     if svc.recording_svc and svc.recording_svc.is_recording:
-                        await asyncio.to_thread(
-                            svc.recording_svc.stop_recording)
+                        # The same stop every other path uses. Calling
+                        # the recording service directly skipped the save
+                        # that follows a finalize, so the session stayed
+                        # "finalizing" on disk with its warnings lost.
+                        await asyncio.to_thread(_stop_recording_sync)
                 except Exception as e:
                     logger.exception(
                         f"Parent-PID watchdog: clean stop failed: {e}")

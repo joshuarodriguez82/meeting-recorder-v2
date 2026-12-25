@@ -223,7 +223,8 @@ def test_the_manual_start_path_sets_the_organizer_on_the_session(monkeypatch):
     session = Session(session_id="s-manual")
     monkeypatch.setattr(
         server.svc, "recording_svc",
-        SimpleNamespace(start_recording=lambda **kw: session))
+        SimpleNamespace(start_recording=lambda **kw: session,
+                        save_session_stub=lambda s: None))
 
     req = server.StartRecordingRequest(
         meeting_name="Globex routing sync",
@@ -244,7 +245,8 @@ def test_a_request_that_omits_the_organizer_starts_exactly_as_before(monkeypatch
     session = Session(session_id="s-adhoc")
     monkeypatch.setattr(
         server.svc, "recording_svc",
-        SimpleNamespace(start_recording=lambda **kw: session))
+        SimpleNamespace(start_recording=lambda **kw: session,
+                        save_session_stub=lambda s: None))
 
     req = server.StartRecordingRequest(meeting_name="Ad-hoc")
     assert req.organizer == ""

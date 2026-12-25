@@ -1,5 +1,6 @@
 """Audio file helpers: WAV writing, resampling, mixing."""
 
+import os
 import tempfile
 from math import gcd
 from pathlib import Path
@@ -10,6 +11,7 @@ import soundfile as sf
 from scipy.signal import resample_poly
 
 from utils.aec import apply_offline_aec_to_mic_file
+from utils.atomic_io import replace_with_retry
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -21,6 +23,10 @@ TARGET_SAMPLE_RATE = 16000
 # regardless of recording length.
 #   10 s @ 192 kHz float32 ≈ 7.7 MB per block.
 STREAM_BLOCK_SECONDS = 10.0
+
+#: Ending of a session WAV that is still being written. Full name:
+#: ``session_<ID>.wav.<pid>.partial``.
+PARTIAL_SUFFIX = ".partial"
 
 
 def _processing_temp_dir() -> Path:
@@ -533,6 +539,10 @@ def finalize_recording_streaming(
 
     out_path = Path(output_wav_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    # The process id keeps two merges of the same session apart: a
+    # finalize child can outlive the backend that started it, and the
+    # restarted backend may recover the same capture while it runs.
+    scratch_stem = f"{out_path.stem}.{os.getpid()}"
 
     # Pass 1: pre-resample loopback to target_sr into a temp file. This lets
     # pass 2 do simple frame-aligned mixing without bundling a streaming
@@ -549,7 +559,7 @@ def finalize_recording_streaming(
     lb_total_out = 0
     if have_lb:
         lb_path_16k = str(
-            _scratch_temp_dir() / f"_lb16k_{out_path.stem}.tmp.wav"
+            _scratch_temp_dir() / f"_lb16k_{scratch_stem}.tmp.wav"
         )
         try:
             lb_total_out = _stream_resample_to_file(
@@ -601,7 +611,7 @@ def finalize_recording_streaming(
     if (echo_cancellation_enabled and have_lb and lb_path_16k
             and lb_offset_out is not None):
         aec_temp_path = str(
-            _scratch_temp_dir() / f"_aecmic_{out_path.stem}.tmp.wav"
+            _scratch_temp_dir() / f"_aecmic_{scratch_stem}.tmp.wav"
         )
         try:
             aec_decision = apply_offline_aec_to_mic_file(
@@ -757,9 +767,17 @@ def finalize_recording_streaming(
     written_out = 0
     loopback_mixed = False
     lb_reader: Optional[sf.SoundFile] = None
+    # The merge is written beside its destination under another name and
+    # renamed into place only once it is complete and closed. Written
+    # straight to out_path, a merge that died part-way (native crash,
+    # full disk, power loss) left a file there that LOOKED like the
+    # finished recording, and everything that asks "does the session WAV
+    # exist?" before deleting the raw capture answered yes.
+    partial_path = out_path.with_name(
+        f"{out_path.name}.{os.getpid()}{PARTIAL_SUFFIX}")
     try:
         with sf.SoundFile(
-            str(out_path), mode="w",
+            str(partial_path), mode="w", format="WAV",
             samplerate=target_sr, channels=1, subtype="PCM_16",
         ) as writer:
             with sf.SoundFile(str(mic_path_for_read), mode="r") as mic_reader:
@@ -816,6 +834,11 @@ def finalize_recording_streaming(
                     np.clip(mic_out, -1.0, 1.0, out=mic_out)
                     writer.write(mic_out)
                     written_out += len(mic_out)
+        _flush_to_disk(partial_path)
+        replace_with_retry(partial_path, out_path)
+    except BaseException:
+        _safe_unlink(str(partial_path))
+        raise
     finally:
         if lb_reader is not None:
             try:
@@ -888,6 +911,43 @@ def finalize_recording_streaming(
             f"(mic {mic_sr}Hz → {target_sr}Hz)"
         )
     return duration_s, loopback_mixed
+
+
+def _flush_to_disk(path: Path) -> None:
+    """Best effort. Without it a power cut just after the rename can
+    leave the final name pointing at data that was never written."""
+    try:
+        with open(path, "rb+") as f:
+            os.fsync(f.fileno())
+    except OSError as e:
+        logger.debug(f"Could not flush {path.name}: {e}")
+
+
+def merged_wav_problem(final_path: str, mic_path: str) -> Optional[str]:
+    """Why ``final_path`` must not be treated as the finished recording of
+    the raw capture in ``mic_path``, or None when it is whole.
+
+    Asked before anything deletes the raw capture. "The file exists" is
+    not an answer: a merge that died part-way leaves a file too."""
+    try:
+        info = sf.info(str(final_path))
+        duration_s = info.frames / info.samplerate if info.samplerate else 0.0
+    except Exception as e:  # noqa: BLE001 - missing, locked or not a WAV
+        return f"unreadable ({type(e).__name__})"
+    if duration_s <= 0:
+        return "contains no audio"
+    mic_implied_s = wav_byte_implied_duration(mic_path)
+    if merge_is_too_short(duration_s, mic_implied_s):
+        return (f"{duration_s:.1f}s long, but the raw capture holds "
+                f"{mic_implied_s:.1f}s")
+    return None
+
+
+def merge_is_too_short(duration_s: float, mic_implied_s: float) -> bool:
+    """Truncation tripwire: the merge should be about as long as the
+    microphone capture's bytes imply. Short captures are not judged; the
+    buffer arithmetic is too noisy there to mean anything."""
+    return mic_implied_s > 5.0 and duration_s < mic_implied_s * 0.9 - 1.0
 
 
 def _safe_unlink(path: Optional[str]) -> None:

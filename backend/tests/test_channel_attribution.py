@@ -604,7 +604,9 @@ def test_failed_merge_leaves_no_sidecar(recordings_dir: Path, monkeypatch):
     real_soundfile = au.sf.SoundFile
 
     def exploding_soundfile(path, mode="r", **kwargs):
-        if mode == "w" and str(path) == str(out):
+        # The merge is written beside its destination and renamed into
+        # place at the end, so match on the session's name.
+        if mode == "w" and Path(path).name.startswith(out.name):
             raise OSError("simulated write failure during merge")
         return real_soundfile(path, mode=mode, **kwargs)
 

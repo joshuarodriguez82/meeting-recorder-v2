@@ -149,15 +149,15 @@ def test_tripwire_keeps_temps_when_merge_truncates(
 
     import services.recovery_service as rs
 
-    def fake_finalize(mic_wav_path, loopback_wav_path, output_wav_path,
-                      target_sr=16000, **kwargs):
+    def fake_merge(mic_wav_path, loopback_wav_path, output_wav_path,
+                   target_sr=16000, **kwargs):
         # Simulate a truncated merge: write ~1 s and report 1 s.
         sf.write(output_wav_path,
                  np.zeros(target_sr, dtype=np.float32),
                  target_sr, subtype="PCM_16")
-        return 1.0, False
+        return 1.0, False, None
 
-    monkeypatch.setattr(rs, "finalize_recording_streaming", fake_finalize)
+    monkeypatch.setattr(rs, "run_finalize_subprocess", fake_merge)
 
     results = recover_orphans(
         str(recordings_dir), SessionService(str(recordings_dir)),

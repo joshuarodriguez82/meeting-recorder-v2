@@ -13,11 +13,11 @@ drops frames — the meeting that's actually happening loses to
 background cleanup work for a meeting that already ended.
 
 This module is the ONE gate for that. Every finalize call site routes
-through it — see services/recording_service.py's stop_recording (the
-``_run_finalize_subprocess`` spawn) and services/recovery_service.py's
-recover_orphans (the in-process ``finalize_recording_streaming`` call
-on startup). Do not add a second, parallel gate for a new call site;
-import ``finalize_slot`` here instead.
+through it — see services/recording_service.py's stop_recording and
+services/recovery_service.py's recover_orphans, which both spawn
+utils/finalize_runner.py's child inside it. Do not add a second,
+parallel gate for a new call site; import ``finalize_slot`` here
+instead.
 
 Two complementary protections:
 
@@ -39,8 +39,7 @@ Two complementary protections:
 from __future__ import annotations
 
 import contextlib
-import os
-import subprocess
+import subprocess  # nosec B404 - only for a priority constant
 import sys
 import threading
 from typing import Callable, Optional
@@ -83,48 +82,27 @@ def finalize_slot(on_queued: Optional[Callable[[], None]] = None):
         _lock.release()
 
 
-def _posix_lower_priority() -> None:
-    """``preexec_fn`` target for the finalize child on POSIX (Linux /
-    macOS). Runs INSIDE the forked child, after fork but before exec,
-    per ``subprocess``'s preexec_fn contract — so raising here would
-    only ever affect the child, never the parent backend. Still wrapped
-    defensively: a nice() call that fails (e.g. an already-min-priority
-    parent, or a sandboxed/restricted environment that denies it) must
-    never prevent finalize from actually running, so any failure here
-    just means the child inherits the parent's normal priority instead
-    of getting the below-normal hint."""
-    try:
-        os.nice(10)
-    except Exception:
-        pass
-
-
 def below_normal_priority_kwargs() -> dict:
-    """Extra ``subprocess.run``/``Popen`` kwargs that ask the OS
-    scheduler to run the finalize child at below-normal CPU priority,
-    so a live recording's capture thread always wins contention for
-    cores over a background finalize.
+    """Extra ``subprocess.run`` kwargs that ask the OS scheduler to run
+    the finalize child at below-normal CPU priority, so a live
+    recording's capture thread always wins contention for cores over a
+    background finalize.
 
-    Windows: ``creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS``.
-    POSIX (Linux/macOS): ``preexec_fn`` that raises the child's nice
-    value (lower scheduling priority) right after fork.
+    Windows only: ``creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS``.
+    On macOS and Linux this returns ``{}`` and the child lowers its own
+    priority instead (``finalize_audio.py --nice``). It used to return a
+    ``preexec_fn``, which forces a plain ``fork()`` and runs Python in
+    the child before ``exec``. The backend has CoreAudio, PyObjC and
+    PyTorch threads, and a lock one of them held at the moment of the
+    fork stays locked in the child for ever: the child never reaches
+    ``exec``, and the finalize slot is never released.
 
-    Guarded by platform, and returns ``{}`` (i.e. spawn at normal
-    priority, same as before this feature existed) on any
-    platform/condition where the mechanism isn't available — a
-    priority hint that can't be applied must never block finalize from
-    running at all. Callers should ALSO be ready for the actual spawn
-    call to reject these kwargs at runtime (see
-    ``services/recording_service.py``'s retry-without-priority-kwargs
-    fallback) since that failure mode can only be observed at call
-    time, not by inspecting the platform up front.
+    Callers should be ready for the spawn itself to reject the flag (see
+    utils/finalize_runner.py's retry): a priority hint must never stop a
+    finalize from running.
     """
     if sys.platform.startswith("win"):
         creationflag = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", None)
-        if creationflag is None:
-            return {}
-        return {"creationflags": creationflag}
-    if os.name == "posix":
-        return {"preexec_fn": _posix_lower_priority}
-    # Unknown platform — no known hint, spawn at normal priority.
+        if creationflag is not None:
+            return {"creationflags": creationflag}
     return {}

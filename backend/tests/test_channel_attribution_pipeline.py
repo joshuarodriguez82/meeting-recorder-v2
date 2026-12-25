@@ -147,14 +147,14 @@ class _FakeCompleted:
 
 
 def _capture_argv(monkeypatch) -> list:
-    import services.recording_service as rs
+    from utils import finalize_runner
     seen: list = []
 
     def fake_run(argv, **kwargs):
         seen.append(list(argv))
         return _FakeCompleted()
 
-    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    monkeypatch.setattr(finalize_runner.subprocess, "run", fake_run)
     return seen
 
 

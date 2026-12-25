@@ -6,10 +6,10 @@ import asyncio
 import json
 import logging
 import os
-import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -27,9 +27,11 @@ from core.transcription import TranscriptionEngine
 from models.segment import Segment
 from models.session import Session
 from services.speaker_profile_service import SpeakerProfileService
-from utils import events
-from utils.audio_utils import finalize_recording_streaming
-from utils.finalize_gate import below_normal_priority_kwargs, finalize_slot
+from utils import events, session_activity
+from utils.atomic_io import replace_with_retry
+from utils.audio_utils import merged_wav_problem
+from utils.finalize_gate import finalize_slot
+from utils.finalize_runner import run_finalize_subprocess
 from utils.logger import get_logger
 
 
@@ -317,6 +319,21 @@ class _RecordingHandles:
     log_final: Optional[str]
 
 
+class RecordingInProgressError(RuntimeError):
+    """A recording was asked to start while one is running."""
+
+
+@dataclass(frozen=True)
+class _StoppedRecording:
+    """What the teardown hands to the finalize: this recording's own
+    fields, its capture closed and its microphone file complete."""
+
+    session: Optional[Session]
+    own: _RecordingHandles
+    loopback_start_offset_s: Optional[float]
+    capture_stats: Optional[dict]
+
+
 class RecordingService:
 
     def __init__(
@@ -348,6 +365,12 @@ class RecordingService:
         self._wav_temp_path: Optional[str] = None
         self._chunks_lock = threading.Lock()
         self._recording = False
+        # Held by start_recording() from its "already recording?" check to
+        # the streams being open, and by stop_recording() from the same
+        # check to the streams and files being closed. NOT held during
+        # the finalize that follows, which takes minutes: the next meeting
+        # must be able to start as soon as the devices are free.
+        self._lifecycle_lock = threading.Lock()
         self._capture_sr = TARGET_SR
         self._chunk_count = 0
         # Whether THIS recording was started in conference-room mode
@@ -624,8 +647,41 @@ class RecordingService:
         scheduled_end: Optional[datetime] = None,
         conference_room_mode: bool = False,
     ) -> Session:
-        if self._recording:
-            raise RuntimeError("A recording is already in progress.")
+        # A second start (a double click, or a click racing the calendar
+        # auto-record) waits here and is then refused; both used to pass
+        # the check and open the devices twice. A start that arrives
+        # while the last recording is still closing its streams waits for
+        # them, instead of sharing its transcriber and its WAV writer.
+        with self._lifecycle_lock:
+            if self._recording:
+                raise RecordingInProgressError(
+                    "A recording is already in progress.")
+            before = (self._session, self._session_log_handler)
+            try:
+                return self._start_locked(
+                    mic_device_index, output_device_index,
+                    scheduled_end, conference_room_mode)
+            except Exception:
+                # Nothing is recording: release what this start had
+                # already claimed. A log handler left on the root logger
+                # would collect every later line. Compared with what was
+                # there before, because the last meeting's log is still
+                # open while that meeting finalizes.
+                self._recording = False
+                if self._session_log_handler is not before[1]:
+                    self._stop_session_log()
+                if self._session is not None \
+                        and self._session is not before[0]:
+                    session_activity.mark_done(self._session.session_id)
+                raise
+
+    def _start_locked(
+        self,
+        mic_device_index: Optional[int],
+        output_device_index: Optional[int],
+        scheduled_end: Optional[datetime],
+        conference_room_mode: bool,
+    ) -> Session:
         # Reset watchdog state at the start of every recording. We seed
         # last_speech_at to "now" so the silence timer doesn't fire
         # immediately on a freshly-started recording before any audio
@@ -642,6 +698,7 @@ class RecordingService:
 
         session_id = uuid.uuid4().hex[:8].upper()
         self._session = Session(session_id=session_id)
+        session_activity.mark_busy(session_id)
         # Stamp the planned final audio path NOW so the JSON stub we
         # write next has a recovery target even if finalize never runs.
         # The file itself doesn't exist yet — it will after stop. See
@@ -759,21 +816,21 @@ class RecordingService:
                 # the next app start, and no roster or cap carries over.
                 self._live_roster = None
                 tracker = self._build_live_speaker_tracker()
-                if self._live_transcriber is None:
-                    self._live_transcriber = LiveTranscriber(
-                        engine_provider=lambda: self._transcription,
-                        speaker_tracker=tracker,
-                    )
-                else:
-                    self._live_transcriber.set_speaker_tracker(tracker)
+                # A new transcriber for every recording. The last one's
+                # worker can still be transcribing its final seconds
+                # when this recording starts; sharing one object let
+                # those lines into this meeting's transcript, history
+                # and Co-Pilot.
+                self._live_transcriber = LiveTranscriber(
+                    engine_provider=lambda: self._transcription,
+                    speaker_tracker=tracker,
+                )
                 # In conference room mode the mic is capturing multiple
                 # in-room people, not "you" specifically — pass the room
                 # label so live segments render with a neutral badge
                 # rather than "You".
-                # Language and glossary are passed per recording, not
-                # per construction: this transcriber is reused across
-                # meetings, so a settings change has to take effect on
-                # the next Start rather than the next app launch.
+                # Language and glossary are read now, so a settings
+                # change takes effect on the next Start.
                 self._live_transcriber.start(
                     LIVE_SR, conference_room_mode=conference_room_mode,
                     vad_enabled=bool(
@@ -792,17 +849,50 @@ class RecordingService:
         logger.info(f"Session {session_id} recording started.")
         return self._session
 
-    def stop_recording(self) -> Optional[Session]:
+    def stop_recording(
+        self, expected_session_id: Optional[str] = None,
+    ) -> Optional[Session]:
+        """Stop the running recording and write its session WAV.
+
+        Returns None when there was nothing to stop: no recording is
+        running, or the one running is not ``expected_session_id``. Two
+        stops can arrive for one recording (the Stop button, the watchdog
+        timer and the status poll all call this), and by the time the
+        second runs the next meeting may have started. The first stop
+        returns the session; the others must neither end the new meeting
+        nor report the old one again, because the caller starts
+        processing whatever is returned.
+        """
+        with self._lifecycle_lock:
+            stopped = self._teardown_locked(expected_session_id)
+        if stopped is None:
+            return None
+        try:
+            return self._finalize_stopped(stopped)
+        finally:
+            if stopped.session is not None:
+                session_activity.mark_done(stopped.session.session_id)
+
+    def _teardown_locked(
+        self, expected_session_id: Optional[str],
+    ) -> Optional[_StoppedRecording]:
+        """Close the running recording's streams and files. The first
+        half of stop_recording(), run under the lifecycle lock."""
         if not self._recording or not self._capture:
-            return self._session
+            return None
+        running_id = self._session.session_id if self._session else None
+        if expected_session_id and expected_session_id != running_id:
+            logger.info(
+                f"[stop] ignored: asked to stop session "
+                f"{expected_session_id}, but {running_id} is recording")
+            return None
 
         # Step-by-step instrumentation so a hung or crashed stop has a
         # clear timeline pointing at the offending step. Without these,
         # the log just trails off mid-stop and you can't tell whether
         # capture, the live transcriber, the WAV merge, or session save
         # was the one that hung. Each step logs entry + elapsed.
-        import time as _t
-        stop_t0 = _t.monotonic()
+        _t = time
         logger.info("[stop] begin")
 
         # DATA-LOSS FIX (field repro 2026-06-15): snapshot `self._session`
@@ -932,6 +1022,24 @@ class RecordingService:
                 if self._wav_writer is own.wav_writer:
                     self._wav_writer = None
         logger.info(f"[stop] close mic WAV done in {_t.monotonic()-t:.1f}s")
+        return _StoppedRecording(
+            session=session,
+            own=own,
+            loopback_start_offset_s=loopback_start_offset_s,
+            capture_stats=capture_stats,
+        )
+
+    def _finalize_stopped(
+        self, stopped: _StoppedRecording,
+    ) -> Optional[Session]:
+        """Merge a stopped recording's files into its session WAV and
+        check the result. The second half of stop_recording(); runs
+        without the lifecycle lock, so another meeting may be recording."""
+        _t = time
+        stop_t0 = _t.monotonic()
+        session, own = stopped.session, stopped.own
+        loopback_start_offset_s = stopped.loopback_start_offset_s
+        capture_stats = stopped.capture_stats
 
         if session and own.chunk_count > 0 and own.mic_path:
             # Stream-merge mic + loopback into final WAV with bounded memory.
@@ -1033,6 +1141,9 @@ class RecordingService:
                     f"queued behind another in-flight finalize")
 
             t = _t.monotonic()
+            # Set only when the merge itself returned. The cleanup at the
+            # bottom deletes the raw capture on the strength of this.
+            merge_finished = False
             try:
                 with finalize_slot(on_queued=_mark_queued):
                     # We now hold the one process-wide finalize slot.
@@ -1069,6 +1180,7 @@ class RecordingService:
                         conference_room_mode=own.conference_room_mode,
                     )
                 session.audio_path = final_path
+                merge_finished = True
                 # Subprocess returned successfully — clear the
                 # in-progress marker immediately, before any of the
                 # (best-effort) integrity checks below run. Anything
@@ -1407,25 +1519,23 @@ class RecordingService:
                 else:
                     session.aec_outcome = {"requested": False}
             finally:
-                # Clean up temps ONLY when the merge actually produced a
-                # final WAV at the expected path. Pre-v2.11.1 we
-                # gated on ``session.audio_path`` being truthy, but
-                # v2.11.1's "JSON-first" change pre-sets audio_path at
-                # start_recording so the post-crash recovery flow has
-                # a target — that means truthy-audio_path now means
-                # "planned location," not "merge succeeded." Gating on
-                # actual file existence at the final path correctly
-                # distinguishes the two, AND it preserves temps on the
-                # v2.12 subprocess-finalize crash path (parent raised
-                # RuntimeError → except branch logged the error → we
-                # arrive here with no file at session.audio_path →
-                # temps STAY, recovery on next launch picks them up).
-                # KEEP_AUDIO_TEMPS=1 preserves them either way for
-                # offline AEC validation via measure_aec.py.
+                # Delete the raw capture ONLY when the merge returned AND
+                # what it left behind reads back as the whole recording.
+                #
+                # ``session.audio_path`` being set proves nothing (it is
+                # stamped at start, so recovery has a target), and
+                # neither does a file existing there: a merge that was
+                # killed or ran out of disk used to leave one, 44 bytes
+                # in the worst case, and the only complete copy of the
+                # meeting was then deleted on the strength of it. When
+                # there is any doubt the temps stay and the next launch
+                # recovers from them. KEEP_AUDIO_TEMPS=1 preserves them
+                # either way, for measure_aec.py.
                 keep_temps = os.environ.get("KEEP_AUDIO_TEMPS") == "1"
-                merge_succeeded = bool(
-                    session.audio_path and Path(session.audio_path).exists()
-                )
+                merge_problem = (
+                    merged_wav_problem(final_path, own.mic_path)
+                    if merge_finished else "the merge did not finish")
+                merge_succeeded = merge_problem is None
                 if merge_succeeded and not keep_temps:
                     for temp in (own.mic_path, loopback_path):
                         if temp and Path(temp).exists():
@@ -1439,7 +1549,8 @@ class RecordingService:
                         f"{own.mic_path} + {loopback_path}")
                 elif not merge_succeeded:
                     logger.warning(
-                        f"[stop] merge did not produce {session.audio_path} "
+                        f"[stop] {session.audio_path} is not the whole "
+                        f"recording ({merge_problem}) "
                         f"— preserving temps for recovery: "
                         f"{own.mic_path} + {loopback_path}")
         elif session and own.chunk_count == 0:
@@ -1965,10 +2076,15 @@ class RecordingService:
         if not self._recording:
             with self._watchdog_lock:
                 self._watchdog_warnings = []
-            return {"warnings": [], "should_auto_stop": False, "reason": ""}
+            return {"warnings": [], "should_auto_stop": False,
+                    "reason": "", "session_id": None}
 
         s = self._settings
         now = datetime.now()
+        # Which recording this verdict is about. The caller hands it back
+        # to stop_recording(), so a verdict that arrives late cannot stop
+        # the meeting that started after it.
+        session_id = self._session.session_id if self._session else None
         warnings: List[dict] = []
         should_stop = False
         stop_reason = ""
@@ -2134,6 +2250,7 @@ class RecordingService:
             "warnings": warnings,
             "should_auto_stop": should_stop,
             "reason": stop_reason,
+            "session_id": session_id,
         }
 
     def _on_audio_chunk(self, chunk: np.ndarray) -> None:
@@ -2371,6 +2488,11 @@ class RecordingService:
         recordings_dir.mkdir(parents=True, exist_ok=True)
         return recordings_dir / f"session_{session_id}.json"
 
+    def save_session_stub(self, session: "Session") -> None:
+        """Write the running recording's session JSON again, after the
+        caller has filled in its name, client and invite."""
+        self._write_session_stub(session)
+
     def _write_session_stub(self, session: "Session") -> None:
         """Atomically write the session's current state to its session
         JSON.
@@ -2383,11 +2505,12 @@ class RecordingService:
         from the Sessions list as if it had never been recorded, even
         though the temp WAVs were sitting on disk.
 
-        We now write the JSON twice per recording:
+        We now write the JSON early:
 
         1. On ``start_recording`` — minimal stub with ``session_id``,
-           ``started_at``, and the planned ``audio_path``. ``ended_at``
-           stays ``None``. If anything crashes mid-recording the user
+           ``started_at``, and the planned ``audio_path``, and again as
+           soon as the caller has filled in the name, client and invite
+           (``save_session_stub``). ``ended_at`` stays ``None``. If anything crashes mid-recording the user
            still sees a "Recording in progress (recovery available)"
            row pointing at the right temp WAVs.
         2. On ``stop_recording`` — re-saved with ``ended_at``,
@@ -2413,7 +2536,7 @@ class RecordingService:
                         os.fsync(f.fileno())
                     except OSError:
                         pass
-                os.replace(tmp_path, json_path)
+                replace_with_retry(tmp_path, json_path)
             except Exception:
                 try:
                     os.unlink(tmp_path)
@@ -2436,202 +2559,15 @@ class RecordingService:
         channel_attribution_enabled: bool = False,
         conference_room_mode: bool = False,
     ) -> tuple[float, bool, Optional[dict]]:
-        """Run the WAV merge in a subprocess instead of in-process.
-
-        SURVIVES-NATIVE-CRASH DESIGN (v2.12): finalize reads two big
-        WAVs, resamples one with scipy, and streams a mixed PCM_16
-        output — every step is a C extension. A native crash in any
-        of them used to take the entire Python backend down (the
-        2026-06-15 8B88C1C3 STATUS_ACCESS_VIOLATION). v2.11.1 fixed
-        the SPECIFIC cause we observed (Google Drive contention on
-        the intermediate temp), but the broader single-point-of-
-        failure remained.
-
-        Running finalize as a child process makes any future native
-        crash here ISOLATED: the parent observes a non-zero exit
-        code, logs the cause, leaves the temp WAVs on disk, raises
-        ``RuntimeError`` — and the backend keeps running. The session
-        stub written by ``_write_session_stub`` ensures the row stays
-        in the Sessions list with one-click recovery.
-
-        Spawned with the same Python that runs the parent backend
-        (``sys.executable``), so we get exactly the same numpy /
-        scipy / soundfile / cffi build — no version skew.
-
-        Returns ``(duration_s, loopback_mixed, aec_outcome)`` on success.
-        ``aec_outcome`` is the dict parsed from the child's ``AEC_RESULT``
-        stdout line, or ``None`` if the child never emitted one (either
-        AEC wasn't requested, or it was requested but no decision came
-        back — the caller must tell those two apart using the
-        ``echo_cancellation_enabled`` flag it passed in, exactly like the
-        "document hits as Untitled" / "extension posts as never posted"
-        failure mode this codebase has hit before: an unreadable outcome
-        must never quietly render as a clean one).
-
-        Both the child's stdout and stderr are mirrored into
-        backend.log at INFO level (bounded to the tail 4000 chars each)
-        — this is the ONLY way the child's log lines (including
-        audio_utils.py's "Offline AEC decision: ..." line, which uses
-        the same get_logger() that always logs to the child's STDOUT)
-        ever reach backend.log at all; earlier versions only mirrored
-        stderr, so every log line the child emitted via logger.info(...)
-        was silently dropped — a field pull for AEC decisions came back
-        with nothing despite two AEC-enabled finalizes provably running.
-
-        Raises ``RuntimeError`` on any failure, including subprocess
-        crash — the message includes the exit code (negative numbers
-        on POSIX = signal; large positive on Windows = NTSTATUS like
-        0xC0000005 for STATUS_ACCESS_VIOLATION) and a tail of stderr.
-        """
-        script_path = (
-            Path(__file__).resolve().parents[1] / "scripts" / "finalize_audio.py"
+        """Merge in a child process, so a native crash in the merge
+        cannot take the backend down. See utils/finalize_runner.py."""
+        return run_finalize_subprocess(
+            mic_wav_path=mic_wav_path,
+            loopback_wav_path=loopback_wav_path,
+            output_wav_path=output_wav_path,
+            target_sr=target_sr,
+            loopback_start_offset_s=loopback_start_offset_s,
+            echo_cancellation_enabled=echo_cancellation_enabled,
+            channel_attribution_enabled=channel_attribution_enabled,
+            conference_room_mode=conference_room_mode,
         )
-        # Say what is missing, in words. A None here used to surface as
-        # `TypeError: sequence item 2: expected str instance, NoneType
-        # found` — from the LOG LINE below, not the merge — which is what
-        # a user saw on 2026-09-15 when a recording was lost. The caller
-        # preserves the temps for recovery on any exception; this only
-        # makes the reason readable in the session and the log.
-        missing = [name for name, value in (("microphone recording",
-                                             mic_wav_path),
-                                            ("output path", output_wav_path))
-                   if not value]
-        if missing:
-            raise RuntimeError(
-                f"Finalize was started without a {' or '.join(missing)} — "
-                f"nothing to merge. The temp files are kept for recovery.")
-        argv = [
-            sys.executable,
-            str(script_path),
-            "--mic", mic_wav_path,
-            "--loopback", loopback_wav_path or "",
-            "--output", output_wav_path,
-            "--target-sr", str(target_sr),
-            "--offset",
-            "" if loopback_start_offset_s is None
-                else f"{loopback_start_offset_s:.6f}",
-        ]
-        if echo_cancellation_enabled:
-            argv.append("--echo-cancellation")
-        if channel_attribution_enabled:
-            # Deliberately NOT part of the stdout result protocol: the
-            # child's output is a sidecar file next to the merged WAV
-            # (which is what the later, out-of-process diarization run
-            # reads), and its one-line summary reaches backend.log via
-            # the stdout mirroring below. Nothing in this method's
-            # control flow depends on it, so nothing here can break
-            # when attribution fails.
-            argv.append("--channel-attribution")
-            if conference_room_mode:
-                argv.append("--conference-room")
-        logger.info(
-            f"[finalize-subprocess] spawn {' '.join(map(str, argv[1:]))}"
-        )
-        # NEVER-OUTRANK-LIVE-CAPTURE (field data 2026-08): even the one
-        # finalize the gate lets through must not compete on equal
-        # footing with a live recording's capture thread for CPU cores
-        # — that contention is exactly what drops frames in a meeting
-        # that's still happening. Ask the OS scheduler to run this
-        # child at below-normal priority; see utils.finalize_gate for
-        # the per-platform mechanism. This is a hint, never a
-        # requirement: if applying it makes the spawn itself fail for
-        # any reason, retry once at normal priority rather than losing
-        # the recording's audio over a scheduler nicety.
-        priority_kwargs = below_normal_priority_kwargs()
-        try:
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                check=False,
-                # No timeout — long meetings legitimately take minutes
-                # to merge. The watchdog has its own per-step
-                # instrumentation; a hung subprocess would surface
-                # via the [stop] timing log.
-                **priority_kwargs,
-            )
-        except (OSError, ValueError) as e:
-            if priority_kwargs:
-                logger.warning(
-                    f"[finalize-subprocess] spawn with below-normal "
-                    f"priority failed ({e}); retrying at normal "
-                    f"priority")
-                try:
-                    proc = subprocess.run(
-                        argv, capture_output=True, text=True, check=False,
-                    )
-                except OSError as e2:
-                    raise RuntimeError(
-                        f"could not spawn finalize subprocess: {e2}"
-                    ) from e2
-            else:
-                raise RuntimeError(
-                    f"could not spawn finalize subprocess: {e}"
-                ) from e
-
-        if proc.stderr:
-            # Mirror child stderr into backend.log so its diagnostics
-            # are visible at the same level the inline call's logs
-            # used to land at. Trim to keep huge tracebacks bounded.
-            tail = proc.stderr[-4000:]
-            logger.info(f"[finalize-subprocess] stderr:\n{tail}")
-
-        if proc.stdout:
-            # Mirror child stdout too. utils.logger.get_logger's handler
-            # is a StreamHandler(sys.stdout), so EVERY logger.info(...)
-            # call the child makes (including audio_utils.py's "Offline
-            # AEC decision: ..." line) lands here, not in stderr — before
-            # this, only stderr was mirrored, so that entire log stream
-            # was silently discarded past the single machine-parsed
-            # RESULT line. Trimmed the same way stderr is.
-            tail = proc.stdout[-4000:]
-            logger.info(f"[finalize-subprocess] stdout:\n{tail}")
-
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"finalize subprocess exited with code {proc.returncode} "
-                f"(stderr tail: {proc.stderr[-400:]!r})"
-            )
-
-        # Parse "RESULT duration_s=X loopback_mixed=Y" and the optional
-        # "AEC_RESULT <json>" line from stdout. Scan every line (not
-        # break-on-first) so AEC_RESULT can appear before or after
-        # RESULT.
-        duration_s = 0.0
-        loopback_mixed = False
-        aec_outcome: Optional[dict] = None
-        result_found = False
-        for line in (proc.stdout or "").splitlines():
-            line = line.strip()
-            if line.startswith("RESULT "):
-                kv = dict(
-                    part.split("=", 1) for part in line.split()[1:]
-                    if "=" in part
-                )
-                try:
-                    duration_s = float(kv.get("duration_s", "0"))
-                except ValueError:
-                    duration_s = 0.0
-                loopback_mixed = kv.get("loopback_mixed", "false") == "true"
-                result_found = True
-            elif line.startswith("AEC_RESULT "):
-                try:
-                    aec_outcome = json.loads(line[len("AEC_RESULT "):])
-                except (ValueError, TypeError) as e:
-                    # Malformed JSON is exactly the "unreadable outcome"
-                    # case — must not silently look like "no AEC" or
-                    # "AEC accepted". Leave aec_outcome as None; the
-                    # caller (which knows whether AEC was requested)
-                    # is responsible for recording that distinctly.
-                    logger.warning(
-                        f"[finalize-subprocess] could not parse "
-                        f"AEC_RESULT line ({e}): {line[:200]!r}")
-                    aec_outcome = None
-
-        if not result_found:
-            raise RuntimeError(
-                f"finalize subprocess exited 0 but emitted no RESULT line "
-                f"(stdout tail: {proc.stdout[-200:]!r})"
-            )
-
-        return duration_s, loopback_mixed, aec_outcome

@@ -17,11 +17,13 @@ Two layers:
       retry-without-priority-kwargs fallback).
 """
 
-import subprocess
+import os
+import subprocess  # nosec B404 - runs this interpreter only
 import sys
 import threading
 import time as _time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -30,7 +32,7 @@ from tests._app_import import _stub_optional_modules
 _stub_optional_modules()
 
 from services import recording_service as rs  # noqa: E402
-from utils import finalize_gate  # noqa: E402
+from utils import finalize_gate, finalize_runner  # noqa: E402
 
 
 # ── (a) finalize_slot: process-wide mutex + on_queued callback ───────
@@ -136,29 +138,89 @@ def test_priority_kwargs_windows_without_flag_degrades_to_empty(monkeypatch):
     assert finalize_gate.below_normal_priority_kwargs() == {}
 
 
-def test_priority_kwargs_posix_uses_preexec_fn(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr("os.name", "posix")
-    kwargs = finalize_gate.below_normal_priority_kwargs()
-    assert set(kwargs.keys()) == {"preexec_fn"}
-    assert callable(kwargs["preexec_fn"])
-
-
-def test_priority_kwargs_unknown_platform_returns_empty(monkeypatch):
-    monkeypatch.setattr(sys, "platform", "some-exotic-os")
-    monkeypatch.setattr("os.name", "java")
+@pytest.mark.parametrize("platform", ["darwin", "linux", "some-exotic-os"])
+def test_no_code_runs_between_fork_and_exec(monkeypatch, platform):
+    """preexec_fn forces fork() and runs Python in the child before exec.
+    With CoreAudio, PyObjC and PyTorch threads in the parent that can
+    deadlock, and the finalize slot is then never released."""
+    monkeypatch.setattr(sys, "platform", platform)
     assert finalize_gate.below_normal_priority_kwargs() == {}
 
 
-def test_posix_lower_priority_swallows_nice_failure(monkeypatch):
-    """A priority hint that fails to apply must never raise — the
-    finalize child must still be allowed to run at normal priority."""
+def test_the_child_lowers_its_own_priority():
+    """In a real process, not a mock: the priority actually changes."""
+    if not hasattr(os, "nice"):
+        pytest.skip("no nice() on this platform")
+    probe = (
+        "import os, sys; sys.path.insert(0, sys.argv[1]); "
+        "from scripts import finalize_audio as f; before = os.nice(0); "
+        "f._lower_priority(10); print(os.nice(0) - before)")
+    backend = Path(finalize_gate.__file__).resolve().parents[1]
+    out = subprocess.run([sys.executable, "-c", probe, str(backend)],  # nosec B603 - fixed argv, no shell
+                         capture_output=True, text=True, check=True)
+    assert out.stdout.strip() in ("10", str(19 - os.nice(0)))
+
+
+def test_a_refused_priority_change_is_ignored(monkeypatch):
+    from scripts import finalize_audio
+
     def raising_nice(n):
         raise PermissionError("simulated: nice() denied")
 
-    monkeypatch.setattr("os.nice", raising_nice)
-    # Must not raise.
-    finalize_gate._posix_lower_priority()
+    monkeypatch.setattr("os.nice", raising_nice, raising=False)
+    finalize_audio._lower_priority(10)  # must not raise
+
+
+def _spawn_kwargs(monkeypatch, mic="mic.wav"):
+    """The argv and kwargs the runner hands to subprocess.run."""
+    seen = {}
+
+    class _Done:
+        returncode = 0
+        stdout = "RESULT duration_s=5.0 loopback_mixed=false\n"
+        stderr = ""
+
+    def fake_run(argv, **kwargs):
+        seen.update(argv=argv, kwargs=kwargs)
+        return _Done()
+
+    monkeypatch.setattr(finalize_runner.subprocess, "run", fake_run)
+    finalize_runner.run_finalize_subprocess(
+        mic_wav_path=mic, loopback_wav_path=None,
+        output_wav_path="out.wav", target_sr=16000,
+        loopback_start_offset_s=None)
+    return seen
+
+
+def test_the_child_is_spawned_with_a_limit_and_a_named_encoding(monkeypatch):
+    """Without a limit, a child that hangs holds the finalize slot for
+    ever and every later recording stays "queued". Without the encoding,
+    Windows decodes the child's UTF-8 as cp1252 and one accented letter
+    in a path fails a merge that succeeded."""
+    seen = _spawn_kwargs(monkeypatch)
+    assert seen["kwargs"]["timeout"] >= 1800
+    assert seen["kwargs"]["encoding"] == "utf-8"
+    assert seen["kwargs"]["errors"] == "replace"
+    assert "preexec_fn" not in seen["kwargs"]
+    assert seen["argv"][seen["argv"].index("--nice") + 1] == "10"
+
+
+def test_the_limit_grows_with_the_recording(monkeypatch):
+    monkeypatch.setattr("utils.audio_utils.wav_byte_implied_duration",
+                        lambda path: 4 * 3600.0)
+    assert finalize_runner.finalize_timeout_s("mic.wav") == 4 * 3600.0
+
+
+def test_a_child_that_never_returns_is_reported_as_a_failure(monkeypatch):
+    def never(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(finalize_runner.subprocess, "run", never)
+    with pytest.raises(RuntimeError, match="did not finish"):
+        finalize_runner.run_finalize_subprocess(
+            mic_wav_path="mic.wav", loopback_wav_path=None,
+            output_wav_path="out.wav", target_sr=16000,
+            loopback_start_offset_s=None)
 
 
 # ── (b) integration: RecordingService.stop_recording() through the gate
@@ -278,16 +340,16 @@ def test_priority_hint_failure_does_not_block_finalize(tmp_path, monkeypatch):
 
     def fake_run(argv, **kwargs):
         calls.append(kwargs)
-        if "preexec_fn" in kwargs or "creationflags" in kwargs:
+        if "creationflags" in kwargs:
             raise ValueError("simulated: priority kwarg rejected by platform")
         return _FakeCompleted(
             0, stdout="RESULT duration_s=5.0 loopback_mixed=false\n")
 
-    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    monkeypatch.setattr(finalize_runner.subprocess, "run", fake_run)
     # Force a deterministic non-empty priority hint regardless of the
     # platform this test actually runs on.
-    monkeypatch.setattr(
-        rs, "below_normal_priority_kwargs", lambda: {"preexec_fn": lambda: None})
+    monkeypatch.setattr(finalize_runner, "below_normal_priority_kwargs",
+                        lambda: {"creationflags": 0x4000})
 
     duration_s, loopback_mixed, aec_outcome = rs.RecordingService._run_finalize_subprocess(
         mic_wav_path=str(tmp_path / "mic.wav"),
@@ -301,5 +363,5 @@ def test_priority_hint_failure_does_not_block_finalize(tmp_path, monkeypatch):
     assert loopback_mixed is False
     assert aec_outcome is None
     assert len(calls) == 2, "expected one failed attempt + one fallback retry"
-    assert "preexec_fn" in calls[0]
-    assert "preexec_fn" not in calls[1] and "creationflags" not in calls[1]
+    assert "creationflags" in calls[0]
+    assert "creationflags" not in calls[1]
