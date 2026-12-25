@@ -2294,8 +2294,8 @@ export const api = {
       { method: "POST" }
     ),
 
-  // Ghost sessions: session_*.json files whose audio_path target doesn't
-  // exist on disk. Accumulate when the backend crashes mid-recording or
+  // Ghost sessions: session_*.json files with no audio on disk and nothing
+  // in them. Accumulate when the backend crashes mid-recording or
   // mid-finalize — v2.11.1's JSON-first writes leave the stub behind, but
   // the WAV never landed. Backend auto-purges stubs older than 14 days at
   // startup; the UI cleanup button removes whatever's left.

@@ -6,11 +6,14 @@ invariant in the module: when a merge fails, the temp WAVs are LEFT ON
 DISK for manual recovery, never deleted.
 """
 
+import json
 import time
 from pathlib import Path
 
+import pytest
 import soundfile as sf
 
+from services.ghost_sessions import clear
 from services.recovery_service import (
     ACTIVE_CAPTURE_WINDOW_S,
     recover_orphans as _recover_orphans,
@@ -56,6 +59,23 @@ def test_orphan_temps_become_a_recoverable_session(recordings_dir: Path):
     # Temps gone only AFTER both wav and json landed.
     assert not (recordings_dir / "_recording_abc123.wav").exists()
     assert not (recordings_dir / "_loopback_abc123.wav").exists()
+
+
+def test_a_recovered_recording_is_no_stub_where_its_audio_is_not_yet(
+        recordings_dir: Path):
+    """Another computer with the same folder path gets the session file
+    first and the audio, much larger, later."""
+    write_sine_wav(recordings_dir / "_recording_abc123.wav",
+                   duration_s=2.0, samplerate=48000)
+    recover_orphans(
+        str(recordings_dir), SessionService(str(recordings_dir)),
+        capture_dir=str(recordings_dir / "_unused_capture_isolation"))
+    session = recordings_dir / "session_abc123.json"
+    data = json.loads(session.read_text(encoding="utf-8"))
+    assert data["audio_actual_duration_s"] == pytest.approx(2.0, abs=0.1)
+
+    (recordings_dir / "session_abc123.wav").unlink()
+    assert not clear(session) and session.exists()
 
 
 def test_already_finalized_session_only_loses_its_stray_temps(recordings_dir: Path):
