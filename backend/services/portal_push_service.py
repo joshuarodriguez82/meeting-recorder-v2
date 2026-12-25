@@ -261,8 +261,9 @@ class PortalPushService:
             raise ValueError("bindings are per project; a client-level "
                              "binding would push the rollup register")
         scope = scope_key(client_key, project_key)
-        if not secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope),
-                                  edit_token.strip()):
+        if not secrets.set_token(
+                _TOKEN_KEY_FMT.format(scope=scope), edit_token.strip(),
+                self._push_address({"apiBase": api_base})):
             # A binding whose token silently failed to store would push
             # tokenless forever and read as portal breakage. Refuse.
             raise RuntimeError(
@@ -290,7 +291,7 @@ class PortalPushService:
 
     def unbind(self, client_key: str, project_key: str) -> bool:
         scope = scope_key(client_key, project_key)
-        secrets.set_secret(_TOKEN_KEY_FMT.format(scope=scope), "")
+        secrets.forget_token(_TOKEN_KEY_FMT.format(scope=scope))
         with self._lock:
             data = self._read()
             existed = scope in data
@@ -319,8 +320,7 @@ class PortalPushService:
         for scope, b in self.bindings().items():
             entry = dict(b) if isinstance(b, dict) else b
             if isinstance(entry, dict):
-                entry["token_present"] = bool(secrets.get_secret(
-                    _TOKEN_KEY_FMT.format(scope=scope)))
+                entry["token_present"] = bool(self._token(scope, entry))
             out[scope] = entry
         return out
 
@@ -337,8 +337,20 @@ class PortalPushService:
         # with the recordings dir, the keychain does not. A machine
         # without the token quietly declines instead of erroring on
         # every register write.
-        scope = scope_key(client_key, project_key)
-        return bool(secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)))
+        return bool(self._token(scope_key(client_key, project_key), b))
+
+    def _push_address(self, binding: dict) -> str:
+        """Where a binding pushes to: its own api base, from the pasted
+        connection block. The Settings portal URL is only a fallback for
+        bindings made before the block carried one."""
+        own = (binding.get("apiBase") or "").strip().rstrip("/")
+        return own or (self._get_portal_url() or "").strip().rstrip("/")
+
+    def _token(self, scope: str, binding: dict) -> str:
+        """The binding's edit token, if this machine has one for the
+        address the binding pushes to."""
+        return secrets.get_token(_TOKEN_KEY_FMT.format(scope=scope),
+                                 self._push_address(binding)) or ""
 
     def _record_result(self, scope: str, *, ok: bool, note: str,
                        broken: bool = False) -> None:
@@ -374,12 +386,7 @@ class PortalPushService:
             raise PortalBindingBroken(
                 binding.get("broken_reason") or "binding marked broken")
 
-        # The binding's own api base (from the pasted connection block)
-        # is the push target. The Settings portal URL is only a fallback
-        # for bindings made before the block carried the api host.
-        base_url = (binding.get("apiBase") or "").strip().rstrip("/")
-        if not base_url:
-            base_url = (self._get_portal_url() or "").strip().rstrip("/")
+        base_url = self._push_address(binding)
         if not base_url:
             raise PortalPermanent(
                 "this binding has no api URL — re-bind by pasting the "
@@ -391,7 +398,7 @@ class PortalPushService:
         if err:
             raise PortalPermanent(f"portal api {err}")
 
-        token = secrets.get_secret(_TOKEN_KEY_FMT.format(scope=scope)) or ""
+        token = self._token(scope, binding)
         if not token:
             # PER-MACHINE state, never binding damage. The bindings
             # file can live in a synced folder and roam between the
@@ -404,8 +411,9 @@ class PortalPushService:
             # does not push; should_push() already keeps it out of
             # the queue.
             raise PortalPermanent(
-                "no edit token on this device — paste the portal's "
-                "connection block once on this machine to push from it")
+                "no edit token on this device for this portal address. "
+                "Paste the portal's connection block once on this machine "
+                "to push from it")
 
         reg_path = self.register_path(client_key, project_key)
         try:

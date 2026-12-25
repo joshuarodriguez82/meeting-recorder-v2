@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from config.settings import not_one_line
+from config.settings import not_one_line, without_quotes
 from routers import RouteTable, srv
 from services.portal_push_service import base_url_error as portal_url_error
 from utils.endpoint_guard import llm_base_url_error
@@ -260,6 +260,8 @@ async def save_settings(payload: SettingsDTO):
             ),
         )
 
+    payload = payload.model_copy(
+        update=without_quotes(payload.model_dump()))
     broken = not_one_line(payload.model_dump())
     if broken:
         raise HTTPException(
@@ -315,6 +317,21 @@ async def save_settings(payload: SettingsDTO):
     prev_archive_dir = (
         (svc.settings.session_archive_dir or "").strip() if svc.settings else ""
     )
+
+    # The app cannot start without its recordings folder, so a new one is
+    # made before it is saved: saved first, a folder that cannot be made
+    # left the app failing at every start, with no Settings to fix it in.
+    if payload.recordings_dir != prev_recordings_dir:
+        try:
+            Path(payload.recordings_dir or ".").mkdir(
+                parents=True, exist_ok=True)
+        except (OSError, ValueError) as e:
+            raise HTTPException(
+                status_code=400,
+                detail=("The recordings folder cannot be used: "
+                        f"{payload.recordings_dir} ({e}). "
+                        "Nothing was saved."),
+            ) from e
 
     # Validate the Session Archive folder BEFORE writing it. Deliberately
     # does NOT mkdir a missing path — this setting exists specifically to

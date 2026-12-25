@@ -24,6 +24,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from utils.endpoint_guard import same_origin
+
 log = logging.getLogger(__name__)
 
 SERVICE_NAME = "MeetingRecorder"
@@ -80,6 +82,48 @@ def set_secret(name: str, value: str) -> bool:
     except Exception as e:
         log.warning("keyring write failed for %s: %s", name, e)
         return False
+
+
+def _address_entry(name: str) -> str:
+    return name + "::address"
+
+
+def set_token(name: str, token: str, address: str) -> bool:
+    """Keep ``token`` for use with ``address`` and no other. False when
+    the keychain did not take it."""
+    return (set_secret(_address_entry(name), address)
+            and set_secret(name, token))
+
+
+def forget_token(name: str) -> None:
+    set_secret(name, "")
+    set_secret(_address_entry(name), "")
+
+
+def get_token(name: str, address: str) -> Optional[str]:
+    """The token kept under ``name``, or None when there is none for
+    ``address``.
+
+    Which address a portal or hub binding uses is in a file beside the
+    recordings, and that folder can be synced or shared. Someone else who
+    can write to it could name their own server there and be sent the
+    token. So the address is kept in the keychain too, and a binding with
+    another one needs its token entered again.
+
+    A token from a version that kept no address is good for the one its
+    binding has when it is first read here."""
+    token = get_secret(name)
+    if not token or not address:
+        return None
+    kept_for = get_secret(_address_entry(name))
+    if not kept_for:
+        set_secret(_address_entry(name), address)
+        return token
+    if same_origin(kept_for, address):
+        return token
+    log.warning("The token for %s was entered for another address than the "
+                "one its binding has now; not using it", name)
+    return None
 
 
 def migrate_from_env(env_values: dict) -> dict:

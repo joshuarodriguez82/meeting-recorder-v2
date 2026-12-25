@@ -45,7 +45,8 @@ def server(isolated_server, monkeypatch, tmp_path):  # noqa: F811
         # tests put a stand-in in its place.
         (tmp_path / "config.env").touch()
         monkeypatch.setattr(
-            config.settings, "dotenv_values", lambda path: dict(values))
+            config.settings, "dotenv_values",
+            lambda path, **_: dict(values))
         monkeypatch.setattr(
             config.settings, "load_dotenv", lambda *a, **k: True)
         services = isolated_server.Services()
@@ -138,7 +139,7 @@ def test_processing_keeps_the_transcript_and_says_why(server, monkeypatch):
     from models.segment import Segment
     services = server.load(AI_PROVIDER="openai", OPENAI_API_KEY="placeholder",
                            OPENAI_BASE_URL=REFUSED,
-                           **{"HF_TOKEN": "hf_placeholder"})
+                           HF_TOKEN="hf_placeholder")  # nosec B106 - placeholder
     session = Session("AAAA1111")
     session.segments = [Segment("SPEAKER_00", 0.0, 2.0, "Hello.")]
     services.session_svc.save(session)

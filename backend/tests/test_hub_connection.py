@@ -90,7 +90,8 @@ def hub(monkeypatch):
     stub = StubHub()
     monkeypatch.setattr(hps, "_open_url", stub)
     fake = FakeSecrets()
-    monkeypatch.setattr(hps, "secrets", fake)
+    monkeypatch.setattr(hps.secrets, "set_secret", fake.set_secret)
+    monkeypatch.setattr(hps.secrets, "get_secret", fake.get_secret)
     stub.secrets = fake
     return stub
 

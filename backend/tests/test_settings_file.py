@@ -85,11 +85,27 @@ def test_a_value_cannot_touch_another_setting(saved, name, typed):
     ("copilot_custom_context", "It's one\nand two # three\n'four'"),
     ("cloud_mirror_dir", r"D:\Meetings #1\Acme's"),
     ("recordings_dir", "D:\\Meetings\\"),
+    ("recordings_dir", "/data/${HOME}/$USER"),
+    ("copilot_custom_context", r"Notes are in C:\notes and \\nas\new"),
+    ("copilot_custom_context", "Ends in \\\nand \\\\\nthen ${HOME} # n\\n"),
     ("email_to", "user@example.com"),
 ])
 def test_what_is_typed_is_what_is_read_back(saved, name, typed):
     saved.saved_with(**{name: typed})
     assert getattr(cs.Settings.from_env(), name) == typed
+
+
+def test_a_context_saved_by_an_older_version_reads_the_same(saved, files):
+    """Those wrote only line breaks as a backslash and an n."""
+    env = cs.ENV_PATH
+    text = env.read_text(encoding="utf-8")
+    line = next(li for li in text.splitlines()
+                if li.startswith("COPILOT_CUSTOM_CONTEXT="))
+    env.write_text(text.replace(
+        line, r"COPILOT_CUSTOM_CONTEXT=First\nsecond, \\server\share"),
+        encoding="utf-8")
+    assert cs.Settings.from_env().copilot_custom_context == (
+        "First\nsecond, \\\\server\\share")
 
 
 # ── Through the API ─────────────────────────────────────────────────
@@ -232,3 +248,28 @@ def test_the_data_folder_is_the_users_alone(tmp_path, monkeypatch):
     (tmp_path / "MeetingRecorder").mkdir(mode=0o755)
     folder = cs._user_data_dir()
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_a_folder_pasted_with_quotes_is_the_folder(client, tmp_path, quote):
+    """"Copy as path" on Windows puts quotes around it."""
+    folder = tmp_path / "new recordings"
+    r = client.post("/settings", json=_payload(
+        client, recordings_dir=f" {quote}{folder}{quote} ",
+        session_archive_dir=f"{quote}{tmp_path}{quote}"))
+    assert r.status_code == 200, r.text
+    read = cs.Settings.from_env()
+    assert read.recordings_dir == str(folder) and folder.is_dir()
+    assert read.session_archive_dir == str(tmp_path)
+
+
+def test_a_recordings_folder_that_cannot_be_made_is_not_saved(
+        client, tmp_path):
+    """Saved, it stopped the app at every start, before Settings open."""
+    before = cs.ENV_PATH.read_text(encoding="utf-8")
+    (tmp_path / "a file").write_text("x", encoding="utf-8")
+    r = client.post("/settings", json=_payload(
+        client, recordings_dir=str(tmp_path / "a file" / "recordings")))
+    assert r.status_code == 400
+    assert "recordings folder" in r.json()["detail"]
+    assert cs.ENV_PATH.read_text(encoding="utf-8") == before

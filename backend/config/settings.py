@@ -167,6 +167,36 @@ def _env_text(value: str) -> str:
     return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def _lines_escaped(text: str) -> str:
+    """``text`` with each line break written as a backslash and an n.
+    Backslashes in front of one of those, or of a typed n, are doubled,
+    so that a folder like C:\\notes is still one when it is read back."""
+    return re.sub(
+        r"(\\*)(\n|n)",
+        lambda m: m[1] * 2 + ("\\n" if m[2] == "\n" else "n"),
+        (text or "").replace("\r", ""))
+
+
+def _lines_unescaped(text: str) -> str:
+    return re.sub(
+        r"(\\+)n",
+        lambda m: m[1][:len(m[1]) // 2] + ("\n" if len(m[1]) % 2 else "n"),
+        text)
+
+
+def without_quotes(values: dict) -> dict:
+    """``values`` with the pair of quotes around a whole value taken off:
+    "Copy as path" on Windows puts them there, and a folder or key with
+    them is another one. The Co-Pilot context is text and keeps them."""
+    def bare(text: str) -> str:
+        text = text.strip()
+        quoted = len(text) >= 2 and text[0] == text[-1] and text[0] in "'\""
+        return text[1:-1].strip() if quoted else text
+    return {name: bare(value) if isinstance(value, str)
+            and name != "copilot_custom_context" else value
+            for name, value in values.items()}
+
+
 def _resolve_env_path() -> Path:
     """
     Resolve config.env path at call time, in priority order. Prefers whichever
@@ -238,7 +268,7 @@ if not ENV_PATH.exists() and _LEGACY_ENV.exists():
         pass
 
 _restrict_to_owner(ENV_PATH)
-load_dotenv(dotenv_path=ENV_PATH, override=True)
+load_dotenv(dotenv_path=ENV_PATH, override=True, interpolate=False)
 
 
 # Model ids the Anthropic API rejects with 404 not_found, mapped to the
@@ -624,11 +654,14 @@ class Settings:
             # again. So an older, world-readable copy is tightened here.
             _restrict_to_owner(env_path)
             try:
-                file_values = dotenv_values(str(env_path)) or {}
+                # Not interpolated: a "${NAME}" somebody typed is text.
+                file_values = dotenv_values(
+                    str(env_path), interpolate=False) or {}
             except Exception:
                 file_values = {}
             # Also populate os.environ so subprocesses inherit.
-            load_dotenv(dotenv_path=env_path, override=True)
+            load_dotenv(dotenv_path=env_path, override=True,
+                        interpolate=False)
 
         # One-shot migration: copy any secrets still living in config.env
         # into the OS keychain. After this point get_secret() returns the
@@ -725,8 +758,8 @@ class Settings:
                 "LIVE_COPILOT_HOT_INTERVAL_SEC", 0),
             # Mirrors the escape in save() — `\n` literal on disk →
             # real newlines in the runtime value.
-            copilot_custom_context=_get(
-                "COPILOT_CUSTOM_CONTEXT", "").replace("\\n", "\n"),
+            copilot_custom_context=_lines_unescaped(
+                _get("COPILOT_CUSTOM_CONTEXT", "")),
             today_view_enabled=_get_bool("TODAY_VIEW_ENABLED", False),
             auto_prep_brief_enabled=_get_bool("AUTO_PREP_BRIEF_ENABLED", False),
             auto_prep_brief_lead_min=_get_int("AUTO_PREP_BRIEF_LEAD_MIN", 10),
@@ -906,11 +939,9 @@ class Settings:
         _secrets.set_secret("LIVE_ANTHROPIC_API_KEY",
                             _one_line(live_anthropic_api_key))
         t = _env_text
-        # Newlines in copilot_custom_context would break the .env line
-        # format — escape them to literal \\n so the value round-trips
-        # cleanly through dotenv. from_env unescapes on read.
-        context = (copilot_custom_context or "").replace(
-            "\r", "").replace("\n", "\\n")
+        # The one setting with lines in it, and a line break would end the
+        # KEY=value line.
+        context = _lines_escaped(copilot_custom_context)
         content = (
             f"ANTHROPIC_API_KEY={t(anthropic_api_key)}\n"
             f"HF_TOKEN={t(hf_token)}\n"

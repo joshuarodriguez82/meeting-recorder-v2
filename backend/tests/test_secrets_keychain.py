@@ -41,7 +41,7 @@ from config import settings as settings_mod  # noqa: E402
 from config import secrets as secrets_mod  # noqa: E402
 
 
-def _real_dotenv_values(path) -> dict:
+def _real_dotenv_values(path, **_) -> dict:
     out: dict = {}
     try:
         with open(path, "r", encoding="utf-8") as fh:

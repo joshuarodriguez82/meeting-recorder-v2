@@ -130,7 +130,9 @@ jobs:
       # Heavier integration tests belong in a separate, optional job
       # when they exist.
       - name: Install test dependencies
-        run: pip install numpy scipy soundfile pytest fastapi httpx olefile av==18.1.0
+        # python-dotenv at the version the app ships: the settings tests are
+        # about how it reads back what the app wrote.
+        run: pip install numpy scipy soundfile pytest fastapi httpx olefile av==18.1.0 python-dotenv==1.2.3
       - name: Run backend tests
         run: python -m pytest backend/tests -q
       # The MCP server is a standalone package (its own pyproject, no

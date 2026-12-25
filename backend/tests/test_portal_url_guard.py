@@ -247,8 +247,7 @@ def test_settings_refuses_a_portal_address_that_would_be_refused_later(
             recording_svc=None,
             settings=SimpleNamespace(portal_url="https://portal.example")))
     monkeypatch.setattr(route, "srv", lambda: server)
-    payload = SimpleNamespace(
-        model_dump=dict, openai_base_url="", live_openai_base_url="",
+    payload = route.SettingsDTO.model_construct(
         portal_url="http://localhost@evil.example")
     with pytest.raises(HTTPException) as e:
         asyncio.run(route.save_settings(payload))

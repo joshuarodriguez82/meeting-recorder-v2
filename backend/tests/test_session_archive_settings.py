@@ -39,7 +39,7 @@ from config import settings as settings_mod  # noqa: E402
 from _app_import import import_app  # noqa: E402
 
 
-def _real_dotenv_values(path) -> dict:
+def _real_dotenv_values(path, **_) -> dict:
     """Minimal real KEY=VALUE parser — good enough for config.env's
     flat, unquoted format, and unlike a MagicMock stub it actually
     round-trips values instead of returning more MagicMocks."""
