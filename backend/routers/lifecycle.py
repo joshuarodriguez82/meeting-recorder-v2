@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 
 from routers import RouteTable, srv
+from services.ghost_sessions import clear
 
 routes = RouteTable()
 
@@ -166,7 +167,7 @@ async def startup():
 
     def _audit_ghost_sessions():
         """Scan every session JSON in recordings_dir and flag the ones
-        whose referenced audio_path doesn't exist on disk. Phantom
+        with no audio and nothing in them. Phantom
         sessions accumulated during v2.9.0's orphan-process incident —
         a session.json was written but the recording aborted before the
         WAV was finalized. The next process_full call fails with a
@@ -189,20 +190,17 @@ async def startup():
             # Auto-purge the elderly. Each entry has age_days computed
             # against now by _scan_ghost_sessions.
             from pathlib import Path as _P
-            old = [c for c in items if c["age_days"] >= _GHOST_AUTO_PURGE_AGE_DAYS]
+            old = [c for c in items
+                   if c["age_days"] >= _GHOST_AUTO_PURGE_AGE_DAYS]
             purged: list[str] = []
             for c in old:
-                stem = f"session_{c['session_id']}"
-                base = _P(c["json_path"]).parent
                 try:
-                    for sidecar in base.glob(f"{stem}.*"):
-                        try:
-                            sidecar.unlink()
-                        except OSError:
-                            pass
-                    purged.append(c["session_id"])
-                except Exception:  # nosec B110 - best-effort purge; one unreadable stub must not stop the rest
-                    pass
+                    if clear(_P(c["json_path"])):
+                        purged.append(c["session_id"])
+                except OSError:
+                    # In use or read-only: it is looked at again on the
+                    # next start, and the rest still go.
+                    continue
             if purged:
                 logger.info(
                     f"GHOST_SESSIONS: auto-purged {len(purged)} stub(s) "
@@ -299,9 +297,11 @@ async def startup():
     def _recover_then_resume():
         _recover_orphans()
         _resume_orphaned_auto_process()
+        # Last. Run beside the recovery, it read a session as empty that
+        # was being recovered, and deleted the audio just written.
+        _audit_ghost_sessions()
 
     _t.Thread(target=_recover_then_resume, daemon=True).start()
-    _t.Thread(target=_audit_ghost_sessions, daemon=True).start()
 
     def _prewarm_audio():
         # Skipped in safe mode: this is the other half of the PortAudio

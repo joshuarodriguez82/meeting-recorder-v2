@@ -320,9 +320,9 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
     // never coming a WAV for these."
     if (ghostCount == null || ghostCount === 0) return;
     if (!confirm(
-      `Delete ${ghostCount} session row(s) that have no audio file on disk?\n\n` +
-      "Their transcripts + summaries (if any) will be removed too. " +
-      "Recordings whose audio is still syncing down from the cloud will be SKIPPED automatically."
+      `Delete ${ghostCount} empty session row(s)?\n\n` +
+      "They have no audio, transcript, summary or notes. " +
+      "If another computer records into the same folder, let it finish syncing first."
     )) return;
     setPurging(true);
     try {
@@ -1309,20 +1309,21 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
             Clean up now
           </Button>
 
-          {/* Ghost sessions: session_*.json with no matching WAV on disk.
+          {/* Ghost sessions: session_*.json with no WAV and nothing in it.
               Accumulate after a backend crash mid-recording / mid-finalize
               (v2.11.1's JSON-first writes leave the stub behind). Auto-
               purged at 14 days; this button surfaces the manual cleanup. */}
           {ghostCount != null && ghostCount > 0 && (
             <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950/40">
               <div className="font-medium">
-                {ghostCount} session{ghostCount === 1 ? "" : "s"} with no audio file
+                {ghostCount} empty session{ghostCount === 1 ? "" : "s"}
               </div>
               <div className="mt-1 text-muted-foreground">
-                These show up in the Sessions list but have no WAV on disk —
-                they'll fail to process. Usually left over from a backend
-                crash mid-recording. Stubs older than 14 days are
-                auto-purged at startup.
+                These show up in the Sessions list but have no audio,
+                transcript, summary or notes. Usually left over from a
+                crash while recording. Those older than 14 days are
+                removed at startup. Finished meetings whose audio was
+                cleaned up are not counted here and are kept.
               </div>
               <Button
                 variant="outline"

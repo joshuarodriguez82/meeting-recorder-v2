@@ -457,6 +457,7 @@ from services import archive_reconcile
 from services import shared_state_sync
 from services.shared_state_sync import CLIENT_CONFIGS_FILE
 from services.recording_service import RecordingService
+from services.ghost_sessions import Files, is_stub
 from services.retention_service import cleanup as run_retention_cleanup, folder_stats
 from services.recovery_service import (
     ACTIVE_CAPTURE_WINDOW_S,
@@ -4851,8 +4852,8 @@ _retention_routes.register(app)
 
 
 def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
-    """Enumerate session_*.json files whose audio_path target doesn't
-    exist on disk.
+    """Enumerate session_*.json files with no audio and nothing in them
+    (services/ghost_sessions.is_stub).
 
     "Ghost sessions" are JSON stubs that v2.11.1's start-of-recording
     write left behind when the backend crashed mid-recording or
@@ -4869,6 +4870,7 @@ def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
         return []
     now = datetime.now()
     out: list[dict] = []
+    files = Files(rec_dir)
     for json_path in rec_dir.glob("session_*.json"):
         # Sidecars (session_<id>.commitments.json etc.) share the glob;
         # the dotted stem distinguishes them.
@@ -4876,24 +4878,21 @@ def _scan_ghost_sessions(recordings_dir: str) -> list[dict]:
             continue
         try:
             data = json.loads(json_path.read_text(encoding="utf-8-sig"))
-        except Exception:
+        except (OSError, ValueError, RecursionError):
             # Unreadable JSON is its own problem; skip — retention
             # cleanup handles those separately.
             continue
-        audio_path = data.get("audio_path") or ""
-        # A populated audio_path that doesn't exist on disk is the
-        # ghost-session signature. (An empty audio_path means the
-        # session was created but never paired with a WAV — also a
-        # ghost, but the recover_orphans path handles those.)
-        if not audio_path or _P(audio_path).exists():
+        # An empty audio_path means the session was created but never
+        # paired with a WAV; the recover_orphans path handles those.
+        if not is_stub(data, json_path, files):
             continue
+        audio_path = data["audio_path"]
         try:
             mtime = datetime.fromtimestamp(json_path.stat().st_mtime)
         except OSError:
             mtime = now
         out.append({
-            "session_id": data.get("session_id") or
-                          json_path.stem.replace("session_", ""),
+            "session_id": json_path.stem.removeprefix("session_"),
             "display_name": data.get("display_name") or "",
             "json_path": str(json_path),
             "json_mtime_iso": mtime.isoformat(),
