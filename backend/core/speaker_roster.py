@@ -164,6 +164,11 @@ def display_name_from_email(address: str) -> str:
     return " ".join(parts)
 
 
+# How Exchange addresses a mailbox inside a company, which is what the
+# calendar has for a person it could not look up.
+_DIRECTORY_PATH_RE = re.compile(r"(?:^|[\s:])/o=[^/]*/|/cn=", re.IGNORECASE)
+
+
 def _name_from_entry(entry: str) -> str:
     """One attendee entry -> a display name, or "".
 
@@ -183,7 +188,8 @@ def _name_from_entry(entry: str) -> str:
     m = _ANGLE_ADDR_RE.match(raw)
     if m:
         display = m.group("display").strip().strip("\"'").strip()
-        if display and "@" not in display:
+        if (display and "@" not in display
+                and not _DIRECTORY_PATH_RE.search(display)):
             return display
         return display_name_from_email(m.group("addr"))
 
@@ -192,7 +198,7 @@ def _name_from_entry(entry: str) -> str:
 
     # A display name. Must carry at least one letter — a stray "-" or
     # a "(none)" style placeholder is not a person.
-    if not re.search(r"[^\W\d_]", raw):
+    if not re.search(r"[^\W\d_]", raw) or _DIRECTORY_PATH_RE.search(raw):
         return ""
     return raw
 
@@ -289,6 +295,7 @@ def meeting_people(
         name = (name or "").strip()
         key = _person_key(name)
         if (is_unnamed(name) or "@" in name or not key or key in seen
+                or _DIRECTORY_PATH_RE.search(name)
                 or name.casefold() in _STAND_INS):
             continue
         seen.add(key)

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from utils.atomic_io import write_text_atomic
 from utils.session_ids import checked_session_id
@@ -81,6 +81,20 @@ class HubLedger:
         if data is None:
             return None
         return as_sent(data.get(target)) or nothing_sent()
+
+    def targets(self) -> Set[str]:
+        """Every hub project that a meeting has sent something to."""
+        found: Set[str] = set()
+        for path in self._dir.glob(f"session_*{SUFFIX}"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                continue
+            if isinstance(data, dict):
+                found.update(
+                    target for target, entry in data.items()
+                    if (as_sent(entry) or nothing_sent()) != nothing_sent())
+        return found
 
     def save(self, session_id: str, target: str, sent: Sent) -> None:
         data = self._read(session_id) or {}
