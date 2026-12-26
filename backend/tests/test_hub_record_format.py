@@ -6,6 +6,7 @@ Seen on the first real push, 2026-12-26: headings arrived as
 meeting held at 11:01 local time was filed under 11:01 UTC.
 """
 
+import copy
 import datetime
 import json
 import time
@@ -138,7 +139,7 @@ class _Hub:
             name, args = args.get("name"), args.get("arguments") or {}
         self.used.append((name, args))
         if name == "list_sessions":
-            reply = {"items": self.records}
+            reply = {"items": copy.deepcopy(self.records)}
             if not self.structured:
                 return _rpc_ok(json.dumps(reply))
             answer = _rpc_ok("13 sessions, newest first")
@@ -317,13 +318,13 @@ def _by_hand(record):
 
 def test_an_edit_made_between_two_corrections_is_kept(
         svc, keeping):  # noqa: F811
-    session = _sample_session()
+    session = _with_speakers(SPEAKER_00="", SPEAKER_01="")
     svc.push_session(session)
-    session.summary = "- Changed once"
+    session.speakers["SPEAKER_00"].display_name = "Jane Doe"
     svc.push_session(session)
     [record] = keeping.records
     _by_hand(record)            # not in the list we still hold
-    session.summary = "- Changed twice"
+    session.speakers["SPEAKER_01"].display_name = "Rick Roe"
     svc.push_session(session)   # refused
     svc.push_session(session)
     assert record["decisions"] == ["Decided by hand"]
