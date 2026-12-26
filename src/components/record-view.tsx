@@ -865,6 +865,8 @@ export function RecordView({
   const savedDetails = useRef<SessionDetails | null>(null);
   // The calendar meeting the form was filled in for.
   const pickedFor = useRef<{ subject: string; start: string } | null>(null);
+  // The client that was suggested for it, as against one the user chose.
+  const suggestedClient = useRef("");
   // What Start sent. The poll reports the recording a moment later, and
   // whatever is typed in between is an edit too.
   const startedWith = useRef<SessionDetails | null>(null);
@@ -900,7 +902,7 @@ export function RecordView({
     const picked = pickedFor.current;
     const prepared = !!picked
       && picked.subject.trim().slice(0, 120) === recordingStatus?.auto_record_subject
-      && Math.abs(Date.parse(picked.start) - Date.now()) < 3600_000;
+      && Date.parse(picked.start) === Date.parse(recordingStatus?.auto_record_start ?? "");
     const merged = mergeDetails(savedDetails.current, details, stored, prepared);
     savedDetails.current = stored;
     showDetails(merged);
@@ -1458,9 +1460,12 @@ export function RecordView({
     // tagging history. Intentionally no config — it just learns from
     // whatever you've already tagged. If you tag two meetings with
     // @acme.com attendees to "Acme", the third one auto-fills.
-    const suggestion = suggestClientFromAttendees(m.attendees || [], allSessions, client);
-    if (suggestion && suggestion !== client) {
-      changeClient(suggestion);
+    // One suggested for the meeting picked before this one does not count.
+    const chosen = client === suggestedClient.current ? "" : client;
+    const suggestion = suggestClientFromAttendees(m.attendees || [], allSessions, chosen);
+    suggestedClient.current = suggestion ?? "";
+    changeClient(suggestion ?? chosen);
+    if (suggestion) {
       toast.info(`Meeting loaded: ${m.subject}`, {
         description: `Auto-tagged client: ${suggestion}`,
       });

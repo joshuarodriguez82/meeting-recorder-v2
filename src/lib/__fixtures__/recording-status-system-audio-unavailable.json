@@ -34,6 +34,7 @@
   },
   "warnings": [],
   "auto_record_subject": null,
+  "auto_record_start": null,
   "auto_record_skip_reason": null,
   "mic_level": 0.0,
   "system_level": 0.0,

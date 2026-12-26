@@ -484,16 +484,18 @@ export function SessionDetailDialog({
       // saying "drafts created" about one would be the same overclaim
       // the unaddressed/unverified counts above exist to stop.
       if (r.artifact === "compose_link") {
-        if (!stillShown()) {
+        if (!stillShown() && (r.compose_links ?? []).length > 0) {
           toast.info("Follow-up emails were not kept", {
             id: toastId,
-            description: "Another meeting was opened while they were prepared. "
+            description: "The meeting was closed while they were prepared. "
               + "Open that meeting again to prepare them.",
           });
           return;
         }
-        setComposeLinks(r.compose_links ?? []);
-        setComposeMessage(r.message || "");
+        if (stillShown()) {
+          setComposeLinks(r.compose_links ?? []);
+          setComposeMessage(r.message || "");
+        }
         if ((r.compose_links ?? []).length > 0) {
           const n = r.compose_links.length;
           const stuck = r.unaddressed ?? 0;

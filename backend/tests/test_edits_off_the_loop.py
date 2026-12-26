@@ -233,6 +233,92 @@ def test_a_slow_edit_does_not_undo_the_finished_recording(server, monkeypatch):
     assert (saved.ended_at, saved.notes) == (ended, "n")
 
 
+def test_an_edit_that_waited_for_the_final_save_outlives_auto_process(
+        server, monkeypatch):
+    """The marker that restarts processing after a crash is written the
+    moment the edit gets its turn."""
+    store, rec = server.svc.session_svc, server.svc.recording_svc
+    real, save = store.load_full, store.save
+    session = real("S1")
+    rec._unsaved["S1"] = session
+    rec.stop_recording = lambda expected=None: session
+    monkeypatch.setattr(
+        server, "_auto_process_session", lambda *a: asyncio.sleep(0))
+    object.__setattr__(server.svc.settings, "auto_process_after_stop", True)
+    _slow_reads(server, monkeypatch)
+
+    def slow_save(s):
+        time.sleep(0.15)
+        return save(s)
+    monkeypatch.setattr(store, "save", slow_save)
+
+    async def run():
+        stop = asyncio.create_task(
+            asyncio.to_thread(server._stop_recording_sync))
+        await asyncio.sleep(0.05)
+        edit = asyncio.create_task(server.patch_session(
+            "S1", server.SessionPatchRequest(client="Acme")))
+        server._maybe_auto_process(await stop)
+        await edit
+        while server._BACKGROUND_TASKS:
+            await asyncio.sleep(0.01)
+    try:
+        asyncio.run(run())
+    finally:
+        server._auto_processed_sessions.discard("S1")
+    saved = real("S1")
+    assert saved.client == "Acme"
+    assert saved.auto_process_pending
+
+
+def _edited_while(server, monkeypatch, **changes):
+    """process_session that takes a while, in which the user edits."""
+    async def work(session):
+        await server.patch_session(
+            "S1", server.SessionPatchRequest(**changes))
+        return session
+    monkeypatch.setattr(server.svc.recording_svc, "process_session", work)
+    monkeypatch.setattr(server.svc, "load_settings", lambda: None)
+    monkeypatch.setattr(server.svc, "ensure_models_loaded", lambda: None)
+    monkeypatch.setattr(
+        type(server.svc.settings), "is_configured", property(lambda s: True))
+
+
+def test_an_edit_while_a_meeting_is_transcribed_is_kept(server, monkeypatch):
+    _edited_while(server, monkeypatch, client="Acme", notes="n",
+                  display_name="Renamed")
+    asyncio.run(server.process_full(
+        "S1", server.ProcessFullRequest(template="General")))
+    saved = server.svc.session_svc.load_full("S1")
+    assert (saved.client, saved.notes, saved.display_name) == (
+        "Acme", "n", "Renamed")
+
+
+def test_an_edit_while_a_meeting_is_processed_by_hand_is_kept(
+        server, monkeypatch):
+    _edited_while(server, monkeypatch, client="Acme")
+    asyncio.run(server.process_session("S1"))
+    assert server.svc.session_svc.load_full("S1").client == "Acme"
+
+
+def test_edits_while_the_ai_works_are_kept_with_what_it_made(server):
+    from models.session import Speaker
+    store = server.svc.session_svc
+    before = store.load_full("S1")
+    before.speakers = {"SPEAKER_00": Speaker("SPEAKER_00")}
+    store.save(before)
+    worked_on = store.load_full("S1")
+    edited = store.load_full("S1")
+    edited.client = "Acme"
+    edited.speakers["SPEAKER_00"].display_name = "Jane Doe"
+    store.save(edited)
+    worked_on.summary = "Made by the AI"
+    server._save_after_work(worked_on)
+    saved = store.load_full("S1")
+    assert (saved.client, saved.summary) == ("Acme", "Made by the AI")
+    assert saved.speakers["SPEAKER_00"].display_name == "Jane Doe"
+
+
 def test_an_install_is_complete_only_after_its_last_step(server, monkeypatch):
     from routers import gpu
     seen = []

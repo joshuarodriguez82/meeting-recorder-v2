@@ -110,7 +110,8 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         # person diarized as two labels, collapsed once
                         # identification has supplied the evidence.
                         auto_merge_split_speakers(session)
-                        await asyncio.to_thread(svc.session_svc.save, session)
+                        await asyncio.to_thread(
+                            srv()._save_after_work, session, transcribed=True)
                         stages["transcribe_diarize"] = "ok"
                     except Exception as e:
                         logger.exception("process_full: transcribe/diarize failed")
@@ -228,7 +229,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                 else "skipped (unchanged)")
             if (stages["copilot_followups"].startswith("ok")
                     or stages["slide_notes"].startswith("ok")):
-                await asyncio.to_thread(svc.session_svc.save, session)
+                await asyncio.to_thread(srv()._save_after_work, session)
             # Still enqueue. Skipping the LLM calls means the ARTIFACTS
             # are unchanged, not that they reached the Designated
             # Folder: an export dropped after its retries, a folder that
@@ -333,7 +334,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             logger.debug("process_full: cache accounting failed: %s", e)
 
         # Single write with every successful field applied.
-        await asyncio.to_thread(svc.session_svc.save, session)
+        await asyncio.to_thread(srv()._save_after_work, session)
         srv()._queue_hub_push(session_id)
 
         # 6. Optional follow-up email drafts — only when requested explicitly.
@@ -414,7 +415,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             fresh = await asyncio.to_thread(svc.session_svc.load_full, session_id)
             if fresh and fresh.processing_error:
                 fresh.processing_error = None
-                await asyncio.to_thread(svc.session_svc.save, fresh)
+                await asyncio.to_thread(srv()._save_after_work, fresh)
         except Exception as e:
             logger.warning(f"could not clear processing_error on {session_id}: {e}")
 

@@ -109,7 +109,7 @@ async def make_catch_up(session_id: str):
     if not stage.startswith("ok"):
         raise HTTPException(status_code=502,
                             detail=f"Couldn't write the brief: {stage}")
-    await asyncio.to_thread(svc.session_svc.save, session)
+    await asyncio.to_thread(srv()._save_after_work, session)
     # Swallows its own failures; reconciliation is the safety net.
     await asyncio.to_thread(_export_after_processing, session_id)
     return {"ok": True, "catch_up": session.catch_up}
@@ -233,7 +233,8 @@ async def process_session(session_id: str):
             # and "same profile" are the only evidence certain enough to
             # act on, and neither exists until identification has run.
             auto_merge_split_speakers(result)
-            await asyncio.to_thread(svc.session_svc.save, result)
+            await asyncio.to_thread(
+                srv()._save_after_work, result, transcribed=True)
             _auto_export_to_client(result, copy_audio=False)
             # Build the semantic-search index entry for this session in the
             # background. Non-fatal: if sentence-transformers is missing or
@@ -304,7 +305,7 @@ async def summarize_session(session_id: str, req: TemplateRequest):
         result = await _llm_call_with_retry(_summarize, "summarize")
         session.summary = result
         session.template = req.template
-        await asyncio.to_thread(svc.session_svc.save, session)
+        await asyncio.to_thread(srv()._save_after_work, session)
         try:
             await asyncio.to_thread(svc.export_svc.export_summary, session)
         except Exception:  # nosec B110 - best-effort export; a failed export must not fail summarize

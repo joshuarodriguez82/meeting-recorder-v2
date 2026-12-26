@@ -178,6 +178,25 @@ def test_a_start_that_fails_leaves_nothing_behind(svc, device, monkeypatch):
         "logger and would collect every later line")
 
 
+def test_a_recording_is_in_memory_until_it_is_said_to_be_saved(svc, device):
+    """What an edit during and after the call is also made to."""
+    first = _start(svc)
+    assert svc.unsaved_session(first.session_id) is first
+    svc.stop_recording()
+    second = _start(svc)
+    assert svc.unsaved_session(first.session_id) is first
+    svc.session_saved(first.session_id)
+    assert svc.unsaved_session(first.session_id) is None
+    assert svc.unsaved_session(second.session_id) is second
+
+
+def test_a_start_that_fails_is_not_kept_in_memory(svc, device, monkeypatch):
+    monkeypatch.setattr(device, "start", lambda self: 1 / 0)
+    with pytest.raises(RuntimeError):
+        _start(svc)
+    assert svc._unsaved == {}
+
+
 # ── Start against stop ──────────────────────────────────────────────
 
 def test_a_meeting_starting_during_a_stop_keeps_its_own_transcriber(

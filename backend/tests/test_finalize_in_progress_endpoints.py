@@ -185,7 +185,9 @@ def test_process_session_proceeds_normally_when_not_finalizing(monkeypatch):
     monkeypatch.setattr(server.svc, "search_svc", None)
 
     async def fake_process_session(sess):
-        return SimpleNamespace(session_id="S1", segments=[1], speakers={"a": 1})
+        # The session it was given, as the real one does.
+        sess.segments, sess.speakers = [1], {"a": 1}
+        return sess
 
     monkeypatch.setattr(
         server.svc, "recording_svc",

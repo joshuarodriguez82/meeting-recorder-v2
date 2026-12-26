@@ -828,6 +828,8 @@ class Services:
         # the persistent recording badge with a meaningful label.
         # Cleared on stop and on manual /recording/start.
         self.auto_record_subject: Optional[str] = None
+        # When that meeting starts in the calendar, as the calendar says it.
+        self.auto_record_start: Optional[str] = None
         # Set when AutoRecordService had to skip a meeting because the
         # user has never run a manual recording (so we have no saved
         # mic/loopback device to use). Frontend polls + surfaces it.
@@ -2361,6 +2363,9 @@ def _auto_record_start(meeting: dict) -> None:
     # "Auto-recording: <subject>" + the persistent badge label.
     subject = str(meeting.get("subject") or "").strip()
     svc.auto_record_subject = (subject[:120] if subject else name) or "Untitled meeting"
+    start = meeting.get("start")
+    svc.auto_record_start = (
+        start.isoformat() if hasattr(start, "isoformat") else start)
 
     # Mirror the HTTP route's pre-warm step so live transcription has
     # Whisper ready when the first window completes. ONLY when live
@@ -2646,11 +2651,12 @@ def _stamp_processing_error(session_id: str, message: Optional[str]) -> None:
     """Persist (or clear) a session's processing_error so the Sessions
     list can badge a failed auto-process. message=None clears it."""
     try:
-        session = svc.session_svc.load_full(session_id)
-        if not session:
-            return
-        session.processing_error = message
-        svc.session_svc.save(session)
+        with _SESSION_EDIT_LOCK:
+            session = svc.session_svc.load_full(session_id)
+            if not session:
+                return
+            session.processing_error = message
+            svc.session_svc.save(session)
     except Exception as e:
         logger.warning(
             f"[auto-process] could not stamp error on {session_id}: {e}")
@@ -2665,15 +2671,23 @@ def _stamp_auto_process_pending(
     runs in those cases, so retry loops and in-memory sets are useless.
     The startup resume pass reads this to re-queue the session."""
     try:
-        session = svc.session_svc.load_full(session_id)
-        if not session:
-            return
-        session.auto_process_pending = marker
-        svc.session_svc.save(session)
+        with _SESSION_EDIT_LOCK:
+            session = svc.session_svc.load_full(session_id)
+            if not session:
+                return
+            session.auto_process_pending = marker
+            svc.session_svc.save(session)
     except Exception as e:
         logger.warning(
             f"[auto-process] could not stamp pending marker on "
             f"{session_id}: {e}")
+
+
+async def _stamp_outcome(session_id: str, error: Optional[str]) -> None:
+    """An automatic run has ended. Off the event loop: an edit of the same
+    meeting on a slow drive is waited for."""
+    await asyncio.to_thread(_stamp_processing_error, session_id, error)
+    await asyncio.to_thread(_stamp_auto_process_pending, session_id, None)
 
 
 # Poison-pill cap: how many CRASH resumes a session gets before we stop
@@ -2732,8 +2746,7 @@ async def _auto_process_session(session_id: str, template: str,
                         f"[auto-process] session {session_id} complete "
                         f"(attempt {attempt}): "
                         f"{result.get('stages')}")
-                    _stamp_processing_error(session_id, None)  # clear any prior
-                    _stamp_auto_process_pending(session_id, None)
+                    await _stamp_outcome(session_id, None)  # clear any prior
                     return
                 # ok:False → critical stage failed; capture reason + retry.
                 stages = result.get("stages", {}) if isinstance(result, dict) else {}
@@ -2745,8 +2758,7 @@ async def _auto_process_session(session_id: str, template: str,
                 # Not-configured / not-found: no point retrying.
                 logger.warning(
                     f"[auto-process] session {session_id} skipped: {e.detail}")
-                _stamp_processing_error(session_id, str(e.detail))
-                _stamp_auto_process_pending(session_id, None)
+                await _stamp_outcome(session_id, str(e.detail))
                 return
             except Exception as e:
                 last_reason = f"{type(e).__name__}: {e}"
@@ -2769,8 +2781,7 @@ async def _auto_process_session(session_id: str, template: str,
         # Without this the activity centre shows a green checkmark over
         # a meeting that was never processed.
         svc.pipeline.fail(msg)
-        _stamp_processing_error(session_id, msg)
-        _stamp_auto_process_pending(session_id, None)
+        await _stamp_outcome(session_id, msg)
     finally:
         _auto_processed_sessions.discard(session_id)
 
@@ -2812,11 +2823,15 @@ def _start_background_process(session) -> bool:
     # dies mid-transcription (segfault — no handler runs), the startup
     # resume pass finds this and re-queues instead of leaving the
     # session silently unprocessed after the UI said "Transcribing…".
-    _stamp_auto_process_pending(sid, {
+    marker = {
         "resumes": 0, "template": template, "follow_up": follow_up,
         "started_at": datetime.now().isoformat(),
-    })
-    _in_background(_auto_process_session(sid, template, follow_up))
+    }
+
+    async def _run() -> None:
+        await asyncio.to_thread(_stamp_auto_process_pending, sid, marker)
+        await _auto_process_session(sid, template, follow_up)
+    _in_background(_run())
     return True
 
 
@@ -3308,7 +3323,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                         outcome["reason"] = ("no speaker's lines were "
                                              "consistent enough")
         session.voice_learning = outcome
-        svc.session_svc.save(session)
+        _save_after_work(session, transcribed=True)
         logger.info(f"[import] {session_id}: voice learning "
                     f"{outcome['state']} ({len(outcome['learned'])} saved"
                     f"{'; ' + outcome['reason'] if outcome.get('reason') else ''})")
@@ -3915,6 +3930,27 @@ def _edit_unsaved(session_id: str, **values) -> None:
         live.client_source_detail = None
 
 
+# What the user sets on a meeting. No processing step changes these.
+_USER_FIELDS = ("display_name", "client", "project", "notes",
+                "client_source", "client_source_detail")
+
+
+def _save_after_work(session, transcribed: bool = False) -> None:
+    """Save a meeting that was read before minutes of work on it.
+
+    What the user changed in the meantime is only in the file, and is
+    kept: the name, client, project and notes, and the speakers and lines
+    too unless this work made those (``transcribed``)."""
+    keep = _USER_FIELDS if transcribed else (
+        *_USER_FIELDS, "speakers", "segments")
+    with _SESSION_EDIT_LOCK:
+        saved = svc.session_svc.load_full(session.session_id)
+        if saved is not None and saved is not session:
+            for name in keep:
+                setattr(session, name, getattr(saved, name))
+        svc.session_svc.save(session)
+
+
 def _queue_hub_push(session_id: str) -> None:
     """Queue a meeting for the Context Hub, which is sent what it lacks
     of it. Never blocks or raises, and is right for any meeting: the
@@ -4433,7 +4469,7 @@ async def _after_import(session_id: str, video_path: str,
                         for s in slides:
                             if s.path not in session.screenshots:
                                 session.screenshots.append(s.path)
-                        await asyncio.to_thread(svc.session_svc.save, session)
+                        await asyncio.to_thread(_save_after_work, session)
                 logger.info(f"[import] {session_id}: {len(slides)} slide(s) "
                             f"from the video")
         except Exception as e:  # noqa: BLE001
@@ -4679,7 +4715,7 @@ async def _run_extraction(session_id: str, extractor_name: str, field_name: str,
                                 meeting_date=meeting_date)
         result = await _llm_call_with_retry(_invoke, extractor_name)
         setattr(session, field_name, result)
-        await asyncio.to_thread(svc.session_svc.save, session)
+        await asyncio.to_thread(_save_after_work, session)
         try:
             export_fn = getattr(svc.export_svc, export_fn_name)
             await asyncio.to_thread(export_fn, session)
@@ -4927,7 +4963,7 @@ async def _extract_and_save(
             )
         result = await _llm_call_with_retry(_extract, method_name)
     setattr(session, field_name, result)
-    await asyncio.to_thread(svc.session_svc.save, session)
+    await asyncio.to_thread(_save_after_work, session)
 
 
 async def _extract_structured_and_save(session_id: str) -> dict:
@@ -4959,7 +4995,7 @@ async def _extract_structured_and_save(session_id: str) -> dict:
         recs = stamped.get(key, [])
         setattr(session, attr, recs)
         counts[key] = len(recs)
-    await asyncio.to_thread(svc.session_svc.save, session)
+    await asyncio.to_thread(_save_after_work, session)
     return counts
 
 
