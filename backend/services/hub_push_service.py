@@ -1091,8 +1091,15 @@ class HubPushService:
         self, hub_url: str, token: str, workspace_id: str, *,
         timeout_s: float = _HTTP_TIMEOUT_S, scope: Optional[str] = None,
     ) -> List[Tuple[str, str]]:
+        return _parse_projects(self._list_projects_text(
+            hub_url, token, workspace_id, timeout_s=timeout_s, scope=scope))
+
+    def _list_projects_text(
+        self, hub_url: str, token: str, workspace_id: str, *,
+        timeout_s: float = _HTTP_TIMEOUT_S, scope: Optional[str] = None,
+    ) -> str:
         try:
-            text = self._call_mcp_tool(
+            return self._call_mcp_tool(
                 hub_url, token, "use_tool",
                 # Paused and archived ones as well. Left out, a client whose
                 # project is paused got a second one of the same name.
@@ -1108,7 +1115,6 @@ class HubPushService:
             if scope:
                 raise
             raise ValueError(f"Could not list the workspace's projects: {e}")
-        return _parse_projects(text)
 
     @staticmethod
     def _projects_in_use(conn: Dict[str, Any]) -> set:
@@ -1116,6 +1122,14 @@ class HubPushService:
             str(v.get("projectId") or "").strip()
             for v in (conn.get("clientProjects") or {}).values()
             if isinstance(v, dict)}
+
+    def _projects_sent_to(self, conn: Dict[str, Any]) -> Set[str]:
+        """The projects of the workspace that have meetings from here."""
+        ws_id = (conn.get("workspaceId") or "").strip()
+        noted = {str(pid) for pid in (conn.get("notedFor") or {}).values()}
+        return noted | {
+            pid for ws, _, pid in (t.partition("/") for t in self._ledger.targets())
+            if ws == ws_id}
 
     def _projects_named(
         self, hub_url: str, token: str, ws_id: str, name: str, *,
@@ -1127,8 +1141,11 @@ class HubPushService:
         Fails when that cannot be found out: taken for "there is none",
         the client would get a second project and all its meetings again."""
         want = _norm_name(name)
-        projects = self._list_projects(
+        text = self._list_projects_text(
             hub_url, token, ws_id, timeout_s=timeout_s, scope=scope)
+        if text.strip().rstrip(".").lower() == "no projects found":
+            return []
+        projects = _parse_projects(text)
         ids = [pid for pid, pname in projects if _norm_name(pname) == want]
         if not ids or len(projects) >= _PROJECTS_LISTED:
             older = self._older_named(
@@ -1200,10 +1217,8 @@ class HubPushService:
                  and pid not in self._projects_in_use(conn)),
                 key=_project_number)
             if older:
-                had = self._ledger.targets() | {
-                    f"{ws_id}/{pid}"
-                    for pid in (conn.get("notedFor") or {}).values()}
-                older = [p for p in older if f"{ws_id}/{p}" in had]
+                had = self._projects_sent_to(conn)
+                older = [pid for pid in older if pid in had]
             best = next((pid for pid in older if self._project_status(
                 hub_url, token, ws_id, pid) == "active"), current)
         except (HubPermanent, HubBindingBroken, ValueError) as e:
@@ -1390,8 +1405,10 @@ class HubPushService:
             while found:
                 hub_name, number = f"{name} ({number})", number + 1
                 found = named(hub_name)
-                # Made for this client, and the answer got lost.
-                free = [pid for pid in found if pid not in taken]
+                # Made for this client, and the answer got lost. One that
+                # has meetings already is another client's of that name.
+                free = [pid for pid in found if pid not in taken
+                        and pid not in self._projects_sent_to(fresh)]
                 if free:
                     self._remember_client_project(client, free[0], hub_name)
                     return free[0]
@@ -1937,6 +1954,9 @@ class HubPushService:
             }
 
         if target.unsettled:
+            self._record_result(
+                target.scope, ok=False,
+                note=f"waiting to find the client's project: {target.unsettled}")
             raise target.unsettled
         hub_url, token = self._credentials(target.scope, target.binding)
         # Before anything is sent: a note that can't be written stops the

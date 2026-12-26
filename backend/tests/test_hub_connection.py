@@ -80,7 +80,7 @@ class StubHub:
             rows = [line for line in self.projects
                     if args.get("include_archived") or "(active)" in line]
             rows.sort(key=self._number, reverse=True)
-            return _rpc_ok("\n".join(rows[:25]))
+            return _rpc_ok("\n".join(rows[:25]) or "No projects found.")
         if name == "get_context" and "query" in args:
             return _rpc_ok(self._context(args["query"]))
         if name == "get_context" and args["project_id"] in self._ids():
@@ -811,6 +811,7 @@ def test_nothing_is_sent_while_the_right_project_is_not_known(
     with pytest.raises(hps.HubTransient):
         after_update.push_session(_meeting("S2", "Acme"))
     assert _sent_to(hub) == []
+    assert "waiting" in after_update.connection_status()["last_push_result"]
     after_update.push_session(_meeting("S2", "Acme"))
     assert _sent_to(hub) == ["P-40"]
 
@@ -855,3 +856,29 @@ def test_a_numbered_project_whose_creation_was_not_confirmed_is_used(
     hub.projects.append("- **P-60** Acme (2) (active)")
     svc.push_session(_meeting("S2", "Acme"))
     assert _sent_to(hub) == ["P-41", "P-60"]
+
+
+@pytest.mark.parametrize("leaves", [
+    lambda s: s.client_deleted("Acme"),
+    lambda s: s.client_renamed("Acme", "Zorg")])      # merged into it
+def test_a_numbered_project_of_an_earlier_client_is_not_taken_over(
+        tmp_path, hub, leaves):
+    svc = HubPushService(tmp_path)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    svc.client_renamed("Acme", "Zorg")
+    svc.push_session(_meeting("S2", "Acme"))
+    leaves(svc)
+    svc.push_session(_meeting("S3", "Acme"))
+    assert _sent_to(hub) == ["P-41", "P-42", "P-43"]
+    assert _data(svc)[CONNECTION_KEY]["clientProjects"]["acme"][
+        "projectName"] == "Acme (3)"
+
+
+def test_the_first_project_of_an_empty_workspace_is_created(
+        svc, hub, monkeypatch):
+    hub.projects.clear()
+    monkeypatch.setattr(hub, "_context", lambda query: "Welcome")
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    assert _sent_to(hub) == ["P-41"]
