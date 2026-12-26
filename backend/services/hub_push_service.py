@@ -194,6 +194,29 @@ def _payload_fingerprint(args: Dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+# Most records list_sessions gives at once.
+_RECORDS_LISTED = 100
+# What update_session can change of a record.
+_CORRECTABLE = frozenset((
+    "goal", "started_at", "ended_at", "done", "decisions", "open_questions",
+    "next_steps", "links"))
+
+
+def _parse_records(
+    text: str, structured: Any
+) -> Optional[List[Dict[str, Any]]]:
+    """The rows of a list_sessions reply. None when it is not one."""
+    if not isinstance(structured, dict):
+        try:
+            structured = json.loads(text)
+        except ValueError:
+            structured = None
+    rows = structured.get("items") if isinstance(structured, dict) else None
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if isinstance(r, dict) and r.get("id")]
+
+
 def clean_hub_url(url: str) -> str:
     """The hub's address as it is kept: no slash at the end, and without
     the ``/mcp`` that the hub shows for AI tools, which is added to every
@@ -340,25 +363,67 @@ def _to_iso_utc(dt: Any) -> Optional[str]:
         s = dt.strip()
         return s or None
     if isinstance(dt, datetime.datetime):
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=datetime.timezone.utc)
-        else:
-            dt = dt.astimezone(datetime.timezone.utc)
+        # Sessions keep local time without a zone, which astimezone() takes
+        # as this computer's.
+        dt = dt.astimezone(datetime.timezone.utc)
         return dt.isoformat().replace("+00:00", "Z")
     return None
 
 
-def _extract_bullets(markdown: Optional[str], limit: int = 30) -> List[str]:
-    if not markdown:
-        return []
+_LIST_MARK_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_BOLD_RE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
+_ITALIC_RE = re.compile(r"(?<![*\w])\*(?=[^\s*])([^*]+?)(?<=\S)\*(?![*\w])")
+_ONLY_EMPHASIS_RE = re.compile(r"^(\*{1,3}|__)(?=\S)[^*]+?(?<=\S)\1$")
+_TABLE_RULE_RE = re.compile(r"^[\s|:\-]*-[\s|:\-]*$")
+
+# What the hub takes: entries in "done", and characters in each.
+_MAX_DONE = 30
+_MAX_ENTRY = 500
+
+
+def _plain_lines(markdown: Optional[str]) -> List[str]:
+    """The lines of an AI answer as plain text: the hub shows every
+    character it gets."""
     lines: List[str] = []
-    for raw in str(markdown).splitlines():
-        line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", raw).strip()
-        if not line or line.startswith("#"):
+    for raw in str(markdown or "").splitlines():
+        line = _LIST_MARK_RE.sub("", raw).strip()
+        if not line or line.startswith("#") or _TABLE_RULE_RE.match(line):
             continue
-        lines.append(line[:500])
-        if len(lines) >= limit:
+        if line.startswith("|"):
+            line = " | ".join(c.strip() for c in line.strip("|").split("|"))
+        heading = bool(_ONLY_EMPHASIS_RE.match(line))
+        line = _ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\2", line)).strip()
+        if heading and line[-1:] not in ".:;!?":
+            line += ":"
+        if line:
+            lines.append(line[:_MAX_ENTRY])
+    return lines
+
+
+def _extract_bullets(markdown: Optional[str], limit: int) -> List[str]:
+    return _plain_lines(markdown)[:limit]
+
+
+def _summary_lines(markdown: Optional[str]) -> List[str]:
+    """A summary in the entries the hub takes. A longer one has its
+    shortest neighbours joined, so that all of it arrives."""
+    lines = _plain_lines(markdown)
+    counts = [1] * len(lines)
+    while len(lines) > _MAX_DONE:
+        joins = [(len(a) + len(b), i)
+                 for i, (a, b) in enumerate(zip(lines, lines[1:]))
+                 if len(a) + len(b) + 2 <= _MAX_ENTRY
+                 # A heading stays with what follows it.
+                 and not b.endswith(":")]
+        if not joins:
             break
+        i = min(joins)[1]
+        gap = " " if lines[i][-1:] in ".:;!?" else ". "
+        lines[i:i + 2] = [lines[i] + gap + lines[i + 1]]
+        counts[i:i + 2] = [counts[i] + counts[i + 1]]
+    if len(lines) > _MAX_DONE:
+        left = sum(counts[_MAX_DONE - 1:])
+        lines[_MAX_DONE - 1:] = [f"{left} more lines are in Meeting Recorder"]
     return lines
 
 
@@ -370,7 +435,7 @@ def _build_session_payload(
     sid = (getattr(session, "session_id", "") or "").strip()
     goal = (f"Meeting: {title}" if title else f"Meeting session {sid}")[:500]
 
-    done = _extract_bullets(getattr(session, "summary", None), limit=30)
+    done = _summary_lines(getattr(session, "summary", None))
     if not done:
         done = [f"Recorded and processed meeting {title or sid}"[:500]]
 
@@ -1565,9 +1630,9 @@ class HubPushService:
             session_fp=session_fp, open_items=open_items, decisions=decisions,
         )
 
-        # The session record goes once. A forced sync sends it again only
-        # when what it would say has changed (the meeting was re-processed);
-        # an automatic push never re-records a meeting the hub already has.
+        # The session record goes once. A forced sync corrects it when what
+        # it would say has changed (the meeting was re-processed); an
+        # automatic push leaves a meeting the hub already has alone.
         send_session = not sent["session"] or (
             force and sent["session"] != session_fp
         )
@@ -1606,11 +1671,17 @@ class HubPushService:
         # push here, not after the hub has something nobody remembers.
         self._save_sent(target, sid, sent)
         if send_session:
-            self._call_mcp_tool(
-                hub_url, token, "record_session", session_args,
-                scope=target.scope,
-            )
-            sent["session"] = session_fp
+            if sent["session"]:
+                corrected = self._correct_record(
+                    hub_url, token, target, sid, session_args, sent)
+            else:
+                corrected = True
+                self._call_mcp_tool(
+                    hub_url, token, "record_session", session_args,
+                    scope=target.scope,
+                )
+            if corrected:
+                sent["session"] = session_fp
             self._save_sent(target, sid, sent)
 
         created = {"tasks": 0, "memories": 0}
@@ -1648,6 +1719,52 @@ class HubPushService:
             "memories_created": created["memories"],
             "refused": len(refusals),
         }
+
+    def _correct_record(
+        self, hub_url: str, token: str, target: "_Target", sid: str,
+        session_args: Dict[str, Any], sent: Sent,
+    ) -> bool:
+        """Bring the hub's record of a meeting up to date. A second record
+        would stand beside the first one. False: to be tried again."""
+        text, structured = self._call_mcp_tool_raw(
+            hub_url, token, "use_tool",
+            {"name": "list_sessions", "arguments": {
+                "workspace_id": target.workspace_id,
+                "project_id": target.project_id,
+                "kind": "meeting", "limit": _RECORDS_LISTED,
+                "detail": "full"}},
+            scope=target.scope,
+        )
+        records = _parse_records(text, structured)
+        if records is None:
+            logger.warning("context hub: its list of meetings was not "
+                           f"understood, so session {sid} is not corrected")
+            return False
+        ref = f"meeting-recorder:{sid}"
+        record = next((r for r in records if any(
+            isinstance(link, dict) and link.get("id") == ref
+            for link in r.get("links") or [])), None)
+        if record is None:
+            # Deleted on the hub, or older than what it lists. Either way
+            # not a reason to record the meeting again.
+            logger.info(f"context hub: no record of session {sid} to correct")
+            return True
+        version = record.get("version")
+        if not isinstance(version, int) or version != sent.get("version", 1):
+            logger.info(f"context hub: the record of session {sid} was "
+                        f"edited there and is left as it is")
+            return True
+        self._call_mcp_tool(
+            hub_url, token, "use_tool",
+            {"name": "update_session", "arguments": {
+                "session_id": record["id"], "version": version,
+                "workspace_id": target.workspace_id,
+                **{k: v for k, v in session_args.items() if k in _CORRECTABLE},
+            }},
+            scope=target.scope,
+        )
+        sent["version"] = version + 1
+        return True
 
     # ── inbound pull ─────────────────────────────────────────────────
 

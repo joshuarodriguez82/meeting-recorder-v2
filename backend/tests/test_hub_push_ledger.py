@@ -44,6 +44,10 @@ def svc(tmp_path, monkeypatch):
 
 def _hub(req, payload):
     params = payload.get("params") or {}
+    if (params.get("arguments") or {}).get("name") == "list_sessions":
+        return _rpc_ok(json.dumps({"items": [{
+            "id": "S-99", "version": 1, "kind": "meeting", "links": [
+                {"system": "other", "id": "meeting-recorder:SESS0001"}]}]}))
     if params.get("name") == "use_tool":  # bind() checks the workspace kind
         return _rpc_ok("Workspace `ws-personal` | personal | visibility: private")
     return _rpc_ok("Saved OK")
@@ -55,7 +59,10 @@ def calls(monkeypatch):
 
 
 def _names(calls):
-    return [c["body"]["params"]["name"] for c in calls]
+    """The hub tools called, also those that go through use_tool."""
+    params = [c["body"]["params"] for c in calls]
+    return [p["arguments"]["name"] if p["name"] == "use_tool" else p["name"]
+            for p in params]
 
 
 def _binding(svc):
@@ -115,17 +122,17 @@ def test_owner_or_due_change_or_reworded_spacing_is_the_same_task(svc, calls):
     assert "create_task" not in _names(calls)
 
 
-def test_forced_sync_re_records_session_only_when_summary_changed(svc, calls):
+def test_forced_sync_corrects_the_record_only_when_summary_changed(svc, calls):
     session = _sample_session()
     svc.push_session(session)
     calls.clear()
 
     session.summary = "- Reviewed telephony cutover plan\n- Moved rollback window to Sunday"
-    svc.push_session(session)            # automatic push: never re-records
+    svc.push_session(session)            # automatic push: leaves it
     assert calls == []
 
     svc.push_session(session, force=True)
-    assert _names(calls) == ["record_session"]
+    assert _names(calls) == ["list_sessions", "update_session"]
 
 
 def test_new_decision_after_reprocess_is_sent_once(svc, calls):
@@ -137,12 +144,12 @@ def test_new_decision_after_reprocess_is_sent_once(svc, calls):
     svc.push_session(session)
     assert _names(calls) == ["save_memory"]
 
-    # A forced sync re-records the meeting once (it now says more) but
+    # A forced sync corrects the record once (it now says more) but
     # does not send the decision again.
     calls.clear()
     svc.push_session(session, force=True)
     svc.push_session(session, force=True)
-    assert _names(calls) == ["record_session"]
+    assert _names(calls) == ["list_sessions", "update_session"]
 
 
 def test_ledger_survives_success_and_rebind_to_same_target(svc, calls):

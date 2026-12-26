@@ -45,8 +45,12 @@ def as_sent(entry: Any) -> Optional[Sent]:
     def texts(key: str) -> List[str]:
         values = entry.get(key)
         return [str(v) for v in values] if isinstance(values, list) else []
-    return {"session": str(entry.get("session") or ""),
+    sent = {"session": str(entry.get("session") or ""),
             "tasks": texts("tasks"), "memories": texts("memories")}
+    # The version the hub gave the record when it was last corrected.
+    if isinstance(entry.get("version"), int):
+        sent["version"] = entry["version"]
+    return sent
 
 
 class HubLedger:
