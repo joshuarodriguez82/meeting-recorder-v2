@@ -13,6 +13,7 @@ takes the new one by name.
 """
 
 import json
+import re
 
 import pytest
 
@@ -59,6 +60,7 @@ class StubHub:
         self.calls = []
         self.next_id = 41
         self.reject_token = False
+        self.refuse = set()
 
     def __call__(self, req, timeout=None):
         payload = json.loads(req.data.decode("utf-8"))
@@ -73,10 +75,18 @@ class StubHub:
         if name == "list_workspaces":
             return _rpc_ok(LIST_WORKSPACES)
         if name == "list_projects":
-            # The hub lists active projects only, unless asked for all.
-            return _rpc_ok("\n".join(
-                line for line in self.projects
-                if args.get("include_archived") or "(active)" in line))
+            # The hub lists active projects only, unless asked for all,
+            # and in either case only the 25 newest (seen 2026-12-26).
+            rows = [line for line in self.projects
+                    if args.get("include_archived") or "(active)" in line]
+            rows.sort(key=self._number, reverse=True)
+            return _rpc_ok("\n".join(rows[:25]))
+        if name == "get_context" and "query" in args:
+            return _rpc_ok(self._context(args["query"]))
+        if name == "get_context" and args["project_id"] in self._ids():
+            return _rpc_ok(self._opened(args["project_id"]))
+        if name == "list_sessions":     # no error for an unknown project
+            return _rpc_ok(json.dumps({"items": []}))
         if name == "upsert_project":
             pid = f"P-{self.next_id}"
             self.next_id += 1
@@ -84,8 +94,52 @@ class StubHub:
             return _rpc_ok("Project saved.")
         if "project_id" in args and not any(
                 f"**{args['project_id']}**" in line for line in self.projects):
-            return _rpc_tool_error(f"Project {args['project_id']} not found")
+            return _rpc_tool_error(
+                f"Not found: No project {args['project_id']} in workspace "
+                f"{args['workspace_id']} that you can read.")
+        if name in self.refuse:
+            return _rpc_tool_error("Invalid input: the hub refuses this")
         return _rpc_ok("Saved OK")
+
+    @staticmethod
+    def _number(line):
+        found = re.search(r"\*\*P-(\d+)\*\*", line)
+        return int(found.group(1)) if found else 0
+
+    def _ids(self):
+        return {pid: (name, line) for line in self.projects
+                for pid, name in hps._parse_projects(line)}
+
+    def _opened(self, pid):
+        name, line = self._ids()[pid]
+        status = re.search(r"\((\w+)\)(?: \||$)", line).group(1)
+        return json.dumps({
+            "markdown": f"Workspace: My workspace (`{PERSONAL}`) | personal | "
+                        f"role: owner\n# {name} (My workspace/{pid})\nRepo: "
+                        f"none | Status: {status} | Brief updated: 2026-12-26"
+                        "\n\n## About\n# Acme (My workspace/P-7)",
+            "matched": True, "wsId": PERSONAL, "projectId": pid})
+
+    def _context(self, query):
+        """The hub's three answers to a project's name, 2026-12-26: it
+        opens the only one with that name or the only one that is close,
+        lists several, or finds none and lists recent ones."""
+        ids = {pid: name for pid, (name, _) in self._ids().items()}
+        same = [p for p, n in ids.items() if n.lower() == query.lower()]
+        near = [p for p, n in ids.items() if query.lower() in n.lower()]
+        for hits in (same, near):
+            if len(hits) == 1:
+                return self._opened(hits[0])
+        rows = "\n".join(f"- My workspace/{p} {ids[p]} (workspace {PERSONAL})"
+                         for p in (near or list(ids)[:5]))
+        return json.dumps({"matched": False, "markdown": (
+            f'# Several projects match "{query}"\nNo project has exactly that '
+            "name, so none was opened. Call get_context with project_id "
+            f"(qualified as workspace/P-n) for one of these:\n\n{rows}"
+            if near else
+            "# No project found\nNo project was given and none matched.\n\n"
+            f"Your recent projects:\n{rows}")
+            + "\n\n## Rules (always follow)\n- [everywhere] Be brief"})
 
     def delete_project(self, project_id):
         self.projects = [
@@ -274,7 +328,7 @@ def test_clients_with_similar_names_have_their_own_projects(
     svc = HubPushService(tmp_path)
     svc.connect(hub_url=HUB, token=TOKEN)
     assert _push_as(svc, one, "S1") != _push_as(svc, other, "S2")
-    assert svc.pull_project_context(one.lower()) == "Saved OK"
+    assert '"projectId": "P-41"' in svc.pull_project_context(one.lower())
     pulled = [c[1]["project_id"] for c in hub.calls if c[0] == "get_context"]
     svc.pull_project_context(other.lower())
     pulled += [c[1]["project_id"] for c in hub.calls if c[0] == "get_context"][1:]
@@ -377,7 +431,7 @@ def test_meetings_pushed_by_2_90_bindings_are_not_sent_again(svc, hub, tmp_path)
     hub.calls.clear()
     session = _sample_session("S1")
     assert svc.push_session(session, force=True)["skipped"] is True
-    assert hub.calls == []
+    assert set(hub.names()) <= {"get_context"}      # looks, sends nothing
 
     # Re-processed later with a new action item: only that item goes, to
     # P-37. (This hub lists no record that could be corrected.)
@@ -450,7 +504,7 @@ def test_a_meeting_moved_after_the_update_reaches_its_new_client(
     hub.calls.clear()
 
     assert svc.push_session(_meeting("S1", "Acme"))["skipped"]
-    assert hub.calls == []
+    assert set(hub.names()) <= {"get_context"}      # looks, sends nothing
     for sid in ("S1", "S2"):    # the second finds the project there already
         assert svc.push_session(_meeting(sid, "Globex"))["session_pushed"]
         assert svc.push_session(_meeting(sid, "Globex"), force=True)["skipped"]
@@ -493,20 +547,21 @@ def test_deleting_a_client_leaves_another_on_the_shared_project(svc, hub):
     assert list(_data(svc)[CONNECTION_KEY]["clientProjects"]) == ["globex"]
 
 
-@pytest.mark.parametrize("listing", [
-    ["- **P-1** Hub Notes (active)", "- **P-37** Acme (completed)"],
-    ["Something else entirely"], []])
-def test_an_unclear_project_list_does_not_mean_the_project_is_gone(
-        svc, hub, monkeypatch, listing):
+@pytest.mark.parametrize("answer", [
+    "Something else entirely", "Not found", "Not found: No project P-370",
+    "Invalid input: P-37"])
+def test_an_unclear_answer_does_not_mean_the_project_is_gone(
+        svc, hub, monkeypatch, answer):
     svc.connect(hub_url=HUB, token=TOKEN)
     _as_2_91_left_it(svc, [], {"acme": "P-37"})
     real = hub.__call__
 
     def refuse(req, timeout=None):
         params = json.loads(req.data)["params"]
-        if params["name"] != "use_tool":
+        if params["name"] == "record_session":
             return _rpc_tool_error("The hub refuses this")
-        hub.projects = listing
+        if params["arguments"].get("name") == "get_project_brief":
+            return _rpc_tool_error(answer)
         return real(req, timeout)
     monkeypatch.setattr(hps, "_open_url", refuse)
     with pytest.raises(hps.HubPermanent):
@@ -580,3 +635,140 @@ def test_a_meeting_moved_away_and_back_is_not_sent_again(svc, hub):
     svc.place_old_notes({"S1": "Acme"})
     assert svc.push_session(_meeting("S1", "Globex"))["session_pushed"]
     assert svc.push_session(_meeting("S1", "Acme"))["skipped"]
+
+
+# ── More projects than the hub lists ────────────────────────────────
+
+
+def _crowd(hub, own="- **P-40** Acme (active)"):
+    """Acme's project, and 30 newer ones that push it off the list."""
+    hub.projects += [own] + [f"- **P-{n}** Client {n} (active)"
+                             for n in range(50, 80)]
+    hub.next_id = 90
+
+
+def test_a_refusal_does_not_replace_a_project_too_old_to_be_listed(svc, hub):
+    _crowd(hub)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, [], {"acme": "P-40"})
+    hub.refuse = {"record_session"}
+    with pytest.raises(hps.HubPermanent, match="refuses"):
+        svc.push_session(_meeting("S1", "Acme"))
+    assert "upsert_project" not in hub.names()
+    kept = _data(svc)[CONNECTION_KEY]["clientProjects"]
+    assert kept["acme"]["projectId"] == "P-40"
+
+
+def test_a_project_too_old_to_be_listed_is_found_by_its_name(svc, hub):
+    _crowd(hub, "- **P-40** Acme (private notes) (active)")
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    assert "upsert_project" not in hub.names()
+    svc.push_session(_meeting("S2", "Nobody Yet"))
+    assert [a["project_id"] for n, a, _ in hub.calls
+            if n == "record_session"] == ["P-40", "P-90"]
+
+
+def test_no_project_is_created_when_the_name_could_not_be_looked_up(
+        svc, hub, monkeypatch):
+    _crowd(hub)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    real = hub.__call__
+
+    def no_answer(req, timeout=None):
+        if json.loads(req.data)["params"]["name"] == "get_context":
+            raise OSError("timed out")
+        return real(req, timeout)
+    monkeypatch.setattr(hps, "_open_url", no_answer)
+    with pytest.raises(hps.HubTransient):
+        svc.push_session(_meeting("S1", "Acme"))
+    assert "upsert_project" not in hub.names()
+
+
+def _with_a_second_project(svc, tmp_path, hub, first="active"):
+    """As 2.92.1 left it: S1 went to P-40, then the client was put on a
+    new project of the same name, and S1 went there as well."""
+    _crowd(hub, f"- **P-40** Acme ({first})")
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, [], {"acme": "P-40"})
+    svc.push_session(_meeting("S1", "Acme"))
+    hub.projects.append("- **P-88** Acme (active)")
+    _as_2_91_left_it(svc, [], {"acme": "P-88"})
+    svc._settled.add("P-88")    # 2.92.1 did not look for an older one
+    svc.push_session(_meeting("S1", "Acme"))
+    assert _sent_to(hub) == ["P-40", "P-88"]
+    hub.calls.clear()
+    return HubPushService(tmp_path)
+
+
+def _sent_to(hub):
+    return [a["project_id"] for n, a, _ in hub.calls if n == "record_session"]
+
+
+@pytest.mark.parametrize("second_deleted", [False, True])
+def test_a_client_goes_back_to_its_first_project(
+        svc, tmp_path, hub, second_deleted):
+    after_update = _with_a_second_project(svc, tmp_path, hub)
+    if second_deleted:
+        hub.delete_project("P-88")
+    for sid in ("S1", "S2", "S3"):
+        after_update.push_session(_meeting(sid, "Acme"))
+    kept = _data(after_update)[CONNECTION_KEY]["clientProjects"]
+    assert kept["acme"]["projectId"] == "P-40"
+    # S1 is there already. Only the first meeting asks about the name.
+    assert _sent_to(hub) == ["P-40", "P-40"]
+    assert len([a for n, a, _ in hub.calls
+                if n == "get_context" and "query" in a]) == 1
+    assert "upsert_project" not in hub.names()
+
+
+def test_a_client_stays_when_the_older_project_is_archived(svc, tmp_path, hub):
+    after_update = _with_a_second_project(svc, tmp_path, hub, "archived")
+    after_update.push_session(_meeting("S2", "Acme"))
+    assert _sent_to(hub) == ["P-88"]
+
+
+def test_a_client_does_not_take_the_older_project_of_another(
+        svc, tmp_path, hub):
+    after_update = _with_a_second_project(svc, tmp_path, hub)
+    data = _data(svc)
+    data[CONNECTION_KEY]["clientProjects"]["zorg"] = {
+        "projectId": "P-40", "projectName": "Acme"}
+    svc._path.write_text(json.dumps(data))
+    after_update.push_session(_meeting("S2", "Acme"))
+    assert _sent_to(hub) == ["P-88"]
+
+
+def test_the_oldest_of_several_projects_with_the_name_is_used(svc, hub):
+    _crowd(hub)
+    hub.projects += ["- **P-38** Acme (archived)", "- **P-85** Acme (active)",
+                     "- **P-39** Acme Labs (active)"]
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    assert _sent_to(hub) == ["P-40"]
+
+
+def test_a_name_that_is_only_close_is_another_project(svc, hub):
+    _crowd(hub, "- **P-40** Acme Labs (active)")
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    assert _sent_to(hub) == ["P-90"]
+
+
+@pytest.mark.parametrize("answer", [
+    "Something else entirely", "", "[1]", '{"markdown": 5}',
+    "# Acme (My workspace/P-40)"])      # does not say which workspace
+def test_an_answer_that_is_not_understood_creates_no_project(
+        svc, hub, monkeypatch, answer):
+    _crowd(hub)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    monkeypatch.setattr(hub, "_context", lambda query: answer)
+    with pytest.raises(hps.HubPermanent, match="not understood"):
+        svc.push_session(_meeting("S1", "Acme"))
+    assert "upsert_project" not in hub.names()
+
+
+def test_a_project_of_another_workspace_is_not_used():
+    text = (f"# Several projects match \"Acme\"\n\n- Team/P-3 Acme (workspace "
+            f"{SHARED})\n- My workspace/P-9 Acme (workspace {PERSONAL})")
+    assert hps._parse_named(text, None, PERSONAL, "acme") == ["P-9"]

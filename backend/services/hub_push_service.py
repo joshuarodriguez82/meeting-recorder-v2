@@ -42,7 +42,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from config import secrets
 from core.speaker_roster import is_unnamed, meeting_people
@@ -75,6 +75,18 @@ _PROJECT_LINE_RE = re.compile(
     r"^\s*-\s*\*\*(P-[1-9][0-9]*)\*\*\s+(.+?)\s+\(([a-z][a-z _-]*)\)\s*(?:\|.*)?$"
 )
 _PRIVATE_NOTES_SUFFIX_RE = re.compile(r"\s*\(private notes\)\s*$", re.IGNORECASE)
+# list_projects names only the newest ones, without saying that there are
+# more and without a way to ask for them (seen 2026-12-26).
+_PROJECTS_LISTED = 25
+# get_context, asked for a project by name, opens the one with that name:
+# "# Acme (My workspace/P-12)", or lists those that come close:
+# "- My workspace/P-12 Acme (workspace aaaaaaaaa2)".
+_CONTEXT_HEAD_RE = re.compile(r"^# (.+) \((?:[^()]*/)?(P-[1-9][0-9]*)\)\s*$", re.M)
+_CONTEXT_WS_RE = re.compile(r"^Workspace: .*\(`([a-z2-7]{10})`\)", re.M)
+_CONTEXT_STATUS_RE = re.compile(r"\| Status: ([a-z][a-z _-]*?)\s*(?:\||$)", re.M)
+_CONTEXT_CHOICE_RE = re.compile(
+    r"^- (?:.*?/)?(P-[1-9][0-9]*) (.+) \(workspace ([a-z2-7]{10})\)\s*$", re.M)
+_CONTEXT_NONE_RE = re.compile(r"^# (?:No project found|Several projects match)\b", re.M)
 _SPACE_RE = re.compile(r"\s+")
 
 
@@ -266,6 +278,38 @@ def _base_url_error(url: str) -> Optional[str]:
 
 def _norm_name(name: str) -> str:
     return _SPACE_RE.sub(" ", (name or "").strip()).casefold()
+
+
+def _project_number(project_id: str) -> int:
+    return int(project_id.rpartition("-")[2])
+
+
+def _parse_named(text: str, structured: Any, workspace_id: str,
+                 name: str) -> Optional[List[str]]:
+    """The ids of the workspace's projects called exactly ``name``, from
+    get_context's answer to it. None when the answer is not understood."""
+    if not isinstance(structured, dict):
+        try:
+            structured = json.loads(text)
+        except (ValueError, RecursionError):
+            structured = None
+    if isinstance(structured, dict) and structured.get("markdown"):
+        text = str(structured["markdown"])
+    # What follows is what people wrote.
+    top = (text or "").split("\n## ", 1)[0]
+    want = _norm_name(name)
+
+    def is_it(found: str) -> bool:
+        return _norm_name(_PRIVATE_NOTES_SUFFIX_RE.sub("", found)) == want
+    if _CONTEXT_NONE_RE.search(top):
+        return [pid for pid, found, ws in _CONTEXT_CHOICE_RE.findall(top)
+                if ws == workspace_id and is_it(found)]
+    head = _CONTEXT_HEAD_RE.search(top)
+    where = _CONTEXT_WS_RE.search(top)
+    if not head or not where:
+        return None
+    return [head.group(2)] if (
+        where.group(1) == workspace_id and is_it(head.group(1))) else []
 
 
 def _parse_projects(text: str) -> List[Tuple[str, str]]:
@@ -666,6 +710,8 @@ class HubPushService:
         self._records_cache: Dict[Tuple[str, str, str],
                                   Tuple[float, List[Dict[str, Any]]]] = {}
         self._ctx_lock = threading.Lock()
+        # Projects seen since the start to be the one their client uses.
+        self._settled: Set[str] = set()
         self._session_locks: Dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
         self._rpc_ids = itertools.count(1)
@@ -1060,6 +1106,104 @@ class HubPushService:
             raise ValueError(f"Could not list the workspace's projects: {e}")
         return _parse_projects(text)
 
+    @staticmethod
+    def _projects_in_use(conn: Dict[str, Any]) -> set:
+        return {
+            str(v.get("projectId") or "").strip()
+            for v in (conn.get("clientProjects") or {}).values()
+            if isinstance(v, dict)}
+
+    def _projects_named(
+        self, hub_url: str, token: str, ws_id: str, name: str, *,
+        timeout_s: float = _HTTP_TIMEOUT_S, scope: Optional[str] = None,
+    ) -> List[str]:
+        """The workspace's projects with this name, the one to use first:
+        active before paused before archived, then the oldest.
+
+        Fails when that cannot be found out: taken for "there is none",
+        the client would get a second project and all its meetings again."""
+        want = _norm_name(name)
+        projects = self._list_projects(
+            hub_url, token, ws_id, timeout_s=timeout_s, scope=scope)
+        ids = [pid for pid, pname in projects if _norm_name(pname) == want]
+        if len(projects) >= _PROJECTS_LISTED:
+            older = self._older_named(
+                hub_url, token, ws_id, name, timeout_s=timeout_s, scope=scope)
+            ids += [pid for pid in older if pid not in ids]
+        if len(ids) < 2:
+            return ids
+        order = ("active", "paused", "archived")
+        rank = {}
+        for pid in ids:
+            status = self._project_status(
+                hub_url, token, ws_id, pid, timeout_s=timeout_s, scope=scope)
+            rank[pid] = (order.index(status) if status in order
+                         else len(order), _project_number(pid))
+        return sorted(ids, key=rank.__getitem__)
+
+    def _older_named(
+        self, hub_url: str, token: str, ws_id: str, name: str, *,
+        timeout_s: float = _HTTP_TIMEOUT_S, scope: Optional[str] = None,
+    ) -> List[str]:
+        found = _parse_named(*self._call_mcp_tool_raw(
+            hub_url, token, "get_context",
+            {"workspace_id": ws_id, "query": name},
+            timeout_s=timeout_s, scope=scope), ws_id, name)
+        if found is None:
+            raise HubPermanent(
+                "Context Hub's answer about a project's name was not understood")
+        return found
+
+    def _project_status(
+        self, hub_url: str, token: str, ws_id: str, project_id: str, *,
+        timeout_s: float = _HTTP_TIMEOUT_S, scope: Optional[str] = None,
+    ) -> str:
+        text = self._call_mcp_tool(
+            hub_url, token, "get_context",
+            {"workspace_id": ws_id, "project_id": project_id},
+            timeout_s=timeout_s, scope=scope)
+        try:
+            text = str(json.loads(text)["markdown"])
+        except (ValueError, TypeError, KeyError, RecursionError):
+            pass    # the text itself, then
+        found = _CONTEXT_STATUS_RE.search(text.split("\n## ", 1)[0])
+        return found.group(1) if found else ""
+
+    def _back_to_the_original(
+        self, conn: Dict[str, Any], client: str, entry: Dict[str, Any]
+    ) -> str:
+        """The project to use for a client that is on ``entry``: an older
+        one of the same name when there is one, else that one.
+
+        2.92.1 and before took a project that was no longer listed for a
+        deleted one, and made another of the same name. What each of the
+        two was sent is noted per project, so nothing goes twice. Looked
+        at once per start for each client."""
+        current = entry["projectId"].strip()
+        name = str(entry.get("projectName") or "").strip()
+        if not name or current in self._settled:
+            return current
+        ws_id = (conn.get("workspaceId") or "").strip()
+        try:
+            hub_url, token = self._credentials(CONNECTION_KEY, conn)
+            ids = self._older_named(hub_url, token, ws_id, name)
+            older = sorted(
+                (pid for pid in ids
+                 if _project_number(pid) < _project_number(current)
+                 and pid not in self._projects_in_use(conn)),
+                key=_project_number)
+            best = next((pid for pid in older if self._project_status(
+                hub_url, token, ws_id, pid) == "active"), current)
+        except (HubTransient, HubPermanent, HubBindingBroken, ValueError) as e:
+            logger.info(f"context hub: not looked for an older project: {e}")
+            return current
+        self._settled.add(best)
+        if best != current:
+            logger.info(f"context hub: back from {current} to {best}, the "
+                        f"older project of the same name")
+            self._remember_client_project(client, best, name)
+        return best
+
     def _edit_client_projects(self, change) -> None:
         with self._lock:
             data = self._read()
@@ -1202,26 +1346,25 @@ class HubPushService:
             kept = _client_project(fresh, client, name)
             if kept:
                 return kept["projectId"].strip()
-            want = _norm_name(name)
-            projects = self._list_projects(
-                hub_url, token, ws_id, timeout_s=timeout_s, scope=scope)
+            def named(wanted: str) -> List[str]:
+                return self._projects_named(
+                    hub_url, token, ws_id, wanted,
+                    timeout_s=timeout_s, scope=scope)
             # Not one that another client uses. A client that was renamed
             # keeps its project under the old name, and a new client with
             # that name is somebody else.
-            taken = {
-                str((v or {}).get("projectId") or "").strip()
-                for v in (fresh.get("clientProjects") or {}).values()
-                if isinstance(v, dict)}
-            for pid, pname in projects:
-                if _norm_name(pname) == want and pid not in taken:
-                    self._remember_client_project(client, pid, pname)
-                    return pid
+            taken = self._projects_in_use(fresh)
+            found = named(name)
+            free = [pid for pid in found if pid not in taken]
+            if free:
+                self._remember_client_project(client, free[0], name)
+                return free[0]
             if not create:
                 return ""
-            names = {_norm_name(pname) for _, pname in projects}
             hub_name, number = name, 2
-            while _norm_name(hub_name) in names:
+            while found:
                 hub_name, number = f"{name} ({number})", number + 1
+                found = named(hub_name)
             want = _norm_name(hub_name)
             reply = self._call_mcp_tool(
                 hub_url, token, "use_tool",
@@ -1631,7 +1774,7 @@ class HubPushService:
             name = self._client_name(client, getattr(session, "client", "") or "")
             kept = _client_project(binding, client, name)
             if kept:
-                proj_id = kept["projectId"].strip()
+                proj_id = self._back_to_the_original(binding, client, kept)
             else:
                 hub_url, token = self._credentials(scope, binding)
                 made: List[str] = []
@@ -1641,6 +1784,7 @@ class HubPushService:
                     made=made,
                 )
                 is_new = proj_id in made
+                self._settled.add(proj_id)
         else:
             proj_id = (binding.get("projectId") or "").strip()
         ws_id = (binding.get("workspaceId") or "").strip()
@@ -1672,19 +1816,27 @@ class HubPushService:
         be found out."""
         if target.scope != CONNECTION_KEY or target.is_new:
             return False
+        # Asked about the project itself. The list of projects leaves out
+        # older ones, and those are not gone.
         try:
             hub_url, token = self._credentials(target.scope, target.binding)
-            projects = self._list_projects(
-                hub_url, token, target.workspace_id, timeout_s=timeout_s)
-        except (HubTransient, HubPermanent, HubBindingBroken, ValueError):
-            return False
-        if projects:
-            return target.project_id not in {pid for pid, _ in projects}
-        # No project in the list at all: this was the only one, or the
-        # answer was not understood. Taken as "gone" then, everything would
-        # be sent again, so the refusal itself has to say so.
-        why = str(error).lower()
-        return "not found" in why and target.project_id.lower() in why
+            self._call_mcp_tool(
+                hub_url, token, "use_tool",
+                {"name": "get_project_brief", "arguments": {
+                    "workspace_id": target.workspace_id,
+                    "project_id": target.project_id}},
+                timeout_s=timeout_s)
+        except HubPermanent as e:
+            why = str(e).lower()
+            gone = "not found" in why and re.search(
+                rf"\b{re.escape(target.project_id.lower())}\b", why) is not None
+            if gone:
+                logger.info(f"context hub: {target.project_id} was deleted "
+                            f"there ({error})")
+            return gone
+        except (HubTransient, HubBindingBroken, ValueError):
+            pass
+        return False
 
     def _send(
         self, session: Any, target: "_Target", *, sid: str

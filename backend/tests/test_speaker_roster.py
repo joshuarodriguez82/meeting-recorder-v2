@@ -45,6 +45,7 @@ for _m in ("anthropic", "dotenv"):
 
 from core.speaker_roster import (  # noqa: E402
     display_name_from_email,
+    meeting_people,
     roster_block,
     roster_names,
 )
@@ -329,3 +330,21 @@ def test_the_roster_block_is_additive_and_leaves_the_rest_untouched():
     block = roster_block(["Jane Doe"])
     assert block in withroster
     assert withroster.replace(block, "") == baseline
+
+
+@pytest.mark.parametrize("entry", [
+    "/o=ExchangeLabs/ou=Exchange Administrative Group (ABCDEFGH12IJKLM)"
+    "/cn=Recipients/cn=0a1b2c3d4e5f-doe",
+    "/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS",
+    "Administrative Group (ABCDEFGH12IJKLM)/cn=Recipients/cn=0a1b",
+    "</o=ExchangeLabs/ou=Exchange Administrative Group/cn=0a1b>",
+])
+def test_a_directory_path_is_not_a_name(entry):
+    assert roster_names([entry, "Jane Doe"]) == ["Jane Doe"]
+    assert meeting_people([], [entry, "Jane Doe"], entry) == [("Jane Doe", False)]
+
+
+def test_a_name_beside_a_directory_path_is_kept():
+    entry = "Doe, Jane [EMEA] </o=ExchangeLabs/ou=Exchange/cn=0a1b>"
+    assert roster_names([entry]) == ["Doe, Jane [EMEA]"]
+    assert roster_names(["Pat Roe / Sam Poe"]) == ["Pat Roe / Sam Poe"]
