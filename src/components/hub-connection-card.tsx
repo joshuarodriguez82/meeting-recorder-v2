@@ -19,7 +19,8 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
  *
  * Each processed meeting that has a client sends its summary, open action
  * items and decisions to the hub project named after that client, created
- * the first time one of its meetings is sent. Transcripts and audio never
+ * the first time one of its meetings is sent. Decisions are part of the
+ * meeting's record; no hub memory is made of them. Transcripts and audio never
  * leave the machine. Only a personal workspace is accepted: the backend
  * asks the hub for the workspace kind and refuses a shared one.
  *
@@ -181,8 +182,9 @@ export function HubConnectionCard({
         <p className="text-sm text-muted-foreground">
           Sends each processed meeting&apos;s summary, open action items,
           decisions and the names of who was there (never their email
-          addresses) to your personal hub workspace. Every client gets its own
-          hub project, named after the client and created the first time one
+          addresses) to your personal hub workspace. Decisions are kept in the
+          meeting&apos;s record, not saved as hub memories. Every client gets
+          its own hub project, named after the client and created the first time one
           of its meetings is sent. Prep Brief and Live Co-Pilot read that
           project back. Transcripts and audio never leave this computer, and
           meetings without a client are not sent.

@@ -184,7 +184,6 @@ export interface HubSyncResult {
   reason?: string;
   session_pushed?: boolean;
   tasks_created?: number;
-  memories_created?: number;
 }
 
 export interface Settings {

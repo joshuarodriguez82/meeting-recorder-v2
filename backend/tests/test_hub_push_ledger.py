@@ -79,7 +79,7 @@ def test_forced_sync_of_unchanged_meeting_sends_nothing(svc, calls):
 
     assert calls == []
     assert result["skipped"] is True
-    assert result["tasks_created"] == 0 and result["memories_created"] == 0
+    assert result["tasks_created"] == 0
 
 
 def test_reprocessed_meeting_sends_only_the_new_action_item(svc, calls):
@@ -136,14 +136,14 @@ def test_a_push_corrects_the_record_only_when_summary_changed(svc, calls):
     assert len(calls) == 2
 
 
-def test_new_decision_after_reprocess_is_sent_once(svc, calls):
+def test_new_decision_after_reprocess_goes_into_the_record_once(svc, calls):
     session = _sample_session()
     svc.push_session(session)
     calls.clear()
 
     session.decisions_struct.append(Decision(title="Freeze changes", decided="No changes after Thursday"))
     svc.push_session(session)
-    assert _names(calls) == ["list_sessions", "update_session", "save_memory"]
+    assert _names(calls) == ["list_sessions", "update_session"]
 
     calls.clear()
     svc.push_session(session)
@@ -156,7 +156,7 @@ def test_ledger_survives_success_and_rebind_to_same_target(svc, calls):
     svc.push_session(session)
     [entry] = json.loads(
         (svc._dir / "session_SESS0001.hub.json").read_text()).values()
-    assert entry["session"] and len(entry["tasks"]) == 1 and len(entry["memories"]) == 1
+    assert entry["session"] and len(entry["tasks"]) == 1
 
     svc.bind(
         "acme", "contact center",
@@ -202,7 +202,7 @@ def test_interrupted_push_from_an_earlier_build_resumes_without_duplicates(svc, 
     svc.push_session(session)
 
     sent = [c["body"]["params"] for c in calls]
-    assert [s["name"] for s in sent] == ["create_task", "save_memory"]
+    assert [s["name"] for s in sent] == ["create_task"]
     assert sent[0]["arguments"]["title"] == "Confirm carrier port date"
 
 
@@ -244,9 +244,8 @@ def test_one_refused_item_does_not_keep_the_others(svc, monkeypatch):
         return _hub(req, payload)
     calls = _patch_http(monkeypatch, hub)
     result = svc.push_session(session)
-    assert (result["tasks_created"], result["memories_created"],
-            result["refused"]) == (2, 1, 1)
-    assert "1 of 4 items refused" in _binding(svc)["last_push_result"]
+    assert (result["tasks_created"], result["refused"]) == (2, 1)
+    assert "1 of 3 items refused" in _binding(svc)["last_push_result"]
 
     calls.clear()
     with pytest.raises(hps.HubPermanent, match="not allowed"):

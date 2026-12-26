@@ -17,7 +17,7 @@ from _app_import import _stub_optional_modules
 
 _stub_optional_modules()
 
-from models.extraction import ActionItem, Decision  # noqa: E402
+from models.extraction import ActionItem, Decision, OpenQuestion  # noqa: E402
 from models.speaker import Speaker  # noqa: E402
 from services.hub_push_service import (  # noqa: E402
     HubTransient, _build_session_payload, _summary_lines)
@@ -491,9 +491,10 @@ def test_a_long_decision_fits_and_keeps_its_words(
         Decision(title=long.strip(), decided="Yes"), Decision(title="", decided=long.strip()),
         Decision(title="", decided=long.strip(), rationale="It is cheaper")]
     svc.push_session(session)
-    for sent in hub.named("save_memory"):
-        assert len(sent["title"]) <= 120
-        assert sent["body"].count(long.strip()) == 1
+    [record] = hub.named("record_session")
+    assert all(len(line) <= 500 and line.count(long.strip()) == 1
+               for line in record["decisions"])
+    assert record["decisions"][2] == f"{long.strip()} (why: It is cheaper)"
 
 
 def test_a_task_added_later_leads_to_the_same_record(svc, keeping):  # noqa: F811
@@ -502,3 +503,18 @@ def test_a_task_added_later_leads_to_the_same_record(svc, keeping):  # noqa: F81
     session.action_items_struct.append(ActionItem(text="Book the room"))
     svc.push_session(session)
     assert "Meeting: [[S-1]]" in keeping.named("create_task")[-1]["description"]
+
+
+def test_what_does_not_fit_in_a_record_is_counted():
+    session = _sample_session()
+    session.action_items_struct = [
+        ActionItem(text=f"Item {n}") for n in range(23)]
+    session.decisions_struct = [
+        Decision(title=f"Decision {n}") for n in range(21)]
+    session.open_questions = [
+        OpenQuestion(text=f"Question {n}") for n in range(20)]
+    args = _build_session_payload(session, "ws-personal", "P-10")
+    assert len(args["next_steps"]) == len(args["decisions"]) == 20
+    assert args["next_steps"][-1] == "4 more action items are in Meeting Recorder"
+    assert args["decisions"][-1] == "2 more decisions are in Meeting Recorder"
+    assert args["open_questions"][-1] == "Question 19", "all 20 fit"

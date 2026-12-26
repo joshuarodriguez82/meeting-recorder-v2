@@ -3,13 +3,16 @@ What each meeting has already sent to the Context Hub.
 
 Sending is repeated all the time: "Send past meetings" goes over every
 meeting, a meeting is processed again, a push is cut off half-way. The hub
-has no way to say that it has something already, so a record, task or
-decision sent twice is there twice. Each meeting therefore keeps a note of
+has no way to say that it has something already, so a record or task sent
+twice is there twice. Each meeting therefore keeps a note of
 what it sent, beside it in the recordings folder:
 
     session_<id>.hub.json
     {"<workspace>/<project>": {"session": "...", "tasks": [...],
                                "memories": [...]}}
+
+"memories" is what versions up to 2.92.2 saved of the decisions. None are
+saved now; the entries are read and kept.
 
 One file per meeting. In one list for all, only the newest 500 fitted:
 from the 501st meeting on, each push dropped the note of the next one,
@@ -56,6 +59,15 @@ def as_sent(entry: Any) -> Optional[Sent]:
     # What the hub calls the record, for its tasks to point to.
     if entry.get("record"):
         sent["record"] = str(entry["record"])
+    # Tasks that were on their way: what tells each one from others (title,
+    # line naming the meeting, whole text where the title is cut).
+    pending = entry.get("sending_tasks")
+    if isinstance(pending, dict):
+        pending = {
+            str(fp): [str(v) for v in told] for fp, told in pending.items()
+            if isinstance(told, list) and len(told) == 3}
+        if pending:
+            sent["sending_tasks"] = pending
     return sent
 
 
