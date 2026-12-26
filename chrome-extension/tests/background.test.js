@@ -2248,7 +2248,12 @@ function fakeScripting(handler) {
 }
 
 const NOW_ISO = () => {
-  const d = new Date(Date.now() + 3600 * 1000);   // an hour from now
+  let d = new Date(Date.now() + 3600 * 1000);   // an hour from now
+  // labelFor() gives a half-hour meeting one date, so it has to end on the
+  // day it starts. From 22:30 to 23:00 it did not, and these tests failed.
+  if (new Date(d.getTime() + 30 * 60000).getDate() !== d.getDate()) {
+    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 5);
+  }
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` +
          `T${p(d.getHours())}:${p(d.getMinutes())}:00`;
