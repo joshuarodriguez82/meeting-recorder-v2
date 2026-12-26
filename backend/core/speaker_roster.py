@@ -166,7 +166,7 @@ def display_name_from_email(address: str) -> str:
 
 # How Exchange addresses a mailbox inside a company, which is what the
 # calendar has for a person it could not look up.
-_DIRECTORY_PATH_RE = re.compile(r"(?:^|\s)/o=[^/]*/|/cn=", re.IGNORECASE)
+_DIRECTORY_PATH_RE = re.compile(r"(?:^|[\s:])/o=[^/]*/|/cn=", re.IGNORECASE)
 
 
 def _name_from_entry(entry: str) -> str:
@@ -295,6 +295,7 @@ def meeting_people(
         name = (name or "").strip()
         key = _person_key(name)
         if (is_unnamed(name) or "@" in name or not key or key in seen
+                or _DIRECTORY_PATH_RE.search(name)
                 or name.casefold() in _STAND_INS):
             continue
         seen.add(key)

@@ -338,10 +338,12 @@ def test_the_roster_block_is_additive_and_leaves_the_rest_untouched():
     "/O=EXCHANGELABS/OU=EXCHANGE ADMINISTRATIVE GROUP/CN=RECIPIENTS",
     "Administrative Group (ABCDEFGH12IJKLM)/cn=Recipients/cn=0a1b",
     "</o=ExchangeLabs/ou=Exchange Administrative Group/cn=0a1b>",
+    "EX:/o=ExchangeLabs/ou=Exchange Administrative Group",
 ])
 def test_a_directory_path_is_not_a_name(entry):
     assert roster_names([entry, "Jane Doe"]) == ["Jane Doe"]
     assert meeting_people([], [entry, "Jane Doe"], entry) == [("Jane Doe", False)]
+    assert meeting_people([entry.strip("<>")], ["Jane Doe"]) == [("Jane Doe", False)]
 
 
 def test_a_name_beside_a_directory_path_is_kept():

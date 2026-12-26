@@ -81,8 +81,7 @@ _PROJECTS_LISTED = 25
 # get_context, asked for a project by name, opens the one with that name:
 # "# Acme (My workspace/P-12)", or lists those that come close:
 # "- My workspace/P-12 Acme (workspace aaaaaaaaa2)".
-_CONTEXT_HEAD_RE = re.compile(r"^# (.+) \((?:[^()]*/)?(P-[1-9][0-9]*)\)\s*$", re.M)
-_CONTEXT_WS_RE = re.compile(r"^Workspace: .*\(`([a-z2-7]{10})`\)", re.M)
+_CONTEXT_WS_RE = re.compile(r"^Workspace: (.*) \(`([a-z2-7]{10})`\)", re.M)
 _CONTEXT_STATUS_RE = re.compile(r"\| Status: ([a-z][a-z _-]*?)\s*(?:\||$)", re.M)
 _CONTEXT_CHOICE_RE = re.compile(
     r"^- (?:.*?/)?(P-[1-9][0-9]*) (.+) \(workspace ([a-z2-7]{10})\)\s*$", re.M)
@@ -304,12 +303,14 @@ def _parse_named(text: str, structured: Any, workspace_id: str,
     if _CONTEXT_NONE_RE.search(top):
         return [pid for pid, found, ws in _CONTEXT_CHOICE_RE.findall(top)
                 if ws == workspace_id and is_it(found)]
-    head = _CONTEXT_HEAD_RE.search(top)
     where = _CONTEXT_WS_RE.search(top)
-    if not head or not where:
+    head = where and re.search(
+        rf"^# (.+) \({re.escape(where.group(1))}/(P-[1-9][0-9]*)\)\s*$",
+        top, re.M)
+    if not head:
         return None
     return [head.group(2)] if (
-        where.group(1) == workspace_id and is_it(head.group(1))) else []
+        where.group(2) == workspace_id and is_it(head.group(1))) else []
 
 
 def _parse_projects(text: str) -> List[Tuple[str, str]]:
@@ -686,6 +687,9 @@ class _Target:
     workspace_id: str
     project_id: str
     is_new: bool   # created for this push, so it holds nothing yet
+    # Why it is not known yet whether this is the right project. Nothing is
+    # sent then: it would be sent again to the right one.
+    unsettled: Optional[HubTransient] = None
 
     @property
     def ledger_key(self) -> str:
@@ -1126,7 +1130,7 @@ class HubPushService:
         projects = self._list_projects(
             hub_url, token, ws_id, timeout_s=timeout_s, scope=scope)
         ids = [pid for pid, pname in projects if _norm_name(pname) == want]
-        if len(projects) >= _PROJECTS_LISTED:
+        if not ids or len(projects) >= _PROJECTS_LISTED:
             older = self._older_named(
                 hub_url, token, ws_id, name, timeout_s=timeout_s, scope=scope)
             ids += [pid for pid in older if pid not in ids]
@@ -1177,8 +1181,11 @@ class HubPushService:
 
         2.92.1 and before took a project that was no longer listed for a
         deleted one, and made another of the same name. What each of the
-        two was sent is noted per project, so nothing goes twice. Looked
-        at once per start for each client."""
+        two was sent is noted per project, so nothing goes twice. Only one
+        that has meetings from here: another of that name can be about
+        something else. Looked at once per start for each client.
+
+        Fails with HubTransient when it is to be tried again."""
         current = entry["projectId"].strip()
         name = str(entry.get("projectName") or "").strip()
         if not name or current in self._settled:
@@ -1192,16 +1199,34 @@ class HubPushService:
                  if _project_number(pid) < _project_number(current)
                  and pid not in self._projects_in_use(conn)),
                 key=_project_number)
+            if older:
+                had = self._ledger.targets() | {
+                    f"{ws_id}/{pid}"
+                    for pid in (conn.get("notedFor") or {}).values()}
+                older = [p for p in older if f"{ws_id}/{p}" in had]
             best = next((pid for pid in older if self._project_status(
                 hub_url, token, ws_id, pid) == "active"), current)
-        except (HubTransient, HubPermanent, HubBindingBroken, ValueError) as e:
+        except (HubPermanent, HubBindingBroken, ValueError) as e:
             logger.info(f"context hub: not looked for an older project: {e}")
             return current
-        self._settled.add(best)
         if best != current:
+            moved = False
+
+            def change(kept: Dict[str, Any]) -> None:
+                # Not when the client was renamed or deleted meanwhile.
+                nonlocal moved
+                now = {"clientProjects": kept}
+                if (_client_project(now, client, self._client_name(client))
+                        == entry and best not in self._projects_in_use(now)):
+                    kept[_norm_name(client)] = {
+                        "projectId": best, "projectName": name}
+                    moved = True
+            self._edit_client_projects(change)
+            if not moved:
+                raise HubTransient("the client changed while it was looked up")
             logger.info(f"context hub: back from {current} to {best}, the "
                         f"older project of the same name")
-            self._remember_client_project(client, best, name)
+        self._settled.add(best)
         return best
 
     def _edit_client_projects(self, change) -> None:
@@ -1365,6 +1390,11 @@ class HubPushService:
             while found:
                 hub_name, number = f"{name} ({number})", number + 1
                 found = named(hub_name)
+                # Made for this client, and the answer got lost.
+                free = [pid for pid in found if pid not in taken]
+                if free:
+                    self._remember_client_project(client, free[0], hub_name)
+                    return free[0]
             want = _norm_name(hub_name)
             reply = self._call_mcp_tool(
                 hub_url, token, "use_tool",
@@ -1768,13 +1798,17 @@ class HubPushService:
                 binding.get("broken_reason") or "binding marked broken"
             )
         is_new = False
+        unsettled: Optional[HubTransient] = None
         if scope == CONNECTION_KEY:
             # Every client shares the connection; the client picks the
             # hub project (named after it, created on first push).
             name = self._client_name(client, getattr(session, "client", "") or "")
             kept = _client_project(binding, client, name)
             if kept:
-                proj_id = self._back_to_the_original(binding, client, kept)
+                try:
+                    proj_id = self._back_to_the_original(binding, client, kept)
+                except HubTransient as e:
+                    proj_id, unsettled = kept["projectId"].strip(), e
             else:
                 hub_url, token = self._credentials(scope, binding)
                 made: List[str] = []
@@ -1790,7 +1824,7 @@ class HubPushService:
         ws_id = (binding.get("workspaceId") or "").strip()
         if not ws_id or not proj_id:
             raise HubPermanent("Context Hub binding is missing workspaceId or projectId")
-        return _Target(scope, binding, client, ws_id, proj_id, is_new)
+        return _Target(scope, binding, client, ws_id, proj_id, is_new, unsettled)
 
     def _credentials(
         self, scope: str, binding: Dict[str, Any]
@@ -1902,6 +1936,8 @@ class HubPushService:
                 "refused": 0,
             }
 
+        if target.unsettled:
+            raise target.unsettled
         hub_url, token = self._credentials(target.scope, target.binding)
         # Before anything is sent: a note that can't be written stops the
         # push here, not after the hub has something nobody remembers.
