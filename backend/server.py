@@ -3963,7 +3963,7 @@ def _save_after_work(session, transcribed: bool = False,
             logger.warning(f"[sessions] {sid}: its file could not be read "
                            f"before saving, so an edit made meanwhile may "
                            f"be lost: {type(e).__name__}: {e}")
-            saved = session
+            saved = None if sid in _DELETED_SESSIONS else session
         if saved is None and sid in _DELETED_SESSIONS:
             raise FileNotFoundError(
                 "The meeting was deleted while it was being processed")
@@ -3973,9 +3973,14 @@ def _save_after_work(session, transcribed: bool = False,
                 setattr(session, name, getattr(saved, name))
             for v, made in learned.items():
                 kept = session.speakers.get(v)
-                if kept is not None:
-                    for name in ("embedding", "profile_id",
-                                 "match_confirmed", "match_confidence"):
+                if kept is None:
+                    continue
+                kept.embedding = made.embedding
+                # Someone who was renamed meanwhile is another person, with
+                # their own profile.
+                if kept.display_name == made.display_name:
+                    for name in ("profile_id", "match_confirmed",
+                                 "match_confidence"):
                         setattr(kept, name, getattr(made, name))
         svc.session_svc.save(session)
 

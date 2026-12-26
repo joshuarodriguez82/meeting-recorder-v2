@@ -18,6 +18,7 @@ from test_boot_smoke import isolated_server  # noqa: F401
 def server(isolated_server, monkeypatch):  # noqa: F811
     server = isolated_server
     monkeypatch.setattr(server, "svc", server.Services())
+    monkeypatch.setattr(server, "_DELETED_SESSIONS", set())
     server.svc.load_settings()
     folder = Path(server.svc.session_svc.recordings_dir)
     (folder / "session_S1.json").write_text(json.dumps({
@@ -360,6 +361,44 @@ def test_a_name_given_while_a_voice_is_learned_is_kept(server):
     assert list(saved.speakers) == ["A"]
     assert saved.speakers["A"].display_name == "Jane Poe"
     assert saved.speakers["A"].embedding == [1.0, 0.0]
+
+
+def test_someone_renamed_while_a_voice_is_learned_keeps_their_own_profile(
+        server):
+    from models.session import Speaker
+    store = server.svc.session_svc
+    before = store.load_full("S1")
+    before.speakers = {"A": Speaker("A", display_name="Jane Doe")}
+    before.segments = [_line()]
+    store.save(before)
+    worked_on = store.load_full("S1")
+    worked_on.speakers["A"].profile_id = "jane"
+    edited = store.load_full("S1")
+    edited.speakers["A"].display_name = "Rick Roe"
+    edited.speakers["A"].profile_id = "rick"
+    store.save(edited)
+    server._save_after_work(worked_on, voices=["A"])
+    saved = store.load_full("S1").speakers["A"]
+    assert (saved.display_name, saved.profile_id) == ("Rick Roe", "rick")
+
+
+def test_a_deleted_meeting_with_a_locked_copy_stays_deleted(
+        server, monkeypatch):
+    """The copy in an archive folder is held by the sync client."""
+    _edited_while(server, monkeypatch)
+    store = server.svc.session_svc
+
+    async def work(session):
+        await server.delete_session("S1")
+
+        def locked(_sid):
+            raise ValueError("none could be read")
+        monkeypatch.setattr(store, "load_full", locked)
+        return session
+    monkeypatch.setattr(server.svc.recording_svc, "process_session", work)
+    with pytest.raises(HTTPException, match="deleted"):
+        asyncio.run(server.process_session("S1"))
+    assert not (Path(store.recordings_dir) / "session_S1.json").exists()
 
 
 class _EditingAI:
