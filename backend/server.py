@@ -28,7 +28,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Iterable
 
 # Set CWD to this file's directory so relative paths (like "recordings/")
 # resolve consistently regardless of how the server was launched.
@@ -3287,6 +3287,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                 turns.setdefault(seg.speaker_id, []).append(
                     (float(seg.start), float(seg.end)))
         outcome: dict = {"state": "skipped", "learned": []}
+        learned: list[str] = []
         if len(turns) < voice_learning.MIN_NAMED_SPEAKERS:
             outcome["reason"] = ("the transcript names fewer than two "
                                  "people")
@@ -3315,6 +3316,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                             rename_linked=False, voice_first=True)
                         sp.match_confirmed = True
                         sp.match_confidence = None
+                        learned.append(sid)
                         outcome["learned"].append(
                             {"name": sp.display_name, "action": action})
                     outcome["state"] = ("learned" if outcome["learned"]
@@ -3323,7 +3325,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                         outcome["reason"] = ("no speaker's lines were "
                                              "consistent enough")
         session.voice_learning = outcome
-        _save_after_work(session, transcribed=True)
+        _save_after_work(session, voices=learned)
         logger.info(f"[import] {session_id}: voice learning "
                     f"{outcome['state']} ({len(outcome['learned'])} saved"
                     f"{'; ' + outcome['reason'] if outcome.get('reason') else ''})")
@@ -3935,19 +3937,46 @@ _USER_FIELDS = ("display_name", "client", "project", "notes",
                 "client_source", "client_source_detail")
 
 
-def _save_after_work(session, transcribed: bool = False) -> None:
+# Meetings the user deleted since the app started.
+_DELETED_SESSIONS: set[str] = set()
+
+
+def _save_after_work(session, transcribed: bool = False,
+                     voices: Iterable[str] = ()) -> None:
     """Save a meeting that was read before minutes of work on it.
 
     What the user changed in the meantime is only in the file, and is
-    kept: the name, client, project and notes, and the speakers and lines
-    too unless this work made those (``transcribed``)."""
-    keep = _USER_FIELDS if transcribed else (
+    kept: the name, client, project and notes, and either the speakers and
+    lines or, when this work made those (``transcribed``), the template.
+    ``voices`` are the speakers whose voice this work learned.
+
+    A meeting that was deleted in the meantime stays deleted."""
+    keep = (*_USER_FIELDS, "template") if transcribed else (
         *_USER_FIELDS, "speakers", "segments")
+    sid = session.session_id
     with _SESSION_EDIT_LOCK:
-        saved = svc.session_svc.load_full(session.session_id)
+        try:
+            saved = svc.session_svc.load_full(sid)
+        except Exception as e:  # noqa: BLE001 - see below
+            # A lock or a half-synced file. Minutes of work are worth more
+            # than an edit that may have been made.
+            logger.warning(f"[sessions] {sid}: its file could not be read "
+                           f"before saving, so an edit made meanwhile may "
+                           f"be lost: {type(e).__name__}: {e}")
+            saved = session
+        if saved is None and sid in _DELETED_SESSIONS:
+            raise FileNotFoundError(
+                "The meeting was deleted while it was being processed")
         if saved is not None and saved is not session:
+            learned = {v: session.speakers[v] for v in voices}
             for name in keep:
                 setattr(session, name, getattr(saved, name))
+            for v, made in learned.items():
+                kept = session.speakers.get(v)
+                if kept is not None:
+                    for name in ("embedding", "profile_id",
+                                 "match_confirmed", "match_confidence"):
+                        setattr(kept, name, getattr(made, name))
         svc.session_svc.save(session)
 
 

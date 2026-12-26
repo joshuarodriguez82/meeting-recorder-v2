@@ -301,6 +301,113 @@ def test_an_edit_while_a_meeting_is_processed_by_hand_is_kept(
     assert server.svc.session_svc.load_full("S1").client == "Acme"
 
 
+def test_a_template_chosen_while_a_meeting_is_transcribed_is_kept(
+        server, monkeypatch):
+    _edited_while(server, monkeypatch, template="Interview")
+    asyncio.run(server.process_session("S1"))
+    assert server.svc.session_svc.load_full("S1").template == "Interview"
+
+
+def _line(text="hello", speaker="A", start=0):
+    from models.session import Segment
+    return Segment(speaker_id=speaker, start=start, end=start + 1, text=text)
+
+
+def test_a_transcript_is_saved_over_a_file_that_cannot_be_read(
+        server, monkeypatch):
+    """A half-synced file, at the end of minutes of transcribing."""
+    _edited_while(server, monkeypatch)
+    store = server.svc.session_svc
+
+    async def work(session):
+        session.segments = [_line()]
+        (Path(store.recordings_dir) / "session_S1.json").write_text("{half")
+        return session
+    monkeypatch.setattr(server.svc.recording_svc, "process_session", work)
+    asyncio.run(server.process_session("S1"))
+    assert store.load_full("S1").segments
+
+
+def test_a_meeting_deleted_while_it_is_processed_stays_deleted(
+        server, monkeypatch):
+    _edited_while(server, monkeypatch)
+
+    async def work(session):
+        await server.delete_session("S1")
+        return session
+    monkeypatch.setattr(server.svc.recording_svc, "process_session", work)
+    with pytest.raises(HTTPException, match="deleted"):
+        asyncio.run(server.process_session("S1"))
+    assert server.svc.session_svc.load_full("S1") is None
+
+
+def test_a_name_given_while_a_voice_is_learned_is_kept(server):
+    from models.session import Speaker
+    store = server.svc.session_svc
+    before = store.load_full("S1")
+    before.speakers = {"A": Speaker("A"), "B": Speaker("B")}
+    before.segments = [_line(), _line(speaker="B", start=1)]
+    store.save(before)
+    worked_on = store.load_full("S1")
+    worked_on.speakers["A"].embedding = [1.0, 0.0]
+    worked_on.speakers["B"].embedding = [0.0, 1.0]
+    edited = store.load_full("S1")
+    edited.speakers["A"].display_name = "Jane Poe"
+    del edited.speakers["B"]    # merged into A
+    store.save(edited)
+    server._save_after_work(worked_on, voices=["A", "B"])
+    saved = store.load_full("S1")
+    assert list(saved.speakers) == ["A"]
+    assert saved.speakers["A"].display_name == "Jane Poe"
+    assert saved.speakers["A"].embedding == [1.0, 0.0]
+
+
+class _EditingAI:
+    """Every AI call takes long enough for the user to tag the meeting."""
+    cache_stats = None
+
+    def __init__(self, server):
+        self.server = server
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        async def call(*args, **kwargs):
+            await self.server.patch_session(
+                "S1", self.server.SessionPatchRequest(client="Acme"))
+            return {} if name == "extract_structured" else "Made by the AI"
+        return call
+
+
+@pytest.mark.parametrize("run", [
+    lambda s: s.process_full("S1", s.ProcessFullRequest(template="General")),
+    lambda s: s.summarize_session("S1", s.TemplateRequest(template="General")),
+    lambda s: s.action_items("S1"),
+    lambda s: s.make_catch_up("S1"),
+    lambda s: s._extract_and_save("S1", "extract_decisions", "decisions"),
+    lambda s: s._extract_structured_and_save("S1"),
+], ids=["process_full", "summarize", "action_items", "catch_up",
+        "one_extractor", "structured"])
+def test_a_tag_set_while_the_ai_works_is_kept(server, monkeypatch, run):
+    store = server.svc.session_svc
+    session = store.load_full("S1")
+    session.segments = [_line()]
+    store.save(session)
+    _edited_while(server, monkeypatch)    # an app that is set up
+    monkeypatch.setattr(server.svc, "summarizer", _EditingAI(server))
+
+    async def catch_up(session, *a):
+        await server.svc.summarizer.summarize()
+        session.catch_up = "Made by the AI"
+        return "ok"
+    monkeypatch.setattr(server, "_make_catch_up", catch_up)
+    monkeypatch.setattr(server, "_auto_extract_commitments",
+                        lambda s: asyncio.sleep(0))
+    asyncio.run(run(server))
+    assert store.load_full("S1").client == "Acme"
+
+
 def test_edits_while_the_ai_works_are_kept_with_what_it_made(server):
     from models.session import Speaker
     store = server.svc.session_svc

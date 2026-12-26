@@ -138,7 +138,12 @@ async def get_session(session_id: str):
 async def delete_session(session_id: str):
     svc = srv().svc
     svc.load_settings()
-    await edit_session(svc.session_svc.delete, session_id)
+
+    def _delete() -> None:
+        # Processing that is under way must not write it again.
+        srv()._DELETED_SESSIONS.add(session_id)
+        svc.session_svc.delete(session_id)
+    await edit_session(_delete)
     # Drop the search cache so the in-memory chunk matrix stops
     # answering Q&A with citations pointing at a session that no longer
     # exists.

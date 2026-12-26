@@ -902,7 +902,9 @@ export function RecordView({
     const picked = pickedFor.current;
     const prepared = !!picked
       && picked.subject.trim().slice(0, 120) === recordingStatus?.auto_record_subject
-      && Date.parse(picked.start) === Date.parse(recordingStatus?.auto_record_start ?? "");
+      // The browser's calendar and Outlook differ by up to a few minutes.
+      && Math.abs(Date.parse(picked.start)
+        - Date.parse(recordingStatus?.auto_record_start ?? "")) <= 5 * 60_000;
     const merged = mergeDetails(savedDetails.current, details, stored, prepared);
     savedDetails.current = stored;
     showDetails(merged);
@@ -921,6 +923,7 @@ export function RecordView({
     // the speakers, so the last one's must not stay.
     savedDetails.current = null;
     pickedFor.current = null;
+    suggestedClient.current = "";
     setMeetingName("");
     setClient("");
     setProject("");
@@ -1796,7 +1799,10 @@ export function RecordView({
                 id="client-input"
                 list="clients-list"
                 value={client}
-                onChange={(e) => changeClient(e.target.value)}
+                onChange={(e) => {
+                  suggestedClient.current = "";
+                  changeClient(e.target.value);
+                }}
                 placeholder="Type new or pick existing"
                 autoComplete="off"
               />
@@ -2626,7 +2632,9 @@ export function RecordView({
           // drop the roster's lead name for anyone who briefs first.
           setOrganizer(m.organizer || "");
           setScheduledEndIso(m.end || null);
-          if (c) changeClient(c);
+          const chosen = client === suggestedClient.current ? "" : client;
+          suggestedClient.current = c && c !== chosen ? c : "";
+          changeClient(c || chosen);
           if (p) setProject(p);
         }}
       />
