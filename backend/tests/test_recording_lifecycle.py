@@ -312,6 +312,28 @@ def test_a_session_is_busy_until_after_its_finalize(svc, device, monkeypatch):
     assert sid not in session_activity.busy_session_ids()
 
 
+def test_a_cut_off_file_is_not_a_finished_recording(svc, device, monkeypatch):
+    """The child reported success and left a part of the meeting. Called
+    ready, that part was transcribed as if it were the whole."""
+    def _run(**kw):
+        write_sine_wav(Path(kw["mic_wav_path"]), duration_s=60.0,
+                       samplerate=16000)
+        write_sine_wav(Path(kw["output_wav_path"]), duration_s=2.0,
+                       samplerate=16000)
+        return (2.0, False, None)
+
+    monkeypatch.setattr(rs.RecordingService, "_run_finalize_subprocess",
+                        staticmethod(_run))
+    _start(svc)
+    mic = Path(svc._wav_temp_path)
+    device.opened[0].hear()
+    session = svc.stop_recording()
+
+    assert session.finalize_status == "failed"
+    assert "not whole" in session.finalize_error
+    assert mic.exists(), "recovery needs it at the next start"
+
+
 # ── Microphone-only: by choice, or by accident ──────────────────────
 
 def test_a_missing_speaker_is_a_warning_live_and_on_the_session(svc, device):

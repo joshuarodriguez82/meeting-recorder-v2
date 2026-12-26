@@ -265,7 +265,8 @@ def head_count(
 
 
 # What the app itself calls a speaker it has no name for.
-_STAND_INS = frozenset({"you", "me", "them", "unknown", "unattributed"})
+_STAND_INS = frozenset({
+    "you", "me", "them", "unknown", "unknown speaker", "unattributed"})
 
 
 def is_unnamed(name: str) -> bool:
@@ -294,7 +295,8 @@ def meeting_people(
         out.append((name, True))
     invited = roster_names(
         [a for a in (attendees or ())
-         if isinstance(a, str) and not _is_room(a)], organizer)
+         if isinstance(a, str) and not _is_room(a)],
+        "" if _is_room(organizer or "") else organizer)
     for name in invited:
         words = _name_tokens(name)
         # "Jane" who spoke is the one Jane on the invite.

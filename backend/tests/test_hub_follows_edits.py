@@ -54,6 +54,11 @@ def test_editing_a_meeting(server, change, sent):
     assert server.queued == (["S1"] if sent else [])
 
 
+def test_renaming_a_project(server):
+    server._retag_sessions(["S1"], project="Phase 3")
+    assert server.queued == ["S1"]
+
+
 def test_tagging_many_with_a_project(server):
     from routers import tagging
     asyncio.run(tagging.bulk_tag_sessions(tagging.BulkTagRequest(

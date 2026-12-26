@@ -53,6 +53,9 @@ def as_sent(entry: Any) -> Optional[Sent]:
     # A mark of the record that was on its way when this was written.
     if entry.get("sending"):
         sent["sending"] = str(entry["sending"])
+    # What the hub calls the record, for its tasks to point to.
+    if entry.get("record"):
+        sent["record"] = str(entry["record"])
     return sent
 
 

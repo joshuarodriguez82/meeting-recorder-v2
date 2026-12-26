@@ -56,6 +56,9 @@ edited or deleted on the hub are left as they are.
   address, and no meeting rooms.
 - **Meetings that were not sent.** A meeting without a client stays off the
   hub. The same card lists them, and a client can be assigned right there.
+- **Calmer tasks.** An action item arrives in the hub's backlog, for you to
+  take up, instead of "up next". Its title is at most 80 characters, with the
+  full text in the description, and it links to the meeting's record.
 - **Changes follow.** A new title or project, or merged speakers, corrects
   the record as well.
 - **Summaries keep to the work.** New summaries leave out small talk, personal
@@ -75,6 +78,13 @@ edited or deleted on the hub are left as they are.
 - **No second record.** Sending a meeting again after it was reprocessed
   added another record. It corrects the first one now. The same goes for a
   meeting whose first sending was cut off by the network.
+- **Long decisions.** The hub refused a decision whose title was over 120
+  characters. It is sent with a shorter title now, and the full text below it.
+- **A cut-off recording is not called ready.** If saving leaves only a part of
+  the recording, the meeting says so, and the app puts it together again from
+  the raw audio when it next starts.
+- **Calendar on the Mac.** Choosing "Add Events Only" no longer leaves the app
+  waiting for an answer.
 
 In a client project with more than 100 meeting records, only the newest 100
 can be corrected.
