@@ -40,8 +40,8 @@ App-only. The Chrome extension stays at **1.26.0**.
 ## If you use the Context Hub
 
 2.92.0 and 2.92.1 could create a second project for a client that already
-had one, and send its meetings and tasks there again. It took more than 25
-projects in the workspace, and the hub refusing something.
+had one, and send its meetings and tasks there again. It could happen with
+more than 25 projects in the workspace.
 
 After updating:
 
@@ -49,15 +49,18 @@ After updating:
    goes back to its first project, and meetings that only reached the second
    one are sent to the first, with their tasks. What a project has already
    is not sent again.
-2. **When that is done, look at the second project on the hub and delete it
-   there.** The app never deletes anything on the hub. Notes or edits that
-   were made in the second project are not moved.
+2. **When that is done, check on the hub that the first project has the
+   client's meetings, then delete the second one there.** The app never
+   deletes anything on the hub. Notes, edits and finished tasks in the second
+   project are not moved. If the client did not go back, for example because
+   its first project is paused or archived, keep the second.
 
 ## Fixed
 
 - **One project per client.** The hub lists only the 25 newest projects. An
   older one was taken for deleted. The app now asks the hub about the project
   itself, and looks a client up by name before it creates a project. When the
-  hub gives no clear answer, nothing is created and nothing is sent.
+  hub does not answer, nothing is sent. Without a clear answer, no project is
+  created.
 - **Attendees.** Someone the calendar could not look up is no longer listed
   with a long directory path instead of a name.
