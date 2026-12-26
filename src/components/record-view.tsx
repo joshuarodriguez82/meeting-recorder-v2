@@ -2619,6 +2619,7 @@ export function RecordView({
         meeting={briefMeeting}
         allSessions={allSessions}
         onOpenSession={(id) => onOpenSession(id)}
+        recording={recording}
         onUseForRecording={(m, c, p) => {
           // Mirror the behaviour of pickMeeting() but skip the auto-tag
           // round-trip — the modal already resolved client + project.

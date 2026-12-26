@@ -61,10 +61,13 @@ interface Props {
   // "Pin to record" hands off the resolved meeting + scope to the
   // recording form. Same effect as clicking Use on the tile.
   onUseForRecording: (meeting: Meeting, client: string, project: string) => void;
+  // The form belongs to the running recording then.
+  recording: boolean;
 }
 
 export function MeetingBriefModal({
   open, onOpenChange, meeting, allSessions, onOpenSession, onUseForRecording,
+  recording,
 }: Props) {
   const [brief, setBrief] = useState<string>("");
   const [loading, setLoading] = useState(false);
@@ -277,7 +280,7 @@ export function MeetingBriefModal({
             <Copy className="h-3.5 w-3.5 mr-1.5" />
             Copy
           </Button>
-          <Button size="sm" onClick={useForRecording} disabled={!meeting}>
+          <Button size="sm" onClick={useForRecording} disabled={!meeting || recording}>
             <Mic className="h-3.5 w-3.5 mr-1.5" />
             Use for recording
           </Button>
