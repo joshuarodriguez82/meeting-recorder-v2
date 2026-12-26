@@ -575,6 +575,15 @@ class RecordingService:
         """Allow an externally created session (e.g. loaded file) to be processed."""
         self._session = session
 
+    def use_settings(
+        self, settings: Settings,
+        profile_service: Optional[SpeakerProfileService],
+    ) -> None:
+        """Take over newly saved settings. The recorder itself stays: it
+        may still be finishing the last meeting."""
+        self._settings = settings
+        self._profile_service = profile_service
+
     def set_engines(
         self,
         transcription_engine: TranscriptionEngine,

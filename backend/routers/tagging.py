@@ -23,6 +23,7 @@ class BulkTagRequest(BaseModel):
 async def bulk_tag_sessions(req: BulkTagRequest):
     """Apply client and/or project tags to multiple sessions at once."""
     _auto_export_to_client = srv()._auto_export_to_client
+    _queue_hub_push = srv()._queue_hub_push
     svc = srv().svc
     svc.load_settings()
     updated = 0
@@ -42,6 +43,8 @@ async def bulk_tag_sessions(req: BulkTagRequest):
         # Without this the folder stays empty no matter how many meetings
         # you tag (2026-08-07 field report).
         _auto_export_to_client(session)
+        if req.client is not None:
+            _queue_hub_push(sid)
         updated += 1
     return {"updated": updated}
 

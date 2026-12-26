@@ -48,6 +48,18 @@ class PrepBriefFromMeetingRequest(BaseModel):
     user_context: str = ""
 
 
+async def _hub_notes(client: str, project: str, subject: str) -> str:
+    """What the Context Hub has about the client, as a part of the prior
+    notes. Enough for a brief by itself: a client can be known there
+    before the first meeting recorded here."""
+    from core.copilot_context import frame_hub_context
+    context = await asyncio.to_thread(
+        srv()._hub_context, client, project, subject or "")
+    return frame_hub_context(
+        context, max_chars=0,
+        heading="### Project context from AI Context Hub")
+
+
 @routes.post("/prep-brief/from-meeting")
 async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
     """Generate a meeting-specific prep brief for a calendar entry.
@@ -132,7 +144,8 @@ async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
         req.user_context,
     )
 
-    if not related and not doc_hits:
+    hub_notes = await _hub_notes(req.client, req.project, req.subject)
+    if not related and not doc_hits and not hub_notes:
         return {
             "markdown": (
                 "_No prior meetings with summaries are available yet. "
@@ -202,24 +215,8 @@ async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
             + "\n".join(commit_lines)
         )
 
-    hub_svc = getattr(svc, "hub_push_svc", None)
-    if hub_svc and (req.client or "").strip():
-        hub_ctx = await asyncio.to_thread(
-            hub_svc.pull_project_context,
-            req.client,
-            req.project or "",
-            query=req.subject or "",
-        )
-        if hub_ctx:
-            from core.copilot_context import frame_hub_context
-
-            parts.append(
-                frame_hub_context(
-                    hub_ctx,
-                    max_chars=0,
-                    heading="### Project context from AI Context Hub",
-                )
-            )
+    if hub_notes:
+        parts.append(hub_notes)
 
     prior_notes = "\n\n---\n\n".join(parts)
     if not prior_notes:
@@ -331,7 +328,8 @@ async def prep_brief(req: PrepBriefRequest):
         req.user_context,
     )
 
-    if not related and not doc_hits:
+    hub_notes = await _hub_notes(req.client, req.project, req.subject)
+    if not related and not doc_hits and not hub_notes:
         return {"brief": "No prior meetings with summaries found to brief from.",
                 "related_count": 0,
                 "referenced_documents": [],
@@ -349,6 +347,8 @@ async def prep_brief(req: PrepBriefRequest):
         if s.get("decisions"):
             block.append(f"**Decisions:**\n{s['decisions']}")
         parts.append("\n\n".join(block))
+    if hub_notes:
+        parts.append(hub_notes)
     prior_notes = "\n\n---\n\n".join(parts)
     if not prior_notes:
         prior_notes = "(No prior meetings with this client yet.)"

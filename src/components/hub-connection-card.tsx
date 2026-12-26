@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type HubConnection } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
+import { hubFormChanged, reasonOf } from "@/lib/hub-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,20 +29,6 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
  * left the fields looking saved when nothing was. A failure stays on
  * the card, not only in a toast that is gone in a few seconds.
  */
-// The backend's reason, without the "400: {"detail": ...}" wrapping a
-// plain error response arrives in.
-function reasonOf(e: unknown): string {
-  const msg = e instanceof Error ? e.message : String(e);
-  const m = msg.match(/^\d{3}: (\{[\s\S]*\})$/);
-  if (m) {
-    try {
-      const detail = (JSON.parse(m[1]) as { detail?: unknown }).detail;
-      if (typeof detail === "string" && detail) return detail;
-    } catch { /* not JSON: show it as it came */ }
-  }
-  return msg;
-}
-
 export function HubConnectionCard({ onRegisterSave }: {
   // Settings passes a setter; the card hands it a function that saves
   // pending changes and resolves to null (nothing to save), "ok", or
@@ -59,10 +46,10 @@ export function HubConnectionCard({ onRegisterSave }: {
     try {
       const c = await api.hubConnection();
       setConn(c);
-      if (c.connected) {
-        setHubUrl(c.hub_url || "");
-        setWorkspaceId(c.workspace_id || "");
-      }
+      // Empty when disconnected: an address left standing counted as a
+      // change, and every later Save Settings asked for a token.
+      setHubUrl(c.connected ? c.hub_url || "" : "");
+      setWorkspaceId(c.connected ? c.workspace_id || "" : "");
     } catch {
       setConn({ connected: false });
     }
@@ -74,9 +61,7 @@ export function HubConnectionCard({ onRegisterSave }: {
   const tokenSaved = connected && !!conn?.token_present;
   const canSave = !!hubUrl.trim() && (!!token.trim() || tokenSaved);
   // Anything typed that the backend does not hold yet.
-  const dirty = !!token.trim()
-    || hubUrl.trim().replace(/\/+$/, "") !== (connected ? conn?.hub_url || "" : "")
-    || workspaceId.trim() !== (connected ? conn?.workspace_id || "" : "");
+  const dirty = hubFormChanged({ hubUrl, token, workspaceId }, conn);
 
   // Resolves to "ok" or the reason it failed; never throws.
   const connect = async (): Promise<string> => {
@@ -109,18 +94,23 @@ export function HubConnectionCard({ onRegisterSave }: {
     if (result === "ok") toast.success("Context Hub connected");
     else {
       setError(result);
-      toast.error(`Context Hub not connected: ${result}`);
+      toast.error(connected
+        ? `Context Hub changes not saved: ${result}`
+        : `Context Hub not connected: ${result}`);
     }
   };
 
   // Save Settings saves this card when it has changes.
   const pending = useRef<() => Promise<string | null>>(async () => null);
-  pending.current = async () => {
-    if (!dirty || (!hubUrl.trim() && !token.trim() && !workspaceId.trim())) return null;
-    const result = await connect();
-    if (result !== "ok") setError(result);
-    return result;
-  };
+  useEffect(() => {
+    pending.current = async () => {
+      // The card's own button is at it already, and shows the outcome.
+      if (busy || !dirty) return null;
+      const result = await connect();
+      if (result !== "ok") setError(result);
+      return result;
+    };
+  });
   useEffect(() => {
     onRegisterSave?.(() => pending.current());
     return () => onRegisterSave?.(null);
@@ -276,12 +266,15 @@ export function HubConnectionCard({ onRegisterSave }: {
         {error ? (
           <p className="flex items-start gap-2 text-sm text-destructive" role="alert">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            Not connected: {error}
+            {connected ? "Changes not saved" : "Not connected"}: {error}
           </p>
         ) : !connected ? (
           <p className="text-xs text-muted-foreground">
             Not connected yet. Click Connect (or Save Settings) to connect;
             Send past meetings becomes available once it is.
+            {!!conn?.legacy_bindings && ` ${conn.legacy_bindings} client${
+              conn.legacy_bindings === 1 ? " is" : "s are"} still connected
+              one by one, as in version 2.90. Connecting here takes them over.`}
           </p>
         ) : dirty ? (
           <p className="text-xs text-muted-foreground">

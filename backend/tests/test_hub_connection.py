@@ -73,13 +73,23 @@ class StubHub:
         if name == "list_workspaces":
             return _rpc_ok(LIST_WORKSPACES)
         if name == "list_projects":
-            return _rpc_ok("\n".join(self.projects))
+            # The hub lists active projects only, unless asked for all.
+            return _rpc_ok("\n".join(
+                line for line in self.projects
+                if args.get("include_archived") or "(active)" in line))
         if name == "upsert_project":
             pid = f"P-{self.next_id}"
             self.next_id += 1
             self.projects.append(f"- **{pid}** {args['name']} (active)")
             return _rpc_ok("Project saved.")
+        if "project_id" in args and not any(
+                f"**{args['project_id']}**" in line for line in self.projects):
+            return _rpc_tool_error(f"Project {args['project_id']} not found")
         return _rpc_ok("Saved OK")
+
+    def delete_project(self, project_id):
+        self.projects = [
+            line for line in self.projects if f"**{project_id}**" not in line]
 
     def names(self):
         return [c[0] for c in self.calls]
@@ -195,22 +205,154 @@ def test_an_existing_project_with_the_client_name_is_used(svc, hub):
     assert record["project_id"] == "P-12"
 
 
-def test_a_project_the_hub_lost_is_looked_up_again(svc, hub):
+def test_a_project_deleted_on_the_hub_is_replaced_in_the_same_push(svc, hub):
     svc.connect(hub_url=HUB, token=TOKEN)
     svc.push_session(_sample_session("S1"))
+    hub.delete_project("P-41")
+    hub.calls.clear()
 
-    def gone(req, timeout=None):
-        return _rpc_tool_error("Project P-41 not found")
+    result = svc.push_session(_sample_session("S2"))
 
-    original = hps._open_url
-    hps._open_url = gone
-    try:
-        session = _sample_session("S2")
-        with pytest.raises(hps.HubPermanent):
-            svc.push_session(session)
-    finally:
-        hps._open_url = original
+    assert result["session_pushed"] and result["tasks_created"] == 1
+    assert [c["project_id"] for c in svc.connection_status()["clients"]] == ["P-42"]
+    # The new project has nothing of an earlier meeting either.
+    again = svc.push_session(_sample_session("S1"))
+    assert again["session_pushed"] and again["tasks_created"] == 1
+
+
+def test_a_meeting_the_hub_refuses_does_not_cost_the_client_its_project(
+        svc, hub, monkeypatch):
+    """A client bound to a project with another name. Looked up again by
+    the client's name after any refusal, it moved to a new, empty one."""
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc._remember_client_project("acme", "P-37", "Engagements")
+    real = StubHub.__call__
+
+    def refuse(self, req, timeout=None):
+        name = json.loads(req.data)["params"]["name"]
+        if name == "record_session":
+            return _rpc_tool_error("goal is too long")
+        return real(self, req, timeout)
+    monkeypatch.setattr(StubHub, "__call__", refuse)
+
+    with pytest.raises(hps.HubPermanent, match="too long"):
+        svc.push_session(_sample_session("S1"))
+    assert "upsert_project" not in hub.names()
+    assert svc.connection_status()["clients"][0]["project_id"] == "P-37"
+
+
+@pytest.mark.parametrize("status", ["paused", "archived"])
+def test_a_paused_or_archived_project_is_not_doubled(svc, hub, status):
+    hub.projects.append(f"- **P-7** Acme ({status})")
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_sample_session("S1"))
+    assert "upsert_project" not in hub.names()
+    assert svc.connection_status()["clients"][0]["project_id"] == "P-7"
+
+
+def test_an_active_project_is_preferred_to_an_archived_one():
+    assert _parse_projects(
+        "- **P-2** Acme (archived)\n- **P-9** Acme (paused)\n"
+        "- **P-5** Acme (active)")[0] == ("P-5", "Acme")
+
+
+# ── One client, one project ─────────────────────────────────────────
+
+def _push_as(svc, client, sid):
+    session = _sample_session(sid)
+    session.client = client
+    svc.push_session(session)
+    entry = hps._client_project(_data(svc)[CONNECTION_KEY], client.lower(), client)
+    return entry["projectId"]
+
+
+@pytest.mark.parametrize("one, other", [
+    ("Acme Corp", "Acme & Corp"), ("Globex/West", "Globex West"),
+    ("Zürich", "Z_rich"), ("北京", "東京")])
+def test_clients_with_similar_names_have_their_own_projects(
+        tmp_path, hub, one, other):
+    svc = HubPushService(tmp_path)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    assert _push_as(svc, one, "S1") != _push_as(svc, other, "S2")
+    assert svc.pull_project_context(one.lower()) == "Saved OK"
+    pulled = [c[1]["project_id"] for c in hub.calls if c[0] == "get_context"]
+    svc.pull_project_context(other.lower())
+    pulled += [c[1]["project_id"] for c in hub.calls if c[0] == "get_context"][1:]
+    assert len(set(pulled)) == 2, "neither reads what is kept for the other"
+
+
+def test_projects_kept_by_2_91_are_still_used_by_their_own_client(tmp_path, hub):
+    svc = HubPushService(tmp_path)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    hub.projects += ["- **P-8** Acme Corp (active)"]
+    data = _data(svc)
+    data[CONNECTION_KEY]["clientProjects"] = {
+        "acme_corp": {"projectId": "P-8", "projectName": "Acme Corp"},
+        "globex_west": {"projectId": "P-37", "projectName": "Engagements"}}
+    svc._write(data)
+    assert _push_as(svc, "Acme Corp", "S1") == "P-8"
+    assert _push_as(svc, "Globex West", "S2") == "P-37", "bound by hand"
+    assert _push_as(svc, "Acme & Corp", "S3") not in ("P-8", "P-37")
+
+
+def test_a_renamed_client_keeps_its_project(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_sample_session("S1"))
+    svc.client_renamed("Acme", "Acme Holding")
+    hub.calls.clear()
+
+    session = _sample_session("S1")
+    session.client = "Acme Holding"
+    assert svc.push_session(session)["skipped"] is True
+    assert hub.calls == []
+
+
+def test_a_client_merged_into_another_uses_its_project(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_sample_session("S1"))
+    globex = _push_as(svc, "Globex", "S2")
+    svc.client_renamed("Acme", "Globex")
+
+    session = _sample_session("S1")
+    session.client = "Globex"
+    assert svc.push_session(session)["session_pushed"] is True
+    assert [c["project_id"] for c in svc.connection_status()["clients"]] == [globex]
+
+
+def test_a_deleted_client_leaves_no_entry(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_sample_session("S1"))
+    svc.client_deleted("Acme")
     assert svc.connection_status()["clients"] == []
+
+
+def test_a_meeting_moved_to_another_client_is_sent_there(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    session = _sample_session("S1")
+    svc.push_session(session)
+    session.client = "Globex"
+    result = svc.push_session(session)
+    assert (result["session_pushed"], result["tasks_created"],
+            result["memories_created"]) == (True, 1, 1)
+    session.client = "Acme"
+    assert svc.push_session(session)["skipped"] is True, "Acme's has it already"
+
+
+@pytest.mark.parametrize("projects, expected", [
+    ({"rollout": "P-37", "phase 2": "P-37"}, "P-37"),
+    ({"rollout": "P-37", "phase 2": "P-4"}, None)])
+def test_project_bindings_of_2_90_give_the_client_its_project(
+        svc, hub, projects, expected):
+    svc._write({hps.scope_key("acme", project): {
+        "client": "acme", "project": project, "hubUrl": HUB,
+        "workspaceId": PERSONAL, "projectId": pid, "projectName": "Engagements",
+        "enabled": True, "broken": False,
+        "pushed_steps": {f"S-{project[:2]}": {"session": True, "tasks": []}},
+    } for project, pid in projects.items()})
+    status = svc.connect(hub_url=HUB, token=TOKEN)
+    assert [c["project_id"] for c in status["clients"]] == (
+        [expected] if expected else [])
+    assert len(_data(svc)[CONNECTION_KEY]["pushed_steps"]) == 2
 
 
 def test_meetings_pushed_by_2_90_bindings_are_not_sent_again(svc, hub, tmp_path):
@@ -271,3 +413,168 @@ def test_context_pull_reads_the_client_project(svc, hub):
     svc.pull_project_context("acme", "")
     ctx = next(c for c in hub.calls if c[0] == "get_context")[1]
     assert ctx == {"workspace_id": PERSONAL, "project_id": "P-12"}
+
+
+# ── Meetings and clients that move ───────────────────────────────────
+
+def _meeting(sid, client):
+    session = _sample_session()
+    session.session_id, session.client, session.project = sid, client, ""
+    return session
+
+
+def _as_2_91_left_it(svc, sent, projects):
+    """The bindings file as 2.91 wrote it: which meetings were sent, not
+    where to."""
+    data = _data(svc)
+    data[CONNECTION_KEY].update(
+        pushed_sessions=list(sent), pushed_items={}, pushed_steps={},
+        clientProjects={k: {"projectId": pid, "projectName": k}
+                        for k, pid in projects.items()})
+    svc._path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("globex_has_project", [True, False])
+def test_a_meeting_moved_after_the_update_reaches_its_new_client(
+        svc, hub, globex_has_project):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    projects = {"acme": "P-1"}
+    if globex_has_project:
+        projects["globex"] = "P-37"
+    _as_2_91_left_it(svc, ["S1", "S2"], projects)
+    assert svc.has_old_notes()
+    svc.place_old_notes({"S1": "Acme", "S2": "Acme"})
+    assert not svc.has_old_notes()
+    hub.calls.clear()
+
+    assert svc.push_session(_meeting("S1", "Acme"))["skipped"]
+    assert hub.calls == []
+    for sid in ("S1", "S2"):    # the second finds the project there already
+        assert svc.push_session(_meeting(sid, "Globex"))["session_pushed"]
+        assert svc.push_session(_meeting(sid, "Globex"), force=True)["skipped"]
+
+
+def test_notes_folded_in_from_2_90_know_their_project(svc, hub):
+    svc._path.write_text(json.dumps({"acme": {
+        "client": "acme", "project": "", "hubUrl": HUB,
+        "workspaceId": PERSONAL, "projectId": "P-37", "enabled": True,
+        "projectName": "Engagements", "pushed_sessions": ["S1"]}}))
+    svc.connect(hub_url=HUB, token=TOKEN)
+    assert svc.push_session(_meeting("S1", "Acme"))["skipped"]
+    assert svc.push_session(_meeting("S1", "Globex"))["session_pushed"]
+
+
+def test_a_new_client_with_a_renamed_ones_old_name_gets_its_own_project(
+        tmp_path, hub):
+    svc = HubPushService(tmp_path)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    svc.client_renamed("Acme", "Zorg")
+    svc.push_session(_meeting("S2", "Acme"))
+    svc.push_session(_meeting("S3", "Zorg"))
+
+    kept = _data(svc)[CONNECTION_KEY]["clientProjects"]
+    assert kept["zorg"]["projectId"] == "P-41"
+    assert kept["acme"] == {"projectId": "P-42", "projectName": "Acme (2)"}
+    assert [args["project_id"] for name, args, _ in hub.calls
+            if name == "record_session"] == ["P-41", "P-42", "P-41"]
+
+
+def test_deleting_a_client_leaves_another_on_the_shared_project(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, [], {"acme": "P-37", "globex": "P-37"})
+    data = _data(svc)       # one entry, as folding in 2.90's leaves it
+    for entry in data[CONNECTION_KEY]["clientProjects"].values():
+        entry["projectName"] = "Work"
+    svc._path.write_text(json.dumps(data))
+    svc.client_deleted("Acme")
+    assert list(_data(svc)[CONNECTION_KEY]["clientProjects"]) == ["globex"]
+
+
+@pytest.mark.parametrize("listing", [
+    ["- **P-1** Hub Notes (active)", "- **P-37** Acme (completed)"],
+    ["Something else entirely"], []])
+def test_an_unclear_project_list_does_not_mean_the_project_is_gone(
+        svc, hub, monkeypatch, listing):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, [], {"acme": "P-37"})
+    real = hub.__call__
+
+    def refuse(req, timeout=None):
+        params = json.loads(req.data)["params"]
+        if params["name"] != "use_tool":
+            return _rpc_tool_error("The hub refuses this")
+        hub.projects = listing
+        return real(req, timeout)
+    monkeypatch.setattr(hps, "_open_url", refuse)
+    with pytest.raises(hps.HubPermanent):
+        svc.push_session(_meeting("S1", "Acme"))
+    assert "upsert_project" not in hub.names()
+
+
+def test_nothing_is_sent_when_it_could_not_be_noted(svc, hub, monkeypatch):
+    svc.connect(hub_url=HUB, token=TOKEN)
+
+    def full(*_):
+        raise OSError("disk full")
+    monkeypatch.setattr(svc._ledger, "save", full)
+    with pytest.raises(hps.HubPermanent, match="could not note"):
+        svc.push_session(_meeting("S1", "Acme"))
+    assert "record_session" not in hub.names()
+
+
+def test_a_reply_that_never_ends_is_given_up(monkeypatch):
+    class Endless:
+        headers = {"Content-Type": "text/event-stream"}
+
+        def __iter__(self):
+            while True:
+                now[0] += 1
+                yield b": ping\n"
+    now = [0.0]
+    monkeypatch.setattr(hps.time, "monotonic", lambda: now[0])
+    with pytest.raises(TimeoutError):
+        hps._read_reply(Endless(), 1, 30)
+    assert now[0] < 40
+
+
+def test_reading_context_waits_only_briefly(svc, hub, monkeypatch):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, [], {"acme": "P-999"})
+    waits = []
+    real = hub.__call__
+
+    def noted(req, timeout=None):
+        waits.append(timeout)
+        return real(req, timeout)
+    monkeypatch.setattr(hps, "_open_url", noted)
+    assert svc.pull_project_context("Acme") == ""
+    assert len(waits) == 2 and max(waits) == hps._PULL_TIMEOUT_S
+
+
+def test_the_only_project_deleted_on_the_hub_is_made_again(svc, hub):
+    hub.projects.clear()
+    svc.connect(hub_url=HUB, token=TOKEN)
+    svc.push_session(_meeting("S1", "Acme"))
+    hub.delete_project("P-41")
+    for sid in ("S2", "S3"):
+        assert svc.push_session(_meeting(sid, "Acme"))["session_pushed"]
+    assert _data(svc)[CONNECTION_KEY]["clientProjects"]["acme"]["projectId"] == "P-42"
+
+
+def test_a_note_is_not_placed_where_the_client_is_unknown(svc, hub):
+    """No project is kept for the client, or it was renamed while the notes
+    were being placed. The meeting must not go to the same project twice."""
+    svc.connect(hub_url=HUB, token=TOKEN)
+    hub.projects.append("- **P-12** Acme (active)")
+    _as_2_91_left_it(svc, ["S1"], {})
+    svc.place_old_notes({"S1": "Acme"})
+    assert svc.push_session(_meeting("S1", "Acme"))["skipped"]
+
+
+def test_a_meeting_moved_away_and_back_is_not_sent_again(svc, hub):
+    svc.connect(hub_url=HUB, token=TOKEN)
+    _as_2_91_left_it(svc, ["S1"], {"acme": "P-1", "globex": "P-37"})
+    svc.place_old_notes({"S1": "Acme"})
+    assert svc.push_session(_meeting("S1", "Globex"))["session_pushed"]
+    assert svc.push_session(_meeting("S1", "Acme"))["skipped"]

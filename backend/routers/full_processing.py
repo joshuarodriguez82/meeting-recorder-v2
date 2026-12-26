@@ -230,6 +230,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             # handful of small text files and never the audio, so a
             # redundant enqueue is cheap and idempotent.
             _export_after_processing(session_id)
+            srv()._queue_hub_push(session_id)
             return {"ok": True, "stages": stages, "skipped": True}
 
         # THE FIRST CALL WARMS THE CACHE; THE REST READ IT.
@@ -324,6 +325,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
 
         # Single write with every successful field applied.
         await asyncio.to_thread(svc.session_svc.save, session)
+        srv()._queue_hub_push(session_id)
 
         # 6. Optional follow-up email drafts — only when requested explicitly.
         if req.follow_up_drafts:
@@ -393,13 +395,6 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         await asyncio.to_thread(
                             svc.engagement_svc.build_register,
                             fresh.client, fresh.project or "")
-                        hub_svc = getattr(svc, "hub_push_svc", None)
-                        hub_worker = getattr(svc, "hub_push_worker", None)
-                        if (hub_svc and hub_worker
-                                and await asyncio.to_thread(
-                                    hub_svc.should_push,
-                                    fresh.client, fresh.project or "")):
-                            hub_worker.enqueue(session_id)
                 except Exception as e:
                     logger.exception(f"process_full register refresh failed: {e}")
             asyncio.create_task(_do_register())

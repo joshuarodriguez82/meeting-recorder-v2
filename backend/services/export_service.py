@@ -58,13 +58,6 @@ class ExportService:
         write_text_atomic(path, content)
         return True
 
-    def _resolve_target_dir(self, override: Optional[str]) -> Path:
-        if override:
-            p = Path(override).expanduser()
-            p.mkdir(parents=True, exist_ok=True)
-            return p
-        return self._dir
-
     def export_all(
         self,
         session: Session,
@@ -91,52 +84,52 @@ class ExportService:
         worker could never retry the one artifact — the multi-hundred-MB
         WAV — the whole async design exists to protect. SameFileError is
         still swallowed (copying onto ourselves is a no-op, not a
-        failure). This method does NOT mutate shared instance state
-        beyond the try/finally `_dir` swap; the worker uses a dedicated
-        ExportService instance so that swap can't race request-path
-        exports.
+        failure).
+
+        Another folder is written by a service of its own. This one used
+        to be pointed at it for the time of the export, and a second
+        export meanwhile landed in that client's folder.
         """
+        if target_dir:
+            return ExportService(
+                str(Path(target_dir).expanduser())).export_all(
+                    session, copy_audio=copy_audio, strict=strict)
         out: List[str] = []
-        orig_dir = self._dir
-        try:
-            self._dir = self._resolve_target_dir(target_dir)
-            # Transcript is the one artifact we always export when available,
-            # because it's the only thing not reproducible from the audio.
-            if session.segments:
-                out.append(self.export_transcript(session))
-            if session.summary:
-                out.append(self.export_summary(session))
-            if session.action_items:
-                out.append(self.export_action_items(session))
-            if session.decisions:
-                out.append(self.export_decisions(session))
-            if session.requirements:
-                out.append(self.export_requirements(session))
-            followups = self.export_copilot_followups(session)
-            if followups:
-                out.append(followups)
-            slides = self.export_slide_notes(session)
-            if slides:
-                out.append(slides)
-            catch_up = self.export_catch_up(session)
-            if catch_up:
-                out.append(catch_up)
-            if copy_audio and session.audio_path and Path(session.audio_path).exists():
-                src = Path(session.audio_path)
-                dst = self._dir / f"{self._base_name(session)}{src.suffix.lower()}"
-                try:
-                    shutil.copy2(src, dst)
-                    out.append(str(dst))
-                except shutil.SameFileError as e:
-                    # target_dir == recordings_dir; copying onto ourselves
-                    # is a no-op, not a failure — safe to ignore.
-                    logger.warning(f"Audio copy skipped: {e}")
-                except OSError as e:
-                    logger.warning(f"Audio copy failed: {e}")
-                    if strict:
-                        raise
-        finally:
-            self._dir = orig_dir
+        # Transcript is the one artifact we always export when available,
+        # because it's the only thing not reproducible from the audio.
+        if session.segments:
+            out.append(self.export_transcript(session))
+        if session.summary:
+            out.append(self.export_summary(session))
+        if session.action_items:
+            out.append(self.export_action_items(session))
+        if session.decisions:
+            out.append(self.export_decisions(session))
+        if session.requirements:
+            out.append(self.export_requirements(session))
+        followups = self.export_copilot_followups(session)
+        if followups:
+            out.append(followups)
+        slides = self.export_slide_notes(session)
+        if slides:
+            out.append(slides)
+        catch_up = self.export_catch_up(session)
+        if catch_up:
+            out.append(catch_up)
+        if copy_audio and session.audio_path and Path(session.audio_path).exists():
+            src = Path(session.audio_path)
+            dst = self._dir / f"{self._base_name(session)}{src.suffix.lower()}"
+            try:
+                shutil.copy2(src, dst)
+                out.append(str(dst))
+            except shutil.SameFileError as e:
+                # target_dir == recordings_dir; copying onto ourselves
+                # is a no-op, not a failure — safe to ignore.
+                logger.warning(f"Audio copy skipped: {e}")
+            except OSError as e:
+                logger.warning(f"Audio copy failed: {e}")
+                if strict:
+                    raise
         return out
 
     def export_transcript(self, session: Session) -> str:

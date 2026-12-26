@@ -776,6 +776,13 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
 
       </>)}
 
+      {/* AI Context Hub: one connection for every client. Always there
+          and only hidden on the other tabs: taken away, it lost what had
+          been typed, and Save Settings saved nothing of it. */}
+      <div className={tab === "integrations" ? undefined : "hidden"}>
+        <HubConnectionCard onRegisterSave={registerHubSave} />
+      </div>
+
       {tab === "integrations" && (<>
       {/* Summary Templates */}
       <SummaryTemplatesCard />
@@ -808,9 +815,6 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
           </p>
         </CardContent>
       </Card>
-
-      {/* AI Context Hub: one connection for every client */}
-      <HubConnectionCard onRegisterSave={registerHubSave} />
 
       {/* Email */}
       <Card>

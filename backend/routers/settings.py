@@ -11,8 +11,10 @@ from pydantic import BaseModel
 
 from config.settings import not_one_line, without_quotes
 from routers import RouteTable, srv
+from services import hub_push_service, portal_push_service
 from services.portal_push_service import base_url_error as portal_url_error
 from utils.endpoint_guard import llm_base_url_error
+from utils.finalize_gate import finalize_running
 
 routes = RouteTable()
 
@@ -243,13 +245,9 @@ async def save_settings(payload: SettingsDTO):
     _reconcile_archive = srv()._reconcile_archive
     logger = srv().logger
     svc = srv().svc
-    # Refuse if a recording is in progress. save_settings re-instantiates
-    # the RecordingService inside load_settings(), which would orphan the
-    # active capture threads — they keep writing to temp WAVs but no one
-    # in the new service instance can finalize them on Stop, and the UI
-    # loses track of the recording entirely. Surfaced as 409 so the
-    # frontend can show "stop your recording first" instead of silently
-    # half-saving and wedging the session.
+    # Refuse if a recording is in progress: it reads the settings again
+    # when it is stopped, and with another recordings folder by then its
+    # audio and its session would end up in different places.
     if svc.recording_svc is not None and svc.recording_svc.is_recording:
         raise HTTPException(
             status_code=409,
@@ -318,6 +316,15 @@ async def save_settings(payload: SettingsDTO):
     prev_archive_dir = (
         (svc.settings.session_archive_dir or "").strip() if svc.settings else ""
     )
+
+    # The same goes for a meeting that is being finished or processed.
+    if (payload.recordings_dir != prev_recordings_dir
+            and (svc.is_processing or finalize_running())):
+        raise HTTPException(
+            status_code=409,
+            detail=("A meeting is still being processed. Change the "
+                    "recordings folder once it is done. Nothing was saved."),
+        )
 
     # The app cannot start without a recordings folder it can write to.
     # Saved first, one it can't left the app failing at every start, with
@@ -423,7 +430,8 @@ async def save_settings(payload: SettingsDTO):
         from pathlib import Path as _Path
         for _filename in (
             "client_configs.json", "summary_templates.json",
-            "owner_aliases.json",
+            "owner_aliases.json", hub_push_service.BINDINGS_FILENAME,
+            portal_push_service.BINDINGS_FILENAME,
         ):
             _old = _Path(prev_recordings_dir) / _filename
             _new = _Path(new_recordings_dir) / _filename
@@ -440,9 +448,7 @@ async def save_settings(payload: SettingsDTO):
                         f"failed: {_e}")
 
     # Force reload
-    svc.settings = None
-    svc.models_ready = False
-    svc.load_settings()
+    svc.reload_settings()
 
     # Toggle the auto-record loop to match the freshly-saved flag.
     try:

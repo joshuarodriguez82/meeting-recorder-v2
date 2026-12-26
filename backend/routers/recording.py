@@ -624,13 +624,12 @@ async def copilot_ask(req: CoPilotAskRequest):
     segments = rec.live_transcriber.recent_segments(last_seconds=3600.0)
     coach = svc.live_summarizer
     hub_ctx = ""
-    hub_svc = getattr(svc, "hub_push_svc", None)
-    if hub_svc and session is not None:
+    if session is not None:
         hub_ctx = await asyncio.to_thread(
-            hub_svc.pull_project_context,
+            srv()._hub_context,
             getattr(session, "client", "") or "",
             getattr(session, "project", "") or "",
-            query=question,
+            question,
         )
     try:
         answer = await coach.answer_question(
@@ -801,10 +800,12 @@ async def recording_recap():
             detail="Nothing has been transcribed yet — try again once "
                    "people have started talking.")
     from core.copilot_context import meeting_context
+    hub_ctx = await asyncio.to_thread(
+        srv()._hub_context, session.client, session.project)
     try:
         recap = await model.live_recap(
             segments,
-            meeting_context=meeting_context(session),
+            meeting_context=meeting_context(session, hub_context=hub_ctx),
             notes=session.notes or "")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Recap failed: {type(e).__name__}: {e}")
