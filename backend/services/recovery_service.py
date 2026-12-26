@@ -37,7 +37,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Union
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 from models.session import Session
 from services.session_service import SessionService
@@ -370,7 +370,10 @@ def recover_orphans(
                 "The backend restarted mid-finalize and the recovered "
                 "audio came out shorter than the raw capture implied — "
                 "kept the original capture on disk for manual recovery "
-                "instead of the truncated merge.")
+                "instead of the truncated merge.",
+                # Marked so when it was saved, with a promise to redo it.
+                # This was that second try.
+                states=("finalizing", "queued", "failed"))
             results.append({
                 "session_id": sid,
                 "status": "kept_source_duration_mismatch",
@@ -616,7 +619,8 @@ def _clear_stale_finalizing_marker(session_svc: SessionService, sid: str) -> Non
 
 
 def _mark_finalize_failed_if_stuck(
-    session_svc: SessionService, sid: str, reason: str
+    session_svc: SessionService, sid: str, reason: str,
+    states: Tuple[str, ...] = ("finalizing", "queued"),
 ) -> None:
     """If ``sid``'s persisted session is marked finalize_status ==
     "finalizing" OR "queued" (crashed while waiting behind another
@@ -637,8 +641,7 @@ def _mark_finalize_failed_if_stuck(
     recovery pass."""
     try:
         session = session_svc.load_full(sid)
-        if session is None or session.finalize_status not in (
-                "finalizing", "queued"):
+        if session is None or session.finalize_status not in states:
             return
         session.finalize_status = "failed"
         session.finalize_error = reason

@@ -82,7 +82,7 @@ edited or deleted on the hub are left as they are.
   characters. It is sent with a shorter title now, and the full text below it.
 - **A cut-off recording is not called ready.** If saving leaves only a part of
   the recording, the meeting says so, and the app puts it together again from
-  the raw audio when it next starts.
+  the raw audio when it next starts. Process it by hand after that.
 - **Calendar on the Mac.** Choosing "Add Events Only" no longer leaves the app
   waiting for an answer.
 

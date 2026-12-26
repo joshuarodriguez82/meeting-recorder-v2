@@ -170,3 +170,33 @@ def test_tripwire_keeps_temps_when_merge_truncates(
     # ... and the truncated merge + any stub JSON are gone.
     assert not (recordings_dir / "session_g1.wav").exists()
     assert not (recordings_dir / "session_g1.json").exists()
+
+
+def test_a_second_short_merge_stops_promising_another(
+        recordings_dir: Path, monkeypatch):
+    """Saving left a cut-off file and said the app would redo it at its
+    next start. When that comes out short as well, the meeting says so."""
+    import services.recovery_service as rs
+    from models.session import Session
+
+    write_sine_wav(recordings_dir / "_recording_g2.wav",
+                   duration_s=30.0, samplerate=48000)
+    store = SessionService(str(recordings_dir))
+    session = Session("g2")
+    session.finalize_status = "failed"
+    session.finalize_error = "It is put together again when the app next starts."
+    store.save(session)
+
+    def fake_merge(mic_wav_path, loopback_wav_path, output_wav_path,
+                   target_sr=16000, **kwargs):
+        sf.write(output_wav_path, np.zeros(target_sr, dtype=np.float32),
+                 target_sr, subtype="PCM_16")
+        return 1.0, False, None
+    monkeypatch.setattr(rs, "run_finalize_subprocess", fake_merge)
+    recover_orphans(str(recordings_dir), store,
+                    capture_dir=str(recordings_dir / "_unused_capture_isolation"))
+
+    after = store.load_full("g2")
+    assert after.finalize_status == "failed"
+    assert "manual recovery" in after.finalize_error
+    assert (recordings_dir / "_recording_g2.wav").exists()

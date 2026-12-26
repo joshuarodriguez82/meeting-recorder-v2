@@ -312,6 +312,18 @@ def test_a_lost_answer_to_a_correction_does_not_stop_the_next(
     assert record["done"] == ["Edited by hand"]
 
 
+def test_two_lost_answers_in_a_row_do_not_stop_corrections(
+        svc, keeping):  # noqa: F811
+    session = _sample_session()
+    _push_losing_the_answer(svc, keeping, session)
+    session.summary = "- Changed once"
+    _push_losing_the_answer(svc, keeping, session)
+    session.summary = "- Changed twice"
+    svc.push_session(session)
+    [record] = keeping.records
+    assert record["done"] == ["Changed twice"]
+
+
 def _by_hand(record):
     record.update(decisions=["Decided by hand"], version=record["version"] + 1)
 
@@ -476,7 +488,8 @@ def test_a_long_decision_fits_and_keeps_its_words(
     session = _sample_session()
     long = "Keep the old carrier for the toll-free numbers " * 4
     session.decisions_struct = [
-        Decision(title=long.strip(), decided="Yes"), Decision(title="", decided=long.strip())]
+        Decision(title=long.strip(), decided="Yes"), Decision(title="", decided=long.strip()),
+        Decision(title="", decided=long.strip(), rationale="It is cheaper")]
     svc.push_session(session)
     for sent in hub.named("save_memory"):
         assert len(sent["title"]) <= 120

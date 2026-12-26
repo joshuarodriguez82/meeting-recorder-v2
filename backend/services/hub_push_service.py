@@ -1773,7 +1773,8 @@ class HubPushService:
             limit, rest = ((_MAX_TITLE, "description") if key == "tasks"
                            else (_MAX_MEMORY_TITLE, "body"))
             whole, args["title"] = args["title"], _short_title(args["title"], limit)
-            if whole not in (args["title"], args.get(rest)):
+            if whole != args["title"] and not (
+                    args.get(rest) or "").startswith(whole):
                 args[rest] = "\n\n".join(t for t in (whole, args.get(rest)) if t)
             if "body" in args:
                 args["body"] = args["body"][:4000]
@@ -1878,6 +1879,8 @@ class HubPushService:
             "decisions": [], "open_questions": [], "attendees": [],
             **{k: v for k, v in session_args.items() if k in _CORRECTABLE}}
         sent["version"] = version
+        # It is there, also when the answer to the first sending was lost.
+        sent["session"] = sent["session"] or "listed"
         self._note_sending(target, sid, session_args, sent)
         try:
             self._call_mcp_tool(
