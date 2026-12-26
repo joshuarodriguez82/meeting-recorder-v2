@@ -42,6 +42,7 @@ from .formatting import (
     render_search_results,
     render_session_list,
     render_session_part,
+    same_client,
 )
 
 logger = logging.getLogger("meeting_recorder_mcp")
@@ -212,11 +213,14 @@ async def list_clients() -> str:
         # for the whole listing rather than per client.
         bindings = await _portal_bindings_safe(api)
         rows: List[Dict[str, Any]] = []
-        for name, cfg in sorted((configs or {}).items()):
+        for key, cfg in sorted((configs or {}).items()):
             cfg = cfg if isinstance(cfg, dict) else {}
+            # The key is the name in lower case. Meetings and documents
+            # carry the name itself, and older backends compare exactly.
+            name = cfg.get("display_name") or key
             row: Dict[str, Any] = {
                 "client": name,
-                "display_name": cfg.get("display_name") or name,
+                "display_name": name,
                 "export_folder": cfg.get("export_folder") or "",
                 "knowledge_folder": cfg.get("knowledge_folder") or "",
             }
@@ -269,10 +273,10 @@ async def list_meetings(
         api = _client_factory()
         rows = await api.list_sessions()
         # The backend has no filtered variant of GET /sessions, so
-        # filtering happens here. Exact match, matching how the backend
-        # filters semantic search.
+        # filtering happens here, by the rule the backend has for search.
         if client:
-            rows = [r for r in rows if (r.get("client") or "") == client]
+            rows = [r for r in rows
+                    if same_client(r.get("client") or "", client)]
         if project:
             rows = [r for r in rows if (r.get("project") or "") == project]
         total = len(rows)

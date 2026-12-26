@@ -168,6 +168,19 @@ def test_a_microphone_that_is_not_connected_can_be_retried(monkeypatch):
         server.svc.auto_record_skip_reason
 
 
+def test_the_window_is_told_which_meeting_is_recorded(monkeypatch):
+    """By its start as well: two can have the same name."""
+    d = _Devices(monkeypatch, inputs={"Mic": 1}, outputs={"Headset": 2})
+    monkeypatch.setattr(server.svc, "auto_record_subject", None)
+    monkeypatch.setattr(server.svc, "auto_record_start", None)
+    d.start()
+    meeting = {"subject": "Acme sync", "start": datetime(2026, 3, 2, 10),
+               "end": datetime(2026, 3, 2, 11)}
+    server._auto_record_start(meeting)
+    [shown] = server._serialize_meetings([{**_meeting(), **meeting}])
+    assert server.svc.auto_record_start == shown["start"]
+
+
 # ── a failed run is not a finished one ──────────────────────────────
 
 def _session(**kw):
@@ -181,7 +194,8 @@ def _session(**kw):
 def test_a_recording_that_could_not_be_saved_does_not_end_green(monkeypatch):
     bad = _session(finalize_status="failed", finalize_error="disk full")
     monkeypatch.setattr(server.svc, "recording_svc", SimpleNamespace(
-        stop_recording=lambda sid=None: bad))
+        stop_recording=lambda sid=None: bad,
+        session_saved=lambda sid: None))
     monkeypatch.setattr(server.svc, "session_svc", SimpleNamespace(
         save=lambda s: None))
     server._stop_recording_sync()

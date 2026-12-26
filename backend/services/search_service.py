@@ -61,6 +61,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from utils.client_names import same_client
 from utils.embedding_store import delete_payload, load_payload, save_payload
 from utils.logger import get_logger
 
@@ -240,14 +241,14 @@ class SearchService:
                     if project:
                         mask[i] = False
                         continue
-                    if client and (meta.get("client") or "") != client:
+                    if client and not same_client(meta.get("client"), client):
                         mask[i] = False
                     continue
                 sess = sess_lookup.get(meta["session_id"])
                 if not sess:
                     mask[i] = False
                     continue
-                if client and (sess.get("client") or "") != client:
+                if client and not same_client(sess.get("client"), client):
                     mask[i] = False
                     continue
                 if project and (sess.get("project") or "") != project:

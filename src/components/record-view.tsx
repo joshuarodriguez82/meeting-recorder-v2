@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { api, openExternal, openSystemSettings, type AudioDevice, type AudioSyncRisk, type Meeting, type MicProbe, type RecordingStatus, type SessionFull, type SessionSummary } from "@/lib/api";
 import { captureWarningTitle } from "@/lib/capture-warning";
 import { reselectByName } from "@/lib/audio-devices";
@@ -9,6 +9,9 @@ import {
   suppressWatchdogForNewRecording,
   useRecordingStatus,
 } from "@/lib/recording-status";
+import {
+  changedDetails, mergeDetails, type SessionDetails,
+} from "@/lib/session-details";
 import { toast } from "sonner";
 import {
   Calendar as CalendarIcon,
@@ -590,19 +593,13 @@ export function RecordView({
     return Array.from(new Set(scoped.map((s) => s.project).filter(Boolean))).sort();
   }, [allSessions, client]);
 
-  // Clear the project field when the client changes — keeping a project
-  // from a different customer around only invites mis-tagged sessions.
-  // Skip the effect on mount (no prior client) so we don't nuke a
-  // template restore down the line.
-  const prevClientRef = useRef<string | null>(null);
-  useEffect(() => {
-    const prev = prevClientRef.current;
-    prevClientRef.current = client;
-    if (prev === null) return;
-    if (prev === client) return;
-    if (project) setProject("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client]);
+  // A project belongs to its client: keeping it when the client changes
+  // only invites mis-tagged sessions.
+  const changeClient = (name: string) => {
+    if (name === client) return;
+    setClient(name);
+    setProject("");
+  };
 
   // Persist device selection by name whenever it changes.
   useEffect(() => {
@@ -855,23 +852,104 @@ export function RecordView({
     return () => { cancelled = true; };
   }, [recording, conferenceRoomMode, selectedMic, selectedOut]);
 
-  // Live-patch the active session when the user edits meeting name /
-  // client / project mid-recording. Debounced so we don't fire on
-  // every keystroke. Without this, a user discovering an auto-record
-  // in progress had to wait for it to stop before tagging the session.
+  // The details of the recording in progress, editable while it runs.
+  //
+  // The form can hold something else when a recording appears: what the
+  // last meeting left in it, or nothing at all when this view was just
+  // opened. So it takes the session's own details first, and only a field
+  // that was changed since is saved. Saving all of them wrote the last
+  // meeting's client over an auto-recorded one's.
+  const details: SessionDetails = {
+    display_name: meetingName, client, project, template,
+  };
+  const savedDetails = useRef<SessionDetails | null>(null);
+  // The calendar meeting the form was filled in for.
+  const pickedFor = useRef<{ subject: string; start: string } | null>(null);
+  // The client that was suggested for it, as against one the user chose.
+  const suggestedClient = useRef("");
+  // What Start sent. The poll reports the recording a moment later, and
+  // whatever is typed in between is an edit too.
+  const startedWith = useRef<SessionDetails | null>(null);
+  const showDetails = (d: SessionDetails) => {
+    setMeetingName(d.display_name);
+    setClient(d.client);
+    setProject(d.project);
+    setTemplate(d.template);
+  };
+  const saveEdits = async (sessionId: string, form: SessionDetails) => {
+    const saved = savedDetails.current;
+    const edits = saved && changedDetails(saved, form);
+    if (!edits) return;
+    await api.patchSession(sessionId, edits)
+      .then(() => {
+        // Nothing to note once another recording has taken over.
+        if (savedDetails.current === saved) {
+          savedDetails.current = { ...saved, ...edits };
+        }
+      })
+      .catch(() => { /* saved with the next change, or when it stops */ });
+  };
+  const saveDetails = useEffectEvent((sessionId: string) => {
+    void saveEdits(sessionId, details);
+  });
+  const beginDetails = useEffectEvent(() => {
+    savedDetails.current = startedWith.current ?? details;
+    startedWith.current = null;
+  });
+  const takeDetails = useEffectEvent((sessionId: string, stored: SessionDetails) => {
+    // The same meeting and not just the same name: a "Sync" can come twice
+    // a day.
+    const picked = pickedFor.current;
+    const prepared = !!picked
+      && picked.subject.trim().slice(0, 120) === recordingStatus?.auto_record_subject
+      // The browser's calendar and Outlook differ by up to a few minutes.
+      && Math.abs(Date.parse(picked.start)
+        - Date.parse(recordingStatus?.auto_record_start ?? "")) <= 5 * 60_000;
+    const merged = mergeDetails(savedDetails.current, details, stored, prepared);
+    savedDetails.current = stored;
+    showDetails(merged);
+    // At once: the form can hold these already, and then nothing changes
+    // that would save them.
+    void saveEdits(sessionId, merged);
+  });
+  const leaveDetails = useEffectEvent(() => {
+    if (activeSessionId) saveDetails(activeSessionId);
+  });
+  // The timer below is dropped when another screen is opened.
+  useEffect(() => () => leaveDetails(), []);
+  const endDetails = useEffectEvent((sessionId: string) => {
+    saveDetails(sessionId);
+    // The next meeting is another one. Its attendees and organiser name
+    // the speakers, so the last one's must not stay.
+    savedDetails.current = null;
+    pickedFor.current = null;
+    suggestedClient.current = "";
+    setMeetingName("");
+    setClient("");
+    setProject("");
+    setAttendees([]);
+    setOrganizer("");
+    setScheduledEndIso(null);
+  });
+  useEffect(() => {
+    if (!activeSessionId) return;
+    let current = true;
+    beginDetails();
+    api.getSessionFull(activeSessionId)
+      .then((s) => {
+        if (current) {
+          takeDetails(activeSessionId, {
+            display_name: s.display_name || "", client: s.client || "",
+            project: s.project || "", template: s.template || "General",
+          });
+        }
+      })
+      .catch(() => { /* what is changed from here on is still saved */ });
+    return () => { current = false; };
+  }, [activeSessionId]);
   useEffect(() => {
     if (!recording || !activeSessionId) return;
-    const t = setTimeout(() => {
-      api.patchSession(activeSessionId, {
-        display_name: meetingName || undefined,
-        client: client || undefined,
-        project: project || undefined,
-        template: template || undefined,
-      }).catch(() => {
-        // Best-effort — the next debounce or the post-stop save will
-        // cover any transient failure.
-      });
-    }, 600);
+    const t = setTimeout(() => saveDetails(activeSessionId), 600);
     return () => clearTimeout(t);
   }, [meetingName, client, project, template, activeSessionId, recording]);
 
@@ -928,6 +1006,7 @@ export function RecordView({
         // request failed but which the backend actually carried out.
         // The server said not-recording, so we clear. This is the ONLY
         // thing that clears recording state anywhere in the app.
+        if (activeSessionId) endDetails(activeSessionId);
         setActiveSessionId(null);
         // If the watchdog auto-stopped us, the last poll's warning is
         // what we want to surface as an explanatory toast — the user
@@ -949,13 +1028,24 @@ export function RecordView({
     }
 
     // Keep the captured session_id fresh in case we missed the rising
-    // edge (e.g. view mounted after recording was already in progress).
-    if (s.is_recording && s.session_id && !activeSessionId) {
+    // edge (e.g. view mounted after recording was already in progress),
+    // or one recording followed another between two polls. Without the
+    // second, an edit went to the meeting that was over.
+    if (s.is_recording && s.session_id && s.session_id !== activeSessionId) {
+      if (activeSessionId) {
+        endDetails(activeSessionId);
+        notifiedCodesRef.current = new Set();
+      }
       setActiveSessionId(s.session_id);
     }
   }, [recordingStatus, activeSessionId, onSessionsChanged]);
 
+  // One request at a time: a second click on Start or Stop while the
+  // first is on its way got an error for a recording that was fine.
+  const [switching, setSwitching] = useState(false);
   const start = async () => {
+    setSwitching(true);
+    startedWith.current = details;
     try {
       const res = await api.startRecording({
         mic_device_index: micIdx,
@@ -1011,12 +1101,24 @@ export function RecordView({
         }
       }
     } catch (e) {
+      startedWith.current = null;
       toast.error(`Start failed: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      setSwitching(false);
     }
   };
 
   const stop = async () => {
+    setSwitching(true);
     try {
+      // What was typed just now, before it stops. Stopping doesn't wait
+      // long for it.
+      if (activeSessionId) {
+        await Promise.race([
+          saveEdits(activeSessionId, details),
+          new Promise((done) => setTimeout(done, 1500)),
+        ]);
+      }
       const res = await api.stopRecording();
       // Deliberately no setRecording(false) / setRecordingActive(false)
       // here. Field report 2026-08-11: local optimism on stop is what
@@ -1078,6 +1180,8 @@ export function RecordView({
         duration: 10000,
       });
       refreshRecordingStatus();
+    } finally {
+      setSwitching(false);
     }
   };
 
@@ -1315,13 +1419,14 @@ export function RecordView({
   // 30 seconds so bouncing focus doesn't thrash Outlook COM. The actual
   // fetch + state update lives in the parent (page.tsx) so nav switches
   // don't drop the list.
+  const refreshCalendar = useEffectEvent(() => onRefreshCalendar(true));
   useEffect(() => {
     let lastRefreshed = Date.now();
     const onFocus = () => {
       const now = Date.now();
       if (now - lastRefreshed < 30_000) return;
       lastRefreshed = now;
-      onRefreshCalendar(true);
+      refreshCalendar();
       // Also re-pull the blocklist so a pattern the user just added in
       // Settings (a separate view) is reflected on the meeting tiles
       // when they tab back to Record. Cheap, no COM call.
@@ -1334,11 +1439,12 @@ export function RecordView({
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [onRefreshCalendar]);
+  }, []);
 
-  const useMeeting = (m: Meeting) => {
+  const pickMeeting = (m: Meeting) => {
     const date = new Date(m.start).toISOString().slice(0, 10);
     setMeetingName(`${m.subject} - ${date}`);
+    pickedFor.current = m;
     setAttendees(m.attendees || []);
     // The invite's organiser, carried onto the session at start so the
     // speaker roster has a full name to resolve a heard first name
@@ -1357,9 +1463,12 @@ export function RecordView({
     // tagging history. Intentionally no config — it just learns from
     // whatever you've already tagged. If you tag two meetings with
     // @acme.com attendees to "Acme", the third one auto-fills.
-    const suggestion = suggestClientFromAttendees(m.attendees || [], allSessions, client);
-    if (suggestion && suggestion !== client) {
-      setClient(suggestion);
+    // One suggested for the meeting picked before this one does not count.
+    const chosen = client === suggestedClient.current ? "" : client;
+    const suggestion = suggestClientFromAttendees(m.attendees || [], allSessions, chosen);
+    suggestedClient.current = suggestion ?? "";
+    changeClient(suggestion ?? chosen);
+    if (suggestion) {
       toast.info(`Meeting loaded: ${m.subject}`, {
         description: `Auto-tagged client: ${suggestion}`,
       });
@@ -1437,7 +1546,7 @@ export function RecordView({
             )}
             Recap
           </Button>
-          <Button variant="destructive" size="sm" onClick={stop}>
+          <Button variant="destructive" size="sm" onClick={stop} disabled={switching}>
             <Square className="h-3.5 w-3.5 mr-2" />
             Stop
           </Button>
@@ -1690,7 +1799,10 @@ export function RecordView({
                 id="client-input"
                 list="clients-list"
                 value={client}
-                onChange={(e) => setClient(e.target.value)}
+                onChange={(e) => {
+                  suggestedClient.current = "";
+                  changeClient(e.target.value);
+                }}
                 placeholder="Type new or pick existing"
                 autoComplete="off"
               />
@@ -1970,7 +2082,7 @@ export function RecordView({
           // meant pt-4 silently won). Tightened to a slim action band so
           // Start Recording stops sitting alone in a tall empty strip.
           <div className="mt-1 flex justify-end border-t border-border/50 px-4 pt-3">
-            <Button size="lg" onClick={start} className="bg-red-600 hover:bg-red-700 text-white px-7 h-10">
+            <Button size="lg" onClick={start} disabled={switching} className="bg-red-600 hover:bg-red-700 text-white px-7 h-10">
               <Play className="h-4 w-4 mr-2 fill-current" />
               Start Recording
             </Button>
@@ -2240,7 +2352,7 @@ export function RecordView({
                                 : "No auto"}
                           </Button>
                           )}
-                          <Button size="sm" variant="outline" onClick={() => useMeeting(m)} disabled={recording}>
+                          <Button size="sm" variant="outline" onClick={() => pickMeeting(m)} disabled={recording}>
                             Use
                           </Button>
                         </>
@@ -2447,7 +2559,7 @@ export function RecordView({
                 && (captureDiag.responseKeyNames as string[]).length > 0 && (
                 <div className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
                   <span className="font-medium">
-                    Outlook's responses used field names this version can't
+                    Outlook&apos;s responses used field names this version can&apos;t
                     parse yet:
                   </span>{" "}
                   <code className="break-all">
@@ -2456,7 +2568,7 @@ export function RecordView({
                   {captureDiag?.responsesContainJoinShapedUrl === true && (
                     <span>
                       {" "}— and a join-shaped URL IS present in those
-                      responses, so this list is exactly what's needed to
+                      responses, so this list is exactly what&apos;s needed to
                       finish the job.
                     </span>
                   )}
@@ -2508,18 +2620,21 @@ export function RecordView({
         allSessions={allSessions}
         onOpenSession={(id) => onOpenSession(id)}
         onUseForRecording={(m, c, p) => {
-          // Mirror the behaviour of useMeeting() but skip the auto-tag
+          // Mirror the behaviour of pickMeeting() but skip the auto-tag
           // round-trip — the modal already resolved client + project.
           const date = new Date(m.start).toISOString().slice(0, 10);
           setMeetingName(`${m.subject} - ${date}`);
+          pickedFor.current = m;
           setAttendees(m.attendees || []);
-          // Same organiser hand-off as useMeeting(). This modal's
+          // Same organiser hand-off as pickMeeting(). This modal's
           // "Use for recording" is the other way a calendar meeting
           // reaches the form, so leaving it out here would silently
           // drop the roster's lead name for anyone who briefs first.
           setOrganizer(m.organizer || "");
           setScheduledEndIso(m.end || null);
-          if (c) setClient(c);
+          const chosen = client === suggestedClient.current ? "" : client;
+          suggestedClient.current = c && c !== chosen ? c : "";
+          changeClient(c || chosen);
           if (p) setProject(p);
         }}
       />

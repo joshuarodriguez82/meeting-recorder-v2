@@ -91,7 +91,7 @@ def test_the_start_stub_survives_a_short_lock(tmp_path, monkeypatch, naps):
         settings=SimpleNamespace(recordings_dir=str(tmp_path)))
     _failing(monkeypatch, 1, errno.EACCES)
 
-    svc.save_session_stub(Session(session_id="L2"))
+    svc._write_session_stub(Session(session_id="L2"))
 
     saved = json.loads((tmp_path / "session_L2.json").read_text())
     assert saved["session_id"] == "L2"

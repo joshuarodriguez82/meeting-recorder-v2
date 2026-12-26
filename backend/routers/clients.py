@@ -11,6 +11,7 @@ from services.client_config_service import ClientConfig
 from services import document_service
 
 from routers import RouteTable, srv
+from utils.client_names import same_client
 
 routes = RouteTable()
 
@@ -375,7 +376,7 @@ async def get_client_knowledge_status(client_name: str):
                         payload = _json.loads(f.read_text(encoding="utf-8"))
                     except (OSError, ValueError):
                         continue
-                    if (payload.get("client") or "") != client_name:
+                    if not same_client(payload.get("client"), client_name):
                         continue
                     indexed_docs += 1
                     total_chunks += len(payload.get("chunks") or [])

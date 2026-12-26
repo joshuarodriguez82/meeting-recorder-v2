@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { api, type Meeting } from "@/lib/api";
 import { toast } from "sonner";
 
@@ -62,6 +62,9 @@ async function bringAppForward(): Promise<void> {
 export function CalendarMonitor({ enabled, minutesBefore, onStart }: Props) {
   const notified = useRef<Set<string>>(new Set());
   const dismissed = useRef<Set<string>>(new Set());
+  // Not a dependency below: a new function from the parent started both
+  // timers over, and with one every second neither ever went off.
+  const startMeeting = useEffectEvent((m: Meeting) => onStart(m));
 
   useEffect(() => {
     if (!enabled || minutesBefore <= 0) return;
@@ -108,7 +111,7 @@ export function CalendarMonitor({ enabled, minutesBefore, onStart }: Props) {
               duration: 60000,
               action: {
                 label: "Start Recording",
-                onClick: () => { bringAppForward(); onStart(m); },
+                onClick: () => { bringAppForward(); startMeeting(m); },
               },
               cancel: {
                 label: "Dismiss",
@@ -129,7 +132,7 @@ export function CalendarMonitor({ enabled, minutesBefore, onStart }: Props) {
     const firstCheck = setTimeout(check, 10000);
     const id = setInterval(check, 30000);
     return () => { clearTimeout(firstCheck); clearInterval(id); };
-  }, [enabled, minutesBefore, onStart]);
+  }, [enabled, minutesBefore]);
 
   return null;
 }

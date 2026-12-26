@@ -98,9 +98,9 @@ def _install_process_session_stubs(monkeypatch, *, raise_error=None):
         seen["busy_during_call"] = server.svc.is_processing
         if raise_error is not None:
             raise raise_error
-        return SimpleNamespace(
-            session_id="S1", segments=[1, 2, 3], speakers={"a": 1},
-        )
+        # The session it was given, as the real one does.
+        session.segments, session.speakers = [1, 2, 3], {"a": 1}
+        return session
 
     monkeypatch.setattr(
         server.svc, "recording_svc",
@@ -212,7 +212,8 @@ def test_overlapping_process_session_and_stop_dont_clear_indicator_early(monkeyp
     async def fake_process_session_blocking(session):
         seen["busy_during_call"] = server.svc.is_processing
         await release_process.wait()
-        return SimpleNamespace(session_id="S1", segments=[1], speakers={})
+        session.segments, session.speakers = [1], {}
+        return session
 
     monkeypatch.setattr(
         server.svc, "recording_svc",
@@ -220,6 +221,7 @@ def test_overlapping_process_session_and_stop_dont_clear_indicator_early(monkeyp
             process_session=fake_process_session_blocking,
             stop_recording=lambda expected_session_id=None:
                 SimpleNamespace(session_id="S2"),
+            session_saved=lambda session_id: None,
             # /process's still-recording guard (the 409) reads these
             # before the pipeline call; the stub models the interface.
             is_recording=False, current_session=None,

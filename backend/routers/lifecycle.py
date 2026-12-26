@@ -58,7 +58,7 @@ async def startup():
     # PARENT-PID WATCHDOG — first thing after settings. If our Tauri
     # shell dies, we exit within ~5 seconds.
     try:
-        asyncio.create_task(_parent_pid_watchdog())
+        srv()._in_background(_parent_pid_watchdog())
     except Exception as e:
         logger.error(f"Could not start parent-PID watchdog: {e}")
 
@@ -67,13 +67,13 @@ async def startup():
     # whose UI has crashed) records forever because nothing evaluates
     # the auto-stop conditions.
     try:
-        asyncio.create_task(_watchdog_loop())
+        srv()._in_background(_watchdog_loop())
     except Exception as e:
         logger.error(f"Could not start recording watchdog loop: {e}")
 
     # Co-Pilot ticks from here, whichever tab is open.
     try:
-        asyncio.create_task(_copilot_runner.run_forever())
+        srv()._in_background(_copilot_runner.run_forever())
     except Exception as e:
         logger.error(f"Could not start the Co-Pilot loop: {e}")
 
@@ -105,7 +105,7 @@ async def startup():
             logger.warning(f"Startup archive reconcile failed: {e}")
 
     try:
-        asyncio.create_task(_startup_reconcile())
+        srv()._in_background(_startup_reconcile())
     except Exception as e:
         logger.warning(f"Startup reconcile bootstrap failed: {e}")
 
@@ -114,7 +114,7 @@ async def startup():
     # real. Independent of settings success above — it reads config
     # fresh each cycle and no-ops while disabled.
     try:
-        asyncio.create_task(_retention_loop())
+        srv()._in_background(_retention_loop())
     except Exception as e:
         logger.warning(f"Auto-retention bootstrap failed: {e}")
 
@@ -122,14 +122,14 @@ async def startup():
     # driven) so briefs are ready even if the Record view isn't open.
     # No-ops while the setting is off.
     try:
-        asyncio.create_task(_auto_prep_brief_loop())
+        srv()._in_background(_auto_prep_brief_loop())
         # Keeps Knowledge Folders indexed without anyone
         # remembering to click Reindex — see _auto_index_loop.
-        asyncio.create_task(_auto_index_loop())
+        srv()._in_background(_auto_index_loop())
         # Makes "a missed trigger is a delay, never a permanent hole"
         # actually true, by running reconciliation on a schedule instead
         # of only at startup and on demand — see _sweep_recent_exports.
-        asyncio.create_task(_export_sweep_loop())
+        srv()._in_background(_export_sweep_loop())
     except Exception as e:
         logger.warning(f"Auto prep-brief bootstrap failed: {e}")
 

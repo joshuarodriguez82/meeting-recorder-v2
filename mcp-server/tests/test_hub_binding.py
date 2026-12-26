@@ -9,6 +9,8 @@ from meeting_recorder_mcp import server as mcp_server
 from meeting_recorder_mcp.client import MeetingRecorderClient
 from meeting_recorder_mcp.discovery import BackendLocation
 from meeting_recorder_mcp.formatting import render_hub_binding
+from tests import stub_backend
+from tests.conftest import make_client
 
 # Copied from HubPushService.bindings_with_token_state() output shape.
 SAMPLE_BINDINGS = {
@@ -98,3 +100,26 @@ def test_render_hub_binding_through_the_settings_connection():
 
     fresh = render_hub_binding(SAMPLE_CONNECTION, "Globex")
     assert "created on the client's first pushed meeting" in fresh
+
+
+def test_a_client_of_several_words_finds_its_hub_project():
+    out = render_hub_binding(stub_backend.HUB_BINDINGS, "Zorg  & Co.")
+    assert "projectId: P-42" in out
+
+
+def test_what_is_switched_off_or_not_asked_for_is_said():
+    off = {"@connection": {
+        **stub_backend.HUB_BINDINGS["@connection"], "enabled": False}}
+    assert "switched off" in render_hub_binding(off, "ACME")
+    scoped = {k: {**v, "enabled": False} for k, v in SAMPLE_BINDINGS.items()}
+    assert "switched off" in render_hub_binding(scoped, "Acme")
+    assert "client is needed" in render_hub_binding(SAMPLE_CONNECTION, " ")
+
+
+async def test_meetings_are_found_however_the_client_is_written():
+    mcp_server.set_client_factory(lambda: make_client())
+    try:
+        assert "ACME — Discovery Call" in await mcp_server.list_meetings(
+            client="acme")
+    finally:
+        mcp_server.set_client_factory(mcp_server.MeetingRecorderClient)

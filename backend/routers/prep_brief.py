@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from services.prep_brief_context import MAX_CONTEXT_SESSIONS as _PREP_MAX_SESSIONS, MAX_FALLBACK_SESSIONS as _PREP_MAX_FALLBACK_SESSIONS, format_document_context as _prep_format_documents, referenced_documents as _prep_referenced_documents, retrieve_for_brief as _prep_retrieve_documents
 
 from routers import RouteTable, srv
+from utils.client_names import same_client
 
 routes = RouteTable()
 
@@ -102,7 +103,7 @@ async def prep_brief_from_meeting(req: PrepBriefFromMeetingRequest):
     for s in sessions:
         if not s.get("has_summary") and not s.get("has_transcript"):
             continue
-        if req.client and (s.get("client") or "") != req.client:
+        if req.client and not same_client(s.get("client"), req.client):
             continue
         if req.project and (s.get("project") or "") != req.project:
             continue

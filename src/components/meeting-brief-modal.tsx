@@ -390,9 +390,7 @@ function BriefBody({
 
   const parts: React.ReactNode[] = [];
   let lastIdx = 0;
-  let match: RegExpExecArray | null;
-  CITATION_RE.lastIndex = 0;
-  while ((match = CITATION_RE.exec(markdown)) !== null) {
+  for (const match of markdown.matchAll(CITATION_RE)) {
     const docName = match[1];
     const sid = match[2];
     // `[DOC: …]` is unambiguous syntax the prompt asks for explicitly,

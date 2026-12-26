@@ -102,7 +102,7 @@ export function GpuAccelerationCard() {
       setStatus(s);
       // If there's a task running, keep polling so the user sees progress.
       if (s.task.running) {
-        setInstalling(s.task.phase === "installing" ? "running" : null);
+        setInstalling("running");
       } else {
         // Task finished. If it completed successfully and current !=
         // what we asked for, we're in "restart required" land.

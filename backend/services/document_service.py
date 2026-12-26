@@ -74,6 +74,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from core.embeddings import MODEL_ID
+from utils.client_names import same_client
 from utils.embedding_store import delete_payload, save_payload
 from utils.logger import get_logger
 
@@ -1245,7 +1246,7 @@ def remove_stale(folder, client: str, recordings_dir) -> int:
         except (OSError, ValueError) as e:
             logger.warning(f"Could not read {json_path.name}: {e}")
             continue
-        if (payload.get("client") or "") != client:
+        if not same_client(payload.get("client"), client):
             continue
         doc_path_str = payload.get("doc_path") or ""
         if doc_path_str and Path(doc_path_str).exists():

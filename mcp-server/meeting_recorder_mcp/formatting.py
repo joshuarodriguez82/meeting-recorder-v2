@@ -303,8 +303,8 @@ def render_session_list(
     if not rows:
         return (
             f"No sessions matched{scope}. This is an empty result, not an "
-            f"error — the backend answered normally. Filters are matched "
-            f"exactly; use list_clients to see the exact client names."
+            f"error — the backend answered normally. A project filter "
+            f"is matched exactly; list_clients has the client names."
         )
 
     header = f"{len(rows)} session(s){scope}, newest first"
@@ -579,6 +579,15 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", (text or "").strip().lower())
 
 
+def same_client(a: str, b: str) -> bool:
+    """Whether two spellings name one client, as the backend sees it."""
+    return _client_key(a) == _client_key(b)
+
+
+def _client_key(name: str) -> str:
+    return " ".join((name or "").split()).casefold()
+
+
 def portal_ids_for(bindings: Dict[str, Any], client: str,
                    project: str = "") -> Dict[str, Any]:
     """Resolve the portal identity for a client (+ optional project).
@@ -729,6 +738,9 @@ def render_hub_binding(
 ) -> str:
     """Render AI Context Hub binding(s) for a recorder client/project scope."""
     c = _slug(client)
+    if not c.strip("_"):
+        return ("A client is needed. list_clients has their names. This is "
+                "not a failure to read.")
     scopes = {
         k: e for k, e in sorted(bindings.items())
         if isinstance(e, dict) and (k == c or k.startswith(f"{c}__"))
@@ -746,7 +758,9 @@ def render_hub_binding(
     if isinstance(conn, dict):
         # One connection in Settings serves every client; each client's
         # meetings go to the hub project named after the client.
-        mapped = (conn.get("clientProjects") or {}).get(c) or {}
+        # Kept by the client's name; up to 2.91 by its scope slug.
+        kept = conn.get("clientProjects") or {}
+        mapped = kept.get(_client_key(client)) or kept.get(c) or {}
         proj_id = mapped.get("projectId") or (
             "(none yet: created on the client's first pushed meeting)")
         lines = [
@@ -759,6 +773,9 @@ def render_hub_binding(
         if mapped.get("projectName"):
             lines.append(f"- projectName: {mapped['projectName']}")
         lines.append(f"- hubUrl: {conn.get('hubUrl') or '(none)'}")
+        if conn.get("enabled") is False:
+            lines.append("- WARNING: the connection is switched off; nothing "
+                         "is sent.")
         if conn.get("broken"):
             lines.append(
                 f"- WARNING: the connection is marked broken "
@@ -789,6 +806,9 @@ def render_hub_binding(
         lines.append(f"    workspaceId: {ws_id}")
         lines.append(f"    projectId: {proj_id}")
         lines.append(f"    hubUrl: {hub_url}")
+        if e.get("enabled") is False:
+            lines.append("    WARNING: this binding is switched off; nothing "
+                         "is sent.")
         if e.get("broken"):
             lines.append(
                 f"    WARNING: binding is marked broken ({e.get('broken_reason') or 'token rejected'})."

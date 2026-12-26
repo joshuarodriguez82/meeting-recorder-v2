@@ -75,6 +75,7 @@ export function PrepBriefView({ sessions, meetings = [] }: Props) {
   // currently happening). Match the same qualifying logic the Record
   // view uses for the calendar tiles.
   const upcomingMeetings = useMemo(() => {
+    // eslint-disable-next-line react-hooks/purity -- the list is made again whenever the meetings are, which is often enough
     const now = Date.now();
     return meetings.filter((m) => {
       try {

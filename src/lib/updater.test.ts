@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@/lib/api", () => ({ openExternal }));
 
 import RELEASE from "../../src-tauri/src/fixtures/latest_release.json";
-import { downloadUpdate } from "./updater";
+import { compareVersions, downloadUpdate } from "./updater";
 
 const release = {
   url: "https://github.com/joshuarodriguez82/meeting-recorder-v2/releases/tag/v2.91.1",
@@ -28,6 +28,19 @@ beforeEach(() => {
   invoke.mockReset();
   openExternal.mockReset();
   vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Windows NT 10.0)" });
+});
+
+it("orders versions, a pre-release before its release", () => {
+  // semver.org's own example, then the ones this app has had.
+  const order = [
+    "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+    "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0",
+    "v2.9.0", "2.10.0", "v2.91.1", "3.0.0-rc.1", "3.0.0",
+  ];
+  order.forEach((a, i) => order.forEach((b, j) => {
+    expect(compareVersions(a, b), `${a} against ${b}`).toBe(Math.sign(i - j));
+  }));
+  expect(compareVersions("v2.4", "2.4.0")).toBe(0);
 });
 
 describe("downloading an update on Windows", () => {

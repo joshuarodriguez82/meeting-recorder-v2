@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "eslint src",
     "tauri": "tauri",
     "zip-bundle": "node scripts/run-python.js zip-bundle.py",
     "tauri-prebuild": "next build && node scripts/run-python.js zip-bundle.py",

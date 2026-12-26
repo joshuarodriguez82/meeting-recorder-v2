@@ -36,6 +36,7 @@ class GpuInstallRequest(BaseModel):
 async def gpu_install(req: GpuInstallRequest):
     _gpu_task_state = srv()._gpu_task_state
     _run_pip_install = srv()._run_pip_install
+    _lock = srv()._GPU_TASK_LOCK
     if _gpu_task_state["running"]:
         raise HTTPException(status_code=409, detail="A GPU install is already running")
 
@@ -95,16 +96,33 @@ async def gpu_install(req: GpuInstallRequest):
             detail=f"Unknown backend '{req.backend}'. Use cpu or cuda.",
         )
 
+    # Said here and not in the thread: two clicks in a row both found
+    # nothing running, and two installs wrote to the same packages.
+    with _lock:
+        if _gpu_task_state["running"]:
+            raise HTTPException(status_code=409, detail="A GPU install is already running")
+        _gpu_task_state["running"] = True
+
     def _do():
-        _run_pip_install(args)
-        if post and _gpu_task_state["phase"] == "complete":
-            try:
-                subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
-                    [sys.executable, "-m", "pip", *post],
-                    capture_output=True, timeout=60,
-                    creationflags=0x08000000 if os.name == "nt" else 0,
-                )
-            except Exception:  # nosec B110 - best-effort post-install step; failure must not crash the worker thread
-                pass
+        try:
+            _run_pip_install(args)
+            if post and _gpu_task_state["phase"] == "complete":
+                # Not complete yet: the screen says to restart the app then.
+                done = _gpu_task_state["message"]
+                _gpu_task_state.update(
+                    phase="installing", message="Finishing up...")
+                try:
+                    subprocess.run(  # nosec B603 - fixed argv: this interpreter + pip; no shell, no user input
+                        [sys.executable, "-m", "pip", *post],
+                        capture_output=True, timeout=60,
+                        creationflags=0x08000000 if os.name == "nt" else 0,
+                    )
+                finally:
+                    _gpu_task_state.update(phase="complete", message=done)
+        except Exception:  # nosec B110 - best-effort post-install step; failure must not crash the worker thread
+            pass
+        finally:
+            # Only now: both steps change the same packages.
+            _gpu_task_state["running"] = False
     threading.Thread(target=_do, daemon=True).start()
     return {"ok": True, "backend": backend_id}

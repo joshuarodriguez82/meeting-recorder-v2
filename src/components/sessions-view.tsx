@@ -560,6 +560,7 @@ export function SessionsView({ sessions, onReload, onOpenSession }: Props) {
   // it happened, which can be days back — newest-first alone put a
   // fresh import far down the list, where it looked like it never
   // arrived (field log 2026-10-02).
+  // eslint-disable-next-line react-hooks/purity -- only compared with a day
   const nowMs = Date.now();
   const justImported = (s: SessionSummary) =>
     !!s.imported_at && nowMs - Date.parse(s.imported_at) < 24 * 3600 * 1000;

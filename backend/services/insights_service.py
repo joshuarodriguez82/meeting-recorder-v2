@@ -49,6 +49,7 @@ from collections import Counter
 from typing import Dict, List, Optional, Tuple
 
 from services.item_status_service import compute_item_hash
+from utils.client_names import same_client
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -187,7 +188,7 @@ class InsightsService:
             started = _parse_iso(s.get("started_at"))
             if not _in_window(started, since, until):
                 continue
-            if client and (s.get("client") or "") != client:
+            if client and not same_client(s.get("client"), client):
                 continue
             in_scope.append({**s, "_started": started})
 
@@ -342,7 +343,7 @@ class InsightsService:
         # ── Decisions un-implemented ──────────────────────────────────
         un_implemented_decisions: List[dict] = []
         for s in all_sessions:
-            if client and (s.get("client") or "") != client:
+            if client and not same_client(s.get("client"), client):
                 continue
             started = _parse_iso(s.get("started_at"))
             if not started or started >= stale_cutoff:
@@ -373,7 +374,7 @@ class InsightsService:
         # ── Unchecked follow-ups ──────────────────────────────────────
         unchecked_action_items: List[dict] = []
         for s in all_sessions:
-            if client and (s.get("client") or "") != client:
+            if client and not same_client(s.get("client"), client):
                 continue
             started = _parse_iso(s.get("started_at"))
             if not started or started >= stale_cutoff:

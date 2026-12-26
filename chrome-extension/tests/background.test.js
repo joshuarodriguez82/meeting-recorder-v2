@@ -606,6 +606,8 @@ function makeStorageLocalStub(initial) {
 function loadAlarmSandbox(initialStorage) {
   const storage = makeStorageLocalStub(initialStorage);
   let alarmListener = null;
+  let onChanged = null;
+  const alarms = {};
   const chromeStub = {
     runtime: {
       onInstalled: { addListener: () => {} },
@@ -614,13 +616,14 @@ function loadAlarmSandbox(initialStorage) {
       getManifest: () => ({ version: "1.3.1" }),
     },
     storage: {
-      onChanged: { addListener: () => {} },
+      onChanged: { addListener: (fn) => { onChanged = fn; } },
       local: storage,
     },
     alarms: {
       onAlarm: { addListener: (fn) => { alarmListener = fn; } },
-      create: () => {},
-      clearAll: async () => {},
+      create: (name, info) => { alarms[name] = info; },
+      clear: async (name) => { delete alarms[name]; },
+      clearAll: async () => { for (const k of Object.keys(alarms)) delete alarms[k]; },
     },
     // Deliberately no tabs/scripting methods — none of the tests below
     // need a working capture; the "cold start" test asserts only that
@@ -636,7 +639,7 @@ function loadAlarmSandbox(initialStorage) {
   if (!alarmListener) {
     throw new Error("chrome.alarms.onAlarm.addListener was never called by background.js");
   }
-  return { sandbox: alarmVmSandbox, storage, alarmListener };
+  return { sandbox: alarmVmSandbox, storage, alarmListener, onChanged, alarms };
 }
 
 test("calendar alarm: missing credentials is traced, not silent", async () => {
@@ -648,18 +651,117 @@ test("calendar alarm: missing credentials is traced, not silent", async () => {
   assert.equal(storage._store.lastCalendarResult.reason, "not-configured");
 });
 
-test("calendar alarm: dedupe skip is traced, not silent", async () => {
+test("calendar alarm: a duplicate leaves the capture it refers to alone", async () => {
   const now = Date.now();
+  const good = { ok: true, eventCount: 4, layer: "aria-label" };
   const { storage, alarmListener } = loadAlarmSandbox({
     backendUrl: "http://127.0.0.1:17645",
     token: "tok",
     lastCalendarCaptureAt: now - 5 * 60 * 1000, // 5 min ago, inside the 20-min window
+    lastCalendarResult: good,
   });
   await alarmListener({ name: CALENDAR_ALARM_NAME });
-  assert.equal(storage._store.lastCalendarResult.ok, false);
-  assert.equal(storage._store.lastCalendarResult.reason, "deduped");
-  assert.ok(storage._store.lastCalendarCaptureAt >= now,
-    "the skip itself should still be timestamped as an attempt");
+  assert.equal(storage._store.lastCalendarSkip.reason, "deduped");
+  assert.ok(storage._store.lastCalendarSkip.ts >= now, "the skip is traced, not silent");
+  assert.equal(storage._store.lastCalendarResult, good);
+  assert.equal(storage._store.lastCalendarCaptureAt, now - 5 * 60 * 1000,
+    "a skip that counts as a capture makes the next alarm a duplicate too");
+});
+
+test("calendar alarm: an interval shorter than the window still captures each time", async () => {
+  const { storage, alarmListener } = loadAlarmSandbox({
+    backendUrl: "http://127.0.0.1:17645",
+    token: "tok",
+    calendarRefreshMinutes: 15,
+    lastCalendarCaptureAt: Date.now() - 15 * 60 * 1000,
+    lastCalendarResult: { ok: true },
+  });
+  await alarmListener({ name: CALENDAR_ALARM_NAME });
+  assert.equal(storage._store.lastCalendarSkip, undefined);
+});
+
+test("calendar alarm: an attempt without a token is not a capture to be a duplicate of", async () => {
+  const { storage, alarmListener } = loadAlarmSandbox({});
+  await alarmListener({ name: CALENDAR_ALARM_NAME });
+  await storage.set({ backendUrl: "http://127.0.0.1:17645", token: "tok" });
+  await alarmListener({ name: CALENDAR_ALARM_NAME });
+  assert.equal(storage._store.lastCalendarSkip, undefined);
+  assert.notEqual(storage._store.lastCalendarResult.reason, "not-configured");
+});
+
+test("a new refresh interval re-arms the alarm at once", async () => {
+  const { storage, onChanged, alarms } = loadAlarmSandbox({ calendarRefreshMinutes: 45 });
+  onChanged({ calendarRefreshMinutes: { newValue: 45 } }, "local");
+  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(alarms[CALENDAR_ALARM_NAME].periodInMinutes, 45);
+  await storage.set({ calendarRefreshMinutes: 0 });
+  onChanged({ calendarRefreshMinutes: { newValue: 0 } }, "local");
+  await new Promise((done) => setTimeout(done, 0));
+  assert.equal(alarms[CALENDAR_ALARM_NAME], undefined);
+});
+
+test("a second capture is not started while one runs", async () => {
+  const { sandbox: app } = loadAlarmSandbox({});
+  const ends = [];
+  app.captureAndSend = () => new Promise((end) => ends.push(end));
+  app.startCapture("http://127.0.0.1:17645", "tok");
+  app.startCapture("http://127.0.0.1:17645", "tok");
+  assert.equal(ends.length, 1);
+  ends[0]({ ok: true });
+  await new Promise((done) => setTimeout(done, 0));
+  app.startCapture("http://127.0.0.1:17645", "tok");
+  assert.equal(ends.length, 2);
+});
+
+/** options.js on a page whose elements hold only what the script gives them. */
+function loadOptions({ fetch, sendMessage }) {
+  const elements = {};
+  const el = (id) => (elements[id] ||= {
+    value: "", textContent: "", style: {}, on: {},
+    addEventListener(type, fn) { this.on[type] = fn; },
+    append(...parts) { this.textContent += parts.map((p) => p.textContent).join(" "); },
+    set innerHTML(_) { throw new Error("markup from data"); },
+  });
+  const storage = makeStorageLocalStub({});
+  const page = {
+    console, fetch,
+    setTimeout: (fn) => setImmediate(fn),
+    document: {
+      getElementById: el, createElement: () => el(Symbol("made")),
+      addEventListener: () => {}, querySelectorAll: () => [], querySelector: el,
+    },
+    chrome: {
+      runtime: { sendMessage, getManifest: () => ({ version: "1" }), onMessage: { addListener() {} } },
+      storage: { local: storage, onChanged: { addListener() {} } },
+    },
+  };
+  vm.createContext(page);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "options.js"), "utf8"), page);
+  el("backendUrl").value = "http://127.0.0.1:17645";
+  el("token").value = "tok";
+  return { el, storage };
+}
+
+test("options: Test connection asks for something that needs the token", async () => {
+  // As the backend answers: /health needs no token, the rest does.
+  const { el } = loadOptions({
+    fetch: async (url) => url.endsWith("/health")
+      ? { ok: true, status: 200 } : { ok: false, status: 401 },
+  });
+  await el("testBtn").on.click();
+  assert.match(el("status").textContent, /rejected \(401\)/);
+});
+
+test("options: Capture now waits for the run and shows its result", async () => {
+  const runs = [{ running: true, stage: "Reading Teams…" },
+    { running: false, result: { ok: true, counts: { teams: 3 } } }];
+  const { el, storage } = loadOptions({
+    sendMessage: async (m) => m.type === "capture-and-send" ? { started: true } : runs.shift(),
+  });
+  await storage.set({ lastCaptureAt: Date.now(), lastResult: { ok: true, counts: { teams: 3 } } });
+  await el("captureNowBtn").on.click();
+  assert.match(el("status").textContent, /✓ Sent.*Teams: 3/);
+  assert.match(el("lastCapture").textContent, /teams: 3/);
 });
 
 test("calendar alarm: an alarm fired long enough after the last capture is NOT deduped", async () => {

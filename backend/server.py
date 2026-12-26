@@ -28,7 +28,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Iterable
 
 # Set CWD to this file's directory so relative paths (like "recordings/")
 # resolve consistently regardless of how the server was launched.
@@ -828,6 +828,8 @@ class Services:
         # the persistent recording badge with a meaningful label.
         # Cleared on stop and on manual /recording/start.
         self.auto_record_subject: Optional[str] = None
+        # When that meeting starts in the calendar, as the calendar says it.
+        self.auto_record_start: Optional[str] = None
         # Set when AutoRecordService had to skip a meeting because the
         # user has never run a manual recording (so we have no saved
         # mic/loopback device to use). Frontend polls + surfaces it.
@@ -1712,6 +1714,7 @@ _settings_routes.register(app)
 # After a successful swap the UI restarts the backend to pick up the
 # new torch build.
 
+# Held to look whether an install is running and to say that one is.
 _GPU_TASK_LOCK = threading.Lock()
 _gpu_task_state = {
     "running": False,
@@ -1901,8 +1904,6 @@ def _run_pip_install(args: list[str]) -> None:
         _gpu_task_state["phase"] = "error"
         _gpu_task_state["message"] = f"Exception: {e}"
         logger.exception("GPU swap failed")
-    finally:
-        _gpu_task_state["running"] = False
 
 
 # ── Audio devices ────────────────────────────────────────────────────
@@ -2041,25 +2042,29 @@ def _start_recording_sync(req: StartRecordingRequest,
     # mic captures everyone; there's nothing meaningful to record off
     # the system output."
     output_idx = None if req.conference_room_mode else req.output_device_index
+
+    def _prepare(session: Session) -> None:
+        session.display_name = req.meeting_name or ""
+        session.template = req.template or "General"
+        session.client = req.client or ""
+        session.project = req.project or ""
+        session.client_source = req.client_source or None
+        session.client_source_detail = req.client_source_detail or None
+        session.attendees = req.attendees or []
+        # The invite's organiser. Coerced to a plain string here so the
+        # session field is never None regardless of what the client sent —
+        # core/speaker_roster.roster_names() reads it positionally and ""
+        # is its documented "no organiser" input.
+        session.organizer = str(req.organizer or "")
+
     session = svc.recording_svc.start_recording(
+        prepare=_prepare,
         mic_device_index=req.mic_device_index,
         output_device_index=output_idx,
         scheduled_end=scheduled_end,
         conference_room_mode=req.conference_room_mode,
         **({"missing_output": missing_output} if missing_output else {}),
     )
-    session.display_name = req.meeting_name or ""
-    session.template = req.template or "General"
-    session.client = req.client or ""
-    session.project = req.project or ""
-    session.client_source = req.client_source or None
-    session.client_source_detail = req.client_source_detail or None
-    session.attendees = req.attendees or []
-    # The invite's organiser. Coerced to a plain string here so the
-    # session field is never None regardless of what the client sent —
-    # core/speaker_roster.roster_names() reads it positionally and ""
-    # is its documented "no organiser" input.
-    session.organizer = str(req.organizer or "")
     # The live speaker tracker is already running; give it the invite
     # now so it caps speakers at the head-count and names only invitees.
     try:
@@ -2067,10 +2072,6 @@ def _start_recording_sync(req: StartRecordingRequest,
                                           session.organizer)
     except Exception as e:
         logger.debug(f"Live roster not applied: {e}")
-    # The stub on disk was written before any of the above was known. A
-    # crash from here on is recovered from that file, so write it again:
-    # otherwise the recovered session has lost its name, client and invite.
-    svc.recording_svc.save_session_stub(session)
     svc.current_session = session
     svc.record_started_at = datetime.now()
     return session
@@ -2362,6 +2363,9 @@ def _auto_record_start(meeting: dict) -> None:
     # "Auto-recording: <subject>" + the persistent badge label.
     subject = str(meeting.get("subject") or "").strip()
     svc.auto_record_subject = (subject[:120] if subject else name) or "Untitled meeting"
+    start = meeting.get("start")
+    svc.auto_record_start = (
+        start.isoformat() if hasattr(start, "isoformat") else start)
 
     # Mirror the HTTP route's pre-warm step so live transcription has
     # Whisper ready when the first window completes. ONLY when live
@@ -2446,7 +2450,7 @@ def _ensure_auto_record_service() -> None:
     # their back — a normal restart leaves safe mode and restores it.
     if want_safe_mode():
         if svc.auto_record_svc.running:
-            asyncio.create_task(svc.auto_record_svc.stop())
+            _in_background(svc.auto_record_svc.stop())
         logger.warning(
             "SAFE MODE: auto-record loop not started. The app repeatedly "
             "crashed during startup; restart normally once the cause is "
@@ -2459,7 +2463,7 @@ def _ensure_auto_record_service() -> None:
     elif not want_on and svc.auto_record_svc.running:
         # Schedule the stop without awaiting — the loop unwinds on its
         # own cancellation; we don't want to block the settings handler.
-        asyncio.create_task(svc.auto_record_svc.stop())
+        _in_background(svc.auto_record_svc.stop())
 
 
 def _copilot_deps():
@@ -2580,7 +2584,11 @@ def _stop_recording_sync(expected_session_id: Optional[str] = None):
         session = svc.recording_svc.stop_recording(expected_session_id)
         if session:
             svc.current_session = session
-            svc.session_svc.save(session)
+            # After an edit that is under way, which has read the file as
+            # it was before.
+            with _SESSION_EDIT_LOCK:
+                svc.session_svc.save(session)
+                svc.recording_svc.session_saved(session.session_id)
             if getattr(session, "finalize_status", None) == "failed":
                 # Otherwise the run below ends as a completed one, over a
                 # recording whose audio was not saved.
@@ -2643,11 +2651,12 @@ def _stamp_processing_error(session_id: str, message: Optional[str]) -> None:
     """Persist (or clear) a session's processing_error so the Sessions
     list can badge a failed auto-process. message=None clears it."""
     try:
-        session = svc.session_svc.load_full(session_id)
-        if not session:
-            return
-        session.processing_error = message
-        svc.session_svc.save(session)
+        with _SESSION_EDIT_LOCK:
+            session = svc.session_svc.load_full(session_id)
+            if not session:
+                return
+            session.processing_error = message
+            svc.session_svc.save(session)
     except Exception as e:
         logger.warning(
             f"[auto-process] could not stamp error on {session_id}: {e}")
@@ -2662,15 +2671,23 @@ def _stamp_auto_process_pending(
     runs in those cases, so retry loops and in-memory sets are useless.
     The startup resume pass reads this to re-queue the session."""
     try:
-        session = svc.session_svc.load_full(session_id)
-        if not session:
-            return
-        session.auto_process_pending = marker
-        svc.session_svc.save(session)
+        with _SESSION_EDIT_LOCK:
+            session = svc.session_svc.load_full(session_id)
+            if not session:
+                return
+            session.auto_process_pending = marker
+            svc.session_svc.save(session)
     except Exception as e:
         logger.warning(
             f"[auto-process] could not stamp pending marker on "
             f"{session_id}: {e}")
+
+
+async def _stamp_outcome(session_id: str, error: Optional[str]) -> None:
+    """An automatic run has ended. Off the event loop: an edit of the same
+    meeting on a slow drive is waited for."""
+    await asyncio.to_thread(_stamp_processing_error, session_id, error)
+    await asyncio.to_thread(_stamp_auto_process_pending, session_id, None)
 
 
 # Poison-pill cap: how many CRASH resumes a session gets before we stop
@@ -2729,8 +2746,7 @@ async def _auto_process_session(session_id: str, template: str,
                         f"[auto-process] session {session_id} complete "
                         f"(attempt {attempt}): "
                         f"{result.get('stages')}")
-                    _stamp_processing_error(session_id, None)  # clear any prior
-                    _stamp_auto_process_pending(session_id, None)
+                    await _stamp_outcome(session_id, None)  # clear any prior
                     return
                 # ok:False → critical stage failed; capture reason + retry.
                 stages = result.get("stages", {}) if isinstance(result, dict) else {}
@@ -2742,8 +2758,7 @@ async def _auto_process_session(session_id: str, template: str,
                 # Not-configured / not-found: no point retrying.
                 logger.warning(
                     f"[auto-process] session {session_id} skipped: {e.detail}")
-                _stamp_processing_error(session_id, str(e.detail))
-                _stamp_auto_process_pending(session_id, None)
+                await _stamp_outcome(session_id, str(e.detail))
                 return
             except Exception as e:
                 last_reason = f"{type(e).__name__}: {e}"
@@ -2766,8 +2781,7 @@ async def _auto_process_session(session_id: str, template: str,
         # Without this the activity centre shows a green checkmark over
         # a meeting that was never processed.
         svc.pipeline.fail(msg)
-        _stamp_processing_error(session_id, msg)
-        _stamp_auto_process_pending(session_id, None)
+        await _stamp_outcome(session_id, msg)
     finally:
         _auto_processed_sessions.discard(session_id)
 
@@ -2809,11 +2823,15 @@ def _start_background_process(session) -> bool:
     # dies mid-transcription (segfault — no handler runs), the startup
     # resume pass finds this and re-queues instead of leaving the
     # session silently unprocessed after the UI said "Transcribing…".
-    _stamp_auto_process_pending(sid, {
+    marker = {
         "resumes": 0, "template": template, "follow_up": follow_up,
         "started_at": datetime.now().isoformat(),
-    })
-    asyncio.create_task(_auto_process_session(sid, template, follow_up))
+    }
+
+    async def _run() -> None:
+        await asyncio.to_thread(_stamp_auto_process_pending, sid, marker)
+        await _auto_process_session(sid, template, follow_up)
+    _in_background(_run())
     return True
 
 
@@ -3269,6 +3287,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                 turns.setdefault(seg.speaker_id, []).append(
                     (float(seg.start), float(seg.end)))
         outcome: dict = {"state": "skipped", "learned": []}
+        learned: list[str] = []
         if len(turns) < voice_learning.MIN_NAMED_SPEAKERS:
             outcome["reason"] = ("the transcript names fewer than two "
                                  "people")
@@ -3297,6 +3316,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                             rename_linked=False, voice_first=True)
                         sp.match_confirmed = True
                         sp.match_confidence = None
+                        learned.append(sid)
                         outcome["learned"].append(
                             {"name": sp.display_name, "action": action})
                     outcome["state"] = ("learned" if outcome["learned"]
@@ -3305,7 +3325,7 @@ def _learn_voices_from_transcript(session_id: str) -> Optional[dict]:
                         outcome["reason"] = ("no speaker's lines were "
                                              "consistent enough")
         session.voice_learning = outcome
-        svc.session_svc.save(session)
+        _save_after_work(session, voices=learned)
         logger.info(f"[import] {session_id}: voice learning "
                     f"{outcome['state']} ({len(outcome['learned'])} saved"
                     f"{'; ' + outcome['reason'] if outcome.get('reason') else ''})")
@@ -3879,6 +3899,87 @@ def _hub_context(client: str, project: str = "", query: str = "") -> str:
     return hub.pull_project_context(client, project or "", query=query)
 
 
+# The event loop itself keeps no hold on a task, so one that nobody
+# else holds can disappear before it has finished.
+_BACKGROUND_TASKS: set = set()
+
+
+def _in_background(work) -> "asyncio.Task":
+    """Start ``work`` (a coroutine) and hold on to it until it is done."""
+    task = asyncio.create_task(work)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return task
+
+
+# Held while a meeting is read, changed and saved again, so that two
+# changes made at the same moment are both kept.
+_SESSION_EDIT_LOCK = threading.Lock()
+
+
+def _edit_unsaved(session_id: str, **values) -> None:
+    """Make an edit to a meeting's file also in memory, while the meeting
+    is recorded or finished. None leaves a value as it is."""
+    rec = svc.recording_svc
+    live = rec.unsaved_session(session_id) if rec else None
+    if live is None:
+        return
+    for name, value in values.items():
+        if value is not None:
+            setattr(live, name, value)
+    if values.get("client") is not None:
+        live.client_source = None
+        live.client_source_detail = None
+
+
+# What the user sets on a meeting. No processing step changes these.
+_USER_FIELDS = ("display_name", "client", "project", "notes",
+                "client_source", "client_source_detail")
+
+
+# Meetings the user deleted since the app started.
+_DELETED_SESSIONS: set[str] = set()
+
+
+def _save_after_work(session, transcribed: bool = False,
+                     voices: Iterable[str] = ()) -> None:
+    """Save a meeting that was read before minutes of work on it.
+
+    What the user changed in the meantime is only in the file, and is
+    kept: the name, client, project and notes, and either the speakers and
+    lines or, when this work made those (``transcribed``), the template.
+    ``voices`` are the speakers whose voice this work learned.
+
+    A meeting that was deleted in the meantime stays deleted."""
+    keep = (*_USER_FIELDS, "template") if transcribed else (
+        *_USER_FIELDS, "speakers", "segments")
+    sid = session.session_id
+    with _SESSION_EDIT_LOCK:
+        try:
+            saved = svc.session_svc.load_full(sid)
+        except Exception as e:  # noqa: BLE001 - see below
+            # A lock or a half-synced file. Minutes of work are worth more
+            # than an edit that may have been made.
+            logger.warning(f"[sessions] {sid}: its file could not be read "
+                           f"before saving, so an edit made meanwhile may "
+                           f"be lost: {type(e).__name__}: {e}")
+            saved = session
+        if saved is None and sid in _DELETED_SESSIONS:
+            raise FileNotFoundError(
+                "The meeting was deleted while it was being processed")
+        if saved is not None and saved is not session:
+            learned = {v: session.speakers[v] for v in voices}
+            for name in keep:
+                setattr(session, name, getattr(saved, name))
+            for v, made in learned.items():
+                kept = session.speakers.get(v)
+                if kept is not None:
+                    for name in ("embedding", "profile_id",
+                                 "match_confirmed", "match_confidence"):
+                        setattr(kept, name, getattr(made, name))
+        svc.session_svc.save(session)
+
+
 def _queue_hub_push(session_id: str) -> None:
     """Queue a meeting for the Context Hub, which is sent what it lacks
     of it. Never blocks or raises, and is right for any meeting: the
@@ -4239,22 +4340,24 @@ def _retag_sessions(session_ids: List[str], *, client=None, project=None) -> int
     still happens. Returns how many were actually written."""
     done = 0
     for sid in session_ids:
-        session = svc.session_svc.load_full(sid)
-        if not session:
-            continue
-        if client is not None:
-            session.client = client
-            # Same reasoning as patch_session: the user decided, so any
-            # auto-tagging provenance is now a lie about a value they
-            # corrected.
-            session.client_source = None
-            session.client_source_detail = None
-        if project is not None:
-            session.project = project
-        svc.session_svc.save(session)
-        if client:
-            _queue_hub_push(sid)
-        done += 1
+        with _SESSION_EDIT_LOCK:
+            session = svc.session_svc.load_full(sid)
+            if not session:
+                continue
+            if client is not None:
+                session.client = client
+                # Same reasoning as patch_session: the user decided, so any
+                # auto-tagging provenance is now a lie about a value they
+                # corrected.
+                session.client_source = None
+                session.client_source_detail = None
+            if project is not None:
+                session.project = project
+            _edit_unsaved(sid, client=client, project=project)
+            svc.session_svc.save(session)
+            if client:
+                _queue_hub_push(sid)
+            done += 1
     return done
 
 
@@ -4395,7 +4498,7 @@ async def _after_import(session_id: str, video_path: str,
                         for s in slides:
                             if s.path not in session.screenshots:
                                 session.screenshots.append(s.path)
-                        await asyncio.to_thread(svc.session_svc.save, session)
+                        await asyncio.to_thread(_save_after_work, session)
                 logger.info(f"[import] {session_id}: {len(slides)} slide(s) "
                             f"from the video")
         except Exception as e:  # noqa: BLE001
@@ -4641,7 +4744,7 @@ async def _run_extraction(session_id: str, extractor_name: str, field_name: str,
                                 meeting_date=meeting_date)
         result = await _llm_call_with_retry(_invoke, extractor_name)
         setattr(session, field_name, result)
-        await asyncio.to_thread(svc.session_svc.save, session)
+        await asyncio.to_thread(_save_after_work, session)
         try:
             export_fn = getattr(svc.export_svc, export_fn_name)
             await asyncio.to_thread(export_fn, session)
@@ -4889,7 +4992,7 @@ async def _extract_and_save(
             )
         result = await _llm_call_with_retry(_extract, method_name)
     setattr(session, field_name, result)
-    await asyncio.to_thread(svc.session_svc.save, session)
+    await asyncio.to_thread(_save_after_work, session)
 
 
 async def _extract_structured_and_save(session_id: str) -> dict:
@@ -4921,7 +5024,7 @@ async def _extract_structured_and_save(session_id: str) -> dict:
         recs = stamped.get(key, [])
         setattr(session, attr, recs)
         counts[key] = len(recs)
-    await asyncio.to_thread(svc.session_svc.save, session)
+    await asyncio.to_thread(_save_after_work, session)
     return counts
 
 
@@ -5219,7 +5322,7 @@ async def _retention_loop():
     try:
         while True:
             try:
-                s = Settings.from_env()
+                s = await asyncio.to_thread(Settings.from_env)
                 if (s.retention_enabled
                         and (s.retention_processed_days > 0
                              or s.retention_unprocessed_days > 0)):
@@ -6007,7 +6110,7 @@ async def _auto_index_loop():
     try:
         while True:
             try:
-                s = Settings.from_env()
+                s = await asyncio.to_thread(Settings.from_env)
                 if knowledge_index_schedule.should_run(
                         enabled=bool(s.auto_index_knowledge),
                         busy=_auto_index_busy(),

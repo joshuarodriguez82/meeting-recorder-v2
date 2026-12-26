@@ -40,24 +40,42 @@ export type UpdateCheckResult =
   | { kind: "unknown"; reason: string; currentVersion: string };
 
 /**
- * Compare two semver-like strings. Returns 1 if a > b, -1 if a < b,
- * 0 if equal. Handles "v2.4.0", "2.4.0", and "2.4.0-rc1" style strings.
- * Non-numeric chunks compare lexicographically.
+ * Compare two versions as semver orders them. Returns 1 if a > b, -1 if
+ * a < b, 0 if equal. A pre-release comes before its release: 3.0.0-rc.1 is
+ * older than 3.0.0.
  */
-function compareVersions(a: string, b: string): number {
-  const norm = (v: string): (string | number)[] =>
-    v.replace(/^v/, "").split(/[.-]/).map((p) => {
-      const n = parseInt(p, 10);
-      return Number.isNaN(n) ? p : n;
-    });
-  const na = norm(a);
-  const nb = norm(b);
-  const len = Math.max(na.length, nb.length);
-  for (let i = 0; i < len; i++) {
-    const x = na[i] ?? 0;
-    const y = nb[i] ?? 0;
-    if (x < y) return -1;
-    if (x > y) return 1;
+export function compareVersions(a: string, b: string): number {
+  const parse = (v: string) => {
+    const [core, ...pre] = v.trim().replace(/^v/i, "").split("+")[0].split("-");
+    return {
+      core: core.split(".").map((p) => parseInt(p, 10) || 0),
+      pre: pre.length ? pre.join("-").split(".") : [],
+    };
+  };
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
+    const d = (x.core[i] ?? 0) - (y.core[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  if (!x.pre.length || !y.pre.length) {
+    return Math.sign(y.pre.length - x.pre.length);
+  }
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i];
+    const q = y.pre[i];
+    if (p === q) continue;
+    if (p === undefined) return -1;
+    if (q === undefined) return 1;
+    const pn = /^\d+$/.test(p);
+    const qn = /^\d+$/.test(q);
+    if (pn && qn) {
+      const d = Number(p) - Number(q);
+      if (d) return Math.sign(d);
+      continue;
+    }
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
   }
   return 0;
 }

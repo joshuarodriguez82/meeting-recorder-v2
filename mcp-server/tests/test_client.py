@@ -154,7 +154,7 @@ async def test_qa_error_frame_keeps_the_partial_answer():
 
 async def test_client_configs_and_knowledge(client):
     configs = await client.client_configs()
-    assert set(configs) == {"ACME", "Globex", "Initech"}
+    assert set(configs) == {"acme", "globex", "initech"}
     knowledge = await client.client_knowledge("ACME")
     assert knowledge["indexed_documents"] == 12
 
@@ -201,6 +201,17 @@ async def test_client_never_issues_a_mutating_request():
     await api.list_sessions()
     await api.get_session("session_20260714_101500")
     await api.ask("x")
+    await api.portal_bindings()
+    await api.hub_bindings()
+    await api.list_commitments()
+
+    called = {name for name in vars(MeetingRecorderClient)
+              if not name.startswith("_") and callable(getattr(api, name))}
+    assert called == {
+        "health", "verify", "index_status", "semantic_search",
+        "client_configs", "client_knowledge", "list_sessions", "get_session",
+        "ask", "portal_bindings", "hub_bindings", "list_commitments",
+    }, "a new method has to be called above"
 
     allowed = {
         ("GET", "/health"),
@@ -211,6 +222,9 @@ async def test_client_never_issues_a_mutating_request():
         ("GET", "/sessions"),
         ("GET", "/sessions/session_20260714_101500"),
         ("POST", "/qa/stream"),
+        ("GET", "/portal/bindings"),
+        ("GET", "/hub/bindings"),
+        ("GET", "/commitments"),
     }
     assert set(seen) <= allowed, f"unexpected requests: {set(seen) - allowed}"
     # And nothing that could mutate or run for minutes.

@@ -111,6 +111,9 @@ class RecordingStatus(BaseModel):
     # the frontend uses it for the "Auto-recording: <subject>" toast +
     # native notification + the persistent recording-badge label.
     auto_record_subject: Optional[str] = None
+    # When that meeting starts in the calendar. Two meetings can have the
+    # same name.
+    auto_record_start: Optional[str] = None
     # Set on a tick where AutoRecordService had to skip a meeting it
     # would have recorded (e.g. no saved mic device). One-shot cue for
     # the frontend to surface so the user isn't left wondering why
@@ -217,6 +220,8 @@ async def recording_status():
         is_processing=svc.is_processing,
         warnings=warnings,
         auto_record_subject=(svc.auto_record_subject if is_rec else None),
+        auto_record_start=(svc.auto_record_start
+                           if is_rec and svc.auto_record_subject else None),
         auto_record_skip_reason=skip_reason,
         mic_level=levels.get("mic_level", 0.0),
         system_level=levels.get("system_level", 0.0),

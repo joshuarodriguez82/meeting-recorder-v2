@@ -110,7 +110,8 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         # person diarized as two labels, collapsed once
                         # identification has supplied the evidence.
                         auto_merge_split_speakers(session)
-                        await asyncio.to_thread(svc.session_svc.save, session)
+                        await asyncio.to_thread(
+                            srv()._save_after_work, session, transcribed=True)
                         stages["transcribe_diarize"] = "ok"
                     except Exception as e:
                         logger.exception("process_full: transcribe/diarize failed")
@@ -228,7 +229,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                 else "skipped (unchanged)")
             if (stages["copilot_followups"].startswith("ok")
                     or stages["slide_notes"].startswith("ok")):
-                await asyncio.to_thread(svc.session_svc.save, session)
+                await asyncio.to_thread(srv()._save_after_work, session)
             # Still enqueue. Skipping the LLM calls means the ARTIFACTS
             # are unchanged, not that they reached the Designated
             # Folder: an export dropped after its retries, a folder that
@@ -333,7 +334,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             logger.debug("process_full: cache accounting failed: %s", e)
 
         # Single write with every successful field applied.
-        await asyncio.to_thread(svc.session_svc.save, session)
+        await asyncio.to_thread(srv()._save_after_work, session)
         srv()._queue_hub_push(session_id)
 
         # 6. Optional follow-up email drafts — only when requested explicitly.
@@ -376,7 +377,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
         # blocks the user's main flow. Catches the auto_process_after_stop
         # path which previously skipped indexing entirely.
         if svc.search_svc:
-            asyncio.create_task(asyncio.to_thread(
+            srv()._in_background(asyncio.to_thread(
                 svc.search_svc.index_session, session_id))
         # Same for commitments — auto_process_after_stop now auto-mines
         # commitments too. Need a fresh session load because the local
@@ -390,7 +391,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                         await _auto_extract_commitments(fresh)
                 except Exception as e:
                     logger.exception(f"process_full commitments failed: {e}")
-            asyncio.create_task(_do_commitments())
+            srv()._in_background(_do_commitments())
 
         # Keep the engagement register warm: a freshly processed session
         # has new structured records, so recompute its client's roll-up.
@@ -406,7 +407,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                             fresh.client, fresh.project or "")
                 except Exception as e:
                     logger.exception(f"process_full register refresh failed: {e}")
-            asyncio.create_task(_do_register())
+            srv()._in_background(_do_register())
 
         # Clear any prior auto-process failure badge — a successful run (manual
         # or auto retry) means the session is no longer in a failed state.
@@ -414,7 +415,7 @@ async def process_full(session_id: str, req: ProcessFullRequest):
             fresh = await asyncio.to_thread(svc.session_svc.load_full, session_id)
             if fresh and fresh.processing_error:
                 fresh.processing_error = None
-                await asyncio.to_thread(svc.session_svc.save, fresh)
+                await asyncio.to_thread(srv()._save_after_work, fresh)
         except Exception as e:
             logger.warning(f"could not clear processing_error on {session_id}: {e}")
 

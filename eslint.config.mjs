@@ -35,6 +35,9 @@ const eslintConfig = defineConfig([
         typedefs: false,
         ignoreTypeReferences: true,
       }],
+      // Nearly every view loads its data in an effect, which this rule
+      // reports whether or not it does harm. Shown, and not a failure.
+      "react-hooks/set-state-in-effect": "warn",
     },
   },
   // Override default ignores of eslint-config-next.

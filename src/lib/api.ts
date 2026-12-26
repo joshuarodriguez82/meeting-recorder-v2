@@ -690,6 +690,8 @@ export interface RecordingStatus {
   // <subject>" toast/native notification and the persistent
   // recording-badge label. Null on manual recordings.
   auto_record_subject?: string | null;
+  // When that meeting starts in the calendar.
+  auto_record_start?: string | null;
   // One-shot reason emitted when AutoRecordService had to skip a
   // meeting (e.g. no saved mic device). Backend clears it after one
   // read, so observing a non-null value means "show this to the user
@@ -2546,9 +2548,9 @@ export const api = {
   // scheduled-prompt output; backend LLM-parses it and stores one
   // briefing per calendar date. Re-import preserves any action items
   // already checked off this morning.
-  getTodayBriefing: () => request<DailyBriefing | {}>("/briefing/today"),
+  getTodayBriefing: () => request<DailyBriefing | Record<string, never>>("/briefing/today"),
   getBriefingByDate: (date: string) =>
-    request<DailyBriefing | {}>(`/briefing/${encodeURIComponent(date)}`),
+    request<DailyBriefing | Record<string, never>>(`/briefing/${encodeURIComponent(date)}`),
   importBriefing: (text: string, date?: string) =>
     request<DailyBriefing>("/briefing/import", {
       method: "POST",

@@ -44,6 +44,7 @@ from typing import Callable, Iterable, List, Optional
 
 from core._precision import json_timing_note, no_invented_precision
 from services.owner_service import AliasIndex, resolve_owners
+from utils.client_names import same_client
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -172,7 +173,7 @@ class CommitmentsService:
         # sidecar files.
         candidate_ids = []
         for s in sessions:
-            if client and (s.get("client") or "") != client:
+            if client and not same_client(s.get("client"), client):
                 continue
             if project and (s.get("project") or "") != project:
                 continue

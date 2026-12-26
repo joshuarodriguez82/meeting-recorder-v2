@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from core.media_import import AUDIO_EXTS
-from routers import RouteTable, srv
+from routers import RouteTable, edit_session, srv
 
 routes = RouteTable()
 
@@ -138,7 +138,12 @@ async def get_session(session_id: str):
 async def delete_session(session_id: str):
     svc = srv().svc
     svc.load_settings()
-    svc.session_svc.delete(session_id)
+
+    def _delete() -> None:
+        # Processing that is under way must not write it again.
+        srv()._DELETED_SESSIONS.add(session_id)
+        svc.session_svc.delete(session_id)
+    await edit_session(_delete)
     # Drop the search cache so the in-memory chunk matrix stops
     # answering Q&A with citations pointing at a session that no longer
     # exists.
@@ -178,7 +183,7 @@ async def get_session_audio(session_id: str):
     svc = srv().svc
     from fastapi.responses import FileResponse
     svc.load_settings()
-    data = svc.session_svc.load(session_id)
+    data = await asyncio.to_thread(svc.session_svc.load, session_id)
     if not data:
         raise HTTPException(status_code=404, detail="Session not found")
     # A session mid-finalize has no playable file at audio_path YET —
@@ -221,7 +226,7 @@ async def get_session_screenshot(session_id: str, index: int):
     svc = srv().svc
     from fastapi.responses import FileResponse
     svc.load_settings()
-    data = svc.session_svc.load(session_id)
+    data = await asyncio.to_thread(svc.session_svc.load, session_id)
     if not data:
         raise HTTPException(status_code=404, detail="Session not found")
     shots = list(data.get("screenshots") or [])
@@ -256,6 +261,10 @@ class SessionPatchRequest(BaseModel):
 @routes.patch("/sessions/{session_id}")
 async def patch_session(session_id: str, req: SessionPatchRequest):
     """Update editable session metadata (name, tags, template, notes)."""
+    return await edit_session(_patch, session_id, req)
+
+
+def _patch(session_id: str, req: SessionPatchRequest) -> dict:
     _auto_export_to_client = srv()._auto_export_to_client
     _queue_hub_push = srv()._queue_hub_push
     svc = srv().svc
@@ -283,16 +292,9 @@ async def patch_session(session_id: str, req: SessionPatchRequest):
     # stops, overwriting this file. The record screen renames and tags
     # the meeting mid-call through this endpoint, and those edits were
     # lost at Stop; apply them to the live object as well.
-    rec = svc.recording_svc
-    live = rec.current_session if (rec and rec.is_recording) else None
-    if live is not None and live.session_id == session_id:
-        for field_name in ("display_name", "client", "project", "template",
-                           "notes"):
-            if getattr(req, field_name) is not None:
-                setattr(live, field_name, getattr(session, field_name))
-        if req.client is not None:
-            live.client_source = None
-            live.client_source_detail = None
+    srv()._edit_unsaved(
+        session_id, display_name=req.display_name, client=req.client,
+        project=req.project, template=req.template, notes=req.notes)
     svc.session_svc.save(session)
     # Tagging an already-processed meeting to a client is the single most
     # common way a session acquires a Designated Folder, and until
@@ -335,7 +337,32 @@ async def rename_speaker(session_id: str, speaker_id: str, req: SpeakerRenameReq
     honest about what happened: "created", "linked", "refined" (existing
     match got better), or "skipped" (no audio / no centroid available).
     """
-    _ensure_session_embeddings = srv()._ensure_session_embeddings
+    voices = await asyncio.to_thread(
+        _voices_to_add, session_id, speaker_id) if req.save_profile else {}
+    return await edit_session(
+        _rename_speaker, session_id, speaker_id, req, voices)
+
+
+def _voices_to_add(session_id: str, speaker_id: str) -> dict:
+    """The voiceprints an older meeting lacks, by speaker. Takes a model
+    load and a read of the whole audio, so no other edit waits for it."""
+    svc = srv().svc
+    svc.load_settings()
+    session = svc.session_svc.load_full(session_id)
+    speaker = session.speakers.get(speaker_id) if session else None
+    if not svc.speaker_profile_svc or speaker is None or speaker.embedding:
+        return {}
+    lacking = [k for k, sp in session.speakers.items() if not sp.embedding]
+    try:
+        srv()._ensure_session_embeddings(session)
+    except Exception as e:
+        srv().logger.exception(f"Embedding backfill failed: {e}")
+    return {k: session.speakers[k].embedding for k in lacking
+            if session.speakers[k].embedding}
+
+
+def _rename_speaker(session_id: str, speaker_id: str,
+                    req: SpeakerRenameRequest, voices: dict) -> dict:
     _missing_fingerprint_reason = srv()._missing_fingerprint_reason
     _save_voice_profile = srv()._save_voice_profile
     _serialize_speaker = srv()._serialize_speaker
@@ -373,15 +400,11 @@ async def rename_speaker(session_id: str, speaker_id: str, req: SpeakerRenameReq
     elif not svc.speaker_profile_svc:
         skip_reason = "speaker_profile_svc not initialised"
     else:
-        # Lazy backfill for legacy sessions. Slow path the first time
-        # (~3s for ECAPA load + per-segment encoding) but only runs once
-        # per session — embedding then persists with the session JSON.
-        if not speaker.embedding:
-            try:
-                if await asyncio.to_thread(_ensure_session_embeddings, session):
-                    speaker = session.speakers[speaker_id]  # refresh ref
-            except Exception as e:
-                logger.exception(f"Embedding backfill failed: {e}")
+        # Lazy backfill for legacy sessions, once per session: the
+        # voiceprints then persist with the session JSON.
+        for key, voice in voices.items():
+            if key in session.speakers and not session.speakers[key].embedding:
+                session.speakers[key].embedding = voice
 
         if not speaker.embedding:
             # WHY, not two guesses. This used to emit a fixed string
@@ -426,6 +449,11 @@ async def confirm_speaker_match(
 ):
     """Accept the auto-match: the speaker really is the suggested
     profile. Refines the profile centroid via the running mean."""
+    return await edit_session(_confirm_match, session_id, speaker_id, req)
+
+
+def _confirm_match(session_id: str, speaker_id: str,
+                   req: SpeakerConfirmRequest) -> dict:
     _serialize_speaker = srv()._serialize_speaker
     svc = srv().svc
     svc.load_settings()
@@ -473,6 +501,10 @@ async def reject_speaker_match(session_id: str, speaker_id: str):
     """Reject the auto-match. Resets the speaker to an unlabeled
     SPEAKER_XX state. Does NOT touch the profile — other sessions of
     the same person stay valid; only THIS speaker is unlinked."""
+    return await edit_session(_reject_match, session_id, speaker_id)
+
+
+def _reject_match(session_id: str, speaker_id: str) -> dict:
     _serialize_speaker = srv()._serialize_speaker
     svc = srv().svc
     svc.load_settings()
@@ -564,6 +596,10 @@ async def merge_session_speakers(session_id: str, req: SpeakerMergeRequest):
     several corrections someone makes in a sitting. Reprocess when the
     names are right.
     """
+    return await edit_session(_merge_speakers, session_id, req)
+
+
+def _merge_speakers(session_id: str, req: SpeakerMergeRequest) -> dict:
     _apply_speaker_merge = srv()._apply_speaker_merge
     _auto_export_to_client = srv()._auto_export_to_client
     _refine_profile_after_merge = srv()._refine_profile_after_merge
@@ -572,7 +608,7 @@ async def merge_session_speakers(session_id: str, req: SpeakerMergeRequest):
     logger = srv().logger
     svc = srv().svc
     svc.load_settings()
-    session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
+    session = svc.session_svc.load_full(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -604,16 +640,16 @@ async def merge_session_speakers(session_id: str, req: SpeakerMergeRequest):
             detail="Merging needs at least two different speakers.")
 
     try:
-        result = await asyncio.to_thread(
-            _apply_speaker_merge, session, into, absorb, req.display_name)
+        result = _apply_speaker_merge(
+            session, into, absorb, req.display_name)
     except ValueError as e:
         # The caller's idea of the session and the session on disk have
         # diverged — a stale dialog, or a concurrent reprocess.
         raise HTTPException(status_code=409, detail=str(e))
 
     survivor = session.speakers[into]
-    await asyncio.to_thread(_refine_profile_after_merge, session, survivor)
-    await asyncio.to_thread(svc.session_svc.save, session)
+    _refine_profile_after_merge(session, survivor)
+    svc.session_svc.save(session)
     _auto_export_to_client(session, copy_audio=False)
     logger.info(
         "Merged %s into %s on %s by request: %d segments now read as %r",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api, openExternal, type ComposeLink, type SessionFull, type Speaker,
   formatDuration,
@@ -9,6 +9,7 @@ import type { CoPilotBoardItem } from "@/lib/api";
 import { followUps, openAsText } from "@/lib/copilot-followups";
 import { countPeople, isUnattributed } from "@/lib/speakers";
 import { callClock } from "@/lib/recap";
+import { useRecordingStatus } from "@/lib/recording-status";
 import { RecapBody } from "./live-recap";
 import { toast } from "sonner";
 import {
@@ -137,7 +138,6 @@ export function SessionDetailDialog({
   const [session, setSession] = useState<SessionFull | null>(null);
   const [loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState<string | null>(null);
-  const [processingStatus, setProcessingStatus] = useState("");
   const [tab, setTab] = useState(() => normalizeTab(initialTab));
   // Resolved backend origin for direct media URLs (audio player,
   // screenshots). MUST come from getBaseUrl() — the backend port is
@@ -152,28 +152,13 @@ export function SessionDetailDialog({
   }, []);
 
   // While an async backend job is running (process / summarize / extract),
-  // poll /recording/status so we can surface `current_status` strings like
+  // show the shared status poll's `current_status` strings like
   // "Transcribing…" / "Identifying speakers…" as a subtle status line
   // under the dialog header. Without this the user just sees a spinner
   // with no idea what step is running or whether the backend is alive.
-  useEffect(() => {
-    if (!processing) {
-      setProcessingStatus("");
-      return;
-    }
-    let cancelled = false;
-    const tick = async () => {
-      try {
-        const s = await api.recordingStatus();
-        if (!cancelled) setProcessingStatus(s.current_status ?? "");
-      } catch {
-        if (!cancelled) setProcessingStatus("");
-      }
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [processing]);
+  const { status: recorder, reachable } = useRecordingStatus();
+  const processingStatus = processing && reachable
+    ? recorder?.current_status ?? "" : "";
 
   // Is THIS session the one being recorded right now? `audio_path` is
   // stamped at start_recording, before a single byte exists, and
@@ -188,29 +173,9 @@ export function SessionDetailDialog({
   // message. During a meeting that is recording perfectly, that reads as
   // data loss, and the natural next move — stop and restart — is exactly
   // the one that would lose the meeting.
-  const [isLiveRecording, setIsLiveRecording] = useState(false);
-  useEffect(() => {
-    if (!open || !sessionId) {
-      setIsLiveRecording(false);
-      return;
-    }
-    let cancelled = false;
-    const tick = async () => {
-      try {
-        const s = await api.recordingStatus();
-        if (!cancelled) {
-          setIsLiveRecording(!!s.is_recording && s.session_id === sessionId);
-        }
-      } catch {
-        // Backend unreachable — don't assert a live recording we can't
-        // confirm; fall back to the pre-existing behavior.
-        if (!cancelled) setIsLiveRecording(false);
-      }
-    };
-    tick();
-    const id = setInterval(tick, 2000);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [open, sessionId]);
+  // While the backend can't be reached this is not claimed.
+  const isLiveRecording = reachable && !!sessionId
+    && !!recorder?.is_recording && recorder.session_id === sessionId;
 
   // Editable state
   const [displayName, setDisplayName] = useState("");
@@ -260,6 +225,9 @@ export function SessionDetailDialog({
 
   useEffect(() => {
     if (!open || !sessionId) return;
+    // Another meeting can be opened before this one has arrived. Its
+    // answer must not then fill the form that saves to the other.
+    let current = true;
     setLoading(true);
     // Only blank out the session if we're switching to a different id —
     // when the dialog just re-opens or `reload()` runs, keep the last
@@ -267,6 +235,7 @@ export function SessionDetailDialog({
     setSession((prev) => (prev && prev.session_id === sessionId ? prev : null));
     api.getSessionFull(sessionId)
       .then((s) => {
+        if (!current) return;
         setSession(s);
         setDisplayName(s.display_name || "");
         setClient(s.client || "");
@@ -280,10 +249,10 @@ export function SessionDetailDialog({
         setComposeLinks([]);
         setComposeMessage("");
       })
-      .catch((e) => toast.error(`Could not load session: ${e}`))
-      .finally(() => setLoading(false));
+      .catch((e) => { if (current) toast.error(`Could not load session: ${e}`); })
+      .finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
     // Only refetch when session id changes or dialog opens — NOT on tab changes
-
   }, [sessionId, open]);
 
   useEffect(() => {
@@ -291,10 +260,15 @@ export function SessionDetailDialog({
     if (open) setTab(normalizeTab(initialTab));
   }, [initialTab, open]);
 
+  // A run can end after another meeting was opened. Its result belongs to
+  // the meeting it was started for.
+  const shownId = useRef(sessionId);
+  useEffect(() => { shownId.current = sessionId; }, [sessionId]);
+  const stillShown = () => shownId.current === sessionId;
   const reload = async () => {
     if (!sessionId) return;
     const s = await api.getSessionFull(sessionId);
-    setSession(s);
+    if (stillShown()) setSession(s);
   };
 
   // The background pipeline is already on this meeting (it just stopped
@@ -353,6 +327,7 @@ export function SessionDetailDialog({
     if (!isFinalizing || !session?.finalize_started_at) return null;
     const startedMs = new Date(session.finalize_started_at).getTime();
     if (Number.isNaN(startedMs)) return null;
+    // eslint-disable-next-line react-hooks/purity -- the time so far, redrawn by the poll below
     const elapsedS = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
     return formatDuration(elapsedS);
   })();
@@ -404,7 +379,7 @@ export function SessionDetailDialog({
       await reload();
       onChanged?.();
       toast.success("Transcribed + speakers identified");
-      setTab("transcript");
+      if (stillShown()) setTab("transcript");
     } catch (e) {
       toast.error(`Process failed: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -420,7 +395,7 @@ export function SessionDetailDialog({
       await reload();
       onChanged?.();
       toast.success("Summary ready");
-      setTab("summary");
+      if (stillShown()) setTab("summary");
     } catch (e) {
       toast.error(`Summarize failed: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -443,7 +418,7 @@ export function SessionDetailDialog({
       await reload();
       onChanged?.();
       toast.success(`${label} extracted`);
-      setTab(targetTab);
+      if (stillShown()) setTab(targetTab);
     } catch (e) {
       toast.error(`${label} failed: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -473,7 +448,7 @@ export function SessionDetailDialog({
         }
       }
       toast.success("Saved");
-      setDirty(false);
+      if (stillShown()) setDirty(false);
       await reload();
       onChanged?.();
     } catch (e) {
@@ -509,8 +484,18 @@ export function SessionDetailDialog({
       // saying "drafts created" about one would be the same overclaim
       // the unaddressed/unverified counts above exist to stop.
       if (r.artifact === "compose_link") {
-        setComposeLinks(r.compose_links ?? []);
-        setComposeMessage(r.message || "");
+        if (!stillShown() && (r.compose_links ?? []).length > 0) {
+          toast.info("Follow-up emails were not kept", {
+            id: toastId,
+            description: "The meeting was closed while they were prepared. "
+              + "Open that meeting again to prepare them.",
+          });
+          return;
+        }
+        if (stillShown()) {
+          setComposeLinks(r.compose_links ?? []);
+          setComposeMessage(r.message || "");
+        }
         if ((r.compose_links ?? []).length > 0) {
           const n = r.compose_links.length;
           const stuck = r.unaddressed ?? 0;
@@ -682,8 +667,12 @@ export function SessionDetailDialog({
                           <>
                             Still finalizing this recording
                             {finalizeElapsedLabel ? ` (running for ${finalizeElapsedLabel})` : ""}.
-                            {" "}Echo cancellation is enabled, which can make this
-                            step take several minutes for longer meetings.
+                            {session.finalize_aec_requested && (
+                              <>
+                                {" "}Echo cancellation is enabled, which can make this
+                                step take several minutes for longer meetings.
+                              </>
+                            )}
                           </>
                         )}
                         {" "}No data has been lost — this page will update on
@@ -704,6 +693,22 @@ export function SessionDetailDialog({
                       </span>
                     </div>
                   )}
+                  {[
+                    session.capture_warning,
+                    session.audio_integrity_warning,
+                    session.processing_error
+                      && `${session.processing_error} Click Process to try again.`,
+                    session.sync_warning,
+                  ].filter(Boolean).map((text) => (
+                    <div
+                      key={text}
+                      className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs px-3 py-2.5"
+                      role="status"
+                    >
+                      <span aria-hidden className="font-bold leading-none mt-0.5">⚠</span>
+                      <span>{text}</span>
+                    </div>
+                  ))}
                   {isLiveRecording && (
                     <div
                       className="flex items-start gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 text-blue-800 dark:text-blue-300 text-xs px-3 py-2.5"

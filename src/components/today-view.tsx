@@ -370,7 +370,7 @@ export function TodayView({ onNavigate }: Props) {
               Microsoft 365 sign-in expired
             </div>
             <div className="mt-0.5 text-amber-800">
-              The persistent Chrome profile's session cookies are no longer
+              The persistent Chrome profile&apos;s session cookies are no longer
               valid. Sign in again and the next Sync now will succeed.
             </div>
           </div>
@@ -477,7 +477,7 @@ export function TodayView({ onNavigate }: Props) {
           {briefing.agenda.length > 0 && (
             <section className="space-y-3">
               <h2 className="text-base font-semibold tracking-tight">
-                Today's agenda
+                Today&apos;s agenda
               </h2>
               <div className="space-y-2">
                 {briefing.agenda.map((m) => (
@@ -593,7 +593,7 @@ function TopPriorityCard({
     return (
       <Card className="bg-muted/30 h-full">
         <CardContent className="py-8 text-sm text-muted-foreground">
-          No standout priority called out in today's briefing.
+          No standout priority called out in today&apos;s briefing.
         </CardContent>
       </Card>
     );
@@ -857,7 +857,7 @@ function ImportDialog({
           />
           <p className="text-[11px] text-muted-foreground">
             {text.length.toLocaleString()} characters · re-importing today
-            keeps any action items you've already checked off
+            keeps any action items you&apos;ve already checked off
           </p>
           {error && (
             <div className="flex items-start gap-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded px-3 py-2">
