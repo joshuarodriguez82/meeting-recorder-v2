@@ -156,6 +156,7 @@ fn access_status() -> EKAuthorizationStatus {
 /// left the calendar empty until the app was restarted.
 fn request_access_blocking(store: &EKEventStore) -> bool {
     let answer = Arc::new(Answer::new());
+    let before = access_status();
 
     let answer_cb = answer.clone();
     let block = RcBlock::new(move |granted: Bool, error: *mut NSError| {
@@ -200,6 +201,13 @@ fn request_access_blocking(store: &EKEventStore) -> bool {
             EKAuthorizationStatus::FullAccess => return true,
             EKAuthorizationStatus::Denied
             | EKAuthorizationStatus::Restricted => return false,
+            // "Add Events Only", chosen since we asked. Where it was that
+            // before, the dialog asking for more is still open.
+            EKAuthorizationStatus::WriteOnly
+                if before != EKAuthorizationStatus::WriteOnly =>
+            {
+                return false
+            }
             _ => {}
         }
         if !waited {

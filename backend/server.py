@@ -4360,7 +4360,7 @@ def _retag_sessions(session_ids: List[str], *, client=None, project=None) -> int
                 session.project = project
             _edit_unsaved(sid, client=client, project=project)
             svc.session_svc.save(session)
-            if client:
+            if client or project is not None:
                 _queue_hub_push(sid)
             done += 1
     return done

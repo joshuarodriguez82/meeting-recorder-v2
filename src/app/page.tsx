@@ -1269,7 +1269,12 @@ export default function Home() {
           )}
           {nav === "settings" && (
             <ViewErrorBoundary viewName="Settings">
-              <SettingsView onSaved={reloadSessions} />
+              <SettingsView
+                onSaved={reloadSessions}
+                sessions={sessions}
+                clients={existingClients}
+                onOpenSession={openSession}
+              />
             </ViewErrorBoundary>
           )}
           {nav === "help" && (

@@ -1240,7 +1240,7 @@ class RecordingService:
             t = _t.monotonic()
             # Set only when the merge itself returned. The cleanup at the
             # bottom deletes the raw capture on the strength of this.
-            merge_finished = False
+            merge_succeeded = False
             try:
                 with finalize_slot(on_queued=_mark_queued):
                     # We now hold the one process-wide finalize slot.
@@ -1277,16 +1277,25 @@ class RecordingService:
                         conference_room_mode=own.conference_room_mode,
                     )
                 session.audio_path = final_path
-                merge_finished = True
+                # The child can report success and leave a cut-off file.
+                # Called ready, that is what would be transcribed, and the
+                # rest of the meeting would be missing without a word. Only
+                # where the raw capture is there to do it again from.
+                problem = merged_wav_problem(final_path, own.mic_path)
+                merge_succeeded = problem is None
+                cut_off = bool(problem) and Path(own.mic_path).exists()
                 # Subprocess returned successfully — clear the
                 # in-progress marker immediately, before any of the
                 # (best-effort) integrity checks below run. Anything
                 # that goes wrong past this point is a reporting
                 # concern, not a "the audio isn't ready yet" one; the
                 # WAV is on disk at final_path right now.
-                session.finalize_status = None
+                session.finalize_status = "failed" if cut_off else None
                 session.finalize_started_at = None
-                session.finalize_error = None
+                session.finalize_error = (
+                    f"The saved recording is not whole: {problem}. It is put "
+                    f"together again when the app next starts."
+                    if cut_off else None)
                 # NOTE: ended_at is stamped earlier, right after
                 # capture.stop() — see the [stop] capture.stop() block
                 # above. Finalize's own cost lives here instead, kept
@@ -1322,7 +1331,9 @@ class RecordingService:
                         f"came back from the finalize subprocess — "
                         f"recording outcome as unknown, not as rejected.")
 
-                self._on_status("Recording saved. Ready to process.")
+                self._on_status(
+                    f"Error saving audio: {session.finalize_error}"
+                    if cut_off else "Recording saved. Ready to process.")
                 logger.info(
                     f"Audio saved to {final_path} ({duration_s:.1f}s)")
                 logger.info(
@@ -1636,10 +1647,6 @@ class RecordingService:
                 # recovers from them. KEEP_AUDIO_TEMPS=1 preserves them
                 # either way, for measure_aec.py.
                 keep_temps = os.environ.get("KEEP_AUDIO_TEMPS") == "1"
-                merge_problem = (
-                    merged_wav_problem(final_path, own.mic_path)
-                    if merge_finished else "the merge did not finish")
-                merge_succeeded = merge_problem is None
                 if merge_succeeded and not keep_temps:
                     for temp in (own.mic_path, loopback_path):
                         if temp and Path(temp).exists():
@@ -1654,8 +1661,7 @@ class RecordingService:
                 elif not merge_succeeded:
                     logger.warning(
                         f"[stop] {session.audio_path} is not the whole "
-                        f"recording ({merge_problem}) "
-                        f"— preserving temps for recovery: "
+                        f"recording — preserving temps for recovery: "
                         f"{own.mic_path} + {loopback_path}")
         elif session and own.chunk_count == 0:
             logger.warning("Recording stopped with no audio chunks captured.")

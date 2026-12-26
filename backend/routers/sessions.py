@@ -304,7 +304,9 @@ def _patch(session_id: str, req: SessionPatchRequest) -> dict:
     if (req.client is not None or req.project is not None
             or req.display_name is not None):
         _auto_export_to_client(session)
-    if session.client != old_client:
+    # The hub's record carries the title and the project too.
+    if (session.client != old_client or req.project is not None
+            or req.display_name is not None):
         _queue_hub_push(session_id)
     return {"ok": True}
 
@@ -423,6 +425,7 @@ def _rename_speaker(session_id: str, speaker_id: str,
             speaker.match_confidence = None
 
     svc.session_svc.save(session)
+    srv()._queue_hub_push(session_id)
     return {
         "ok": True,
         "speaker": _serialize_speaker(speaker),
@@ -528,6 +531,7 @@ def _reject_match(session_id: str, speaker_id: str) -> dict:
     speaker.match_confirmed = False
     speaker.display_name = speaker.speaker_id  # back to "SPEAKER_XX"
     svc.session_svc.save(session)
+    srv()._queue_hub_push(session_id)
     return {"ok": True, "speaker": _serialize_speaker(speaker)}
 
 
@@ -651,6 +655,7 @@ def _merge_speakers(session_id: str, req: SpeakerMergeRequest) -> dict:
     _refine_profile_after_merge(session, survivor)
     svc.session_svc.save(session)
     _auto_export_to_client(session, copy_audio=False)
+    srv()._queue_hub_push(session_id)
     logger.info(
         "Merged %s into %s on %s by request: %d segments now read as %r",
         ", ".join(result["absorbed"]), into, session_id,

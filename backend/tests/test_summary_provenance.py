@@ -398,3 +398,10 @@ def test_server_blob_is_empty_without_ticks():
         copilot_ticks: list = []
 
     assert server._copilot_observations_blob(_NoTicks()) == ""
+
+
+def test_a_summary_leaves_small_talk_out_whatever_the_template():
+    s, prompts = _capturing()
+    _run(s.summarize("Jane: how was the weekend?", "My own template"))
+    assert prompts[0].startswith("My own template") or "My own template" in prompts[0]
+    assert "Leave out small talk" in prompts[0]

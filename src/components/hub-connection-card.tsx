@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type HubConnection } from "@/lib/api";
+import { api, type HubConnection, type SessionSummary } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import { hubFormChanged, reasonOf } from "@/lib/hub-form";
+import { hubMeetingsToFix } from "@/lib/hub-meetings";
+import { HubMeetingsList } from "@/components/hub-meetings-list";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,11 +31,18 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
  * left the fields looking saved when nothing was. A failure stays on
  * the card, not only in a toast that is gone in a few seconds.
  */
-export function HubConnectionCard({ onRegisterSave }: {
+export function HubConnectionCard({
+  onRegisterSave, sessions = [], clients = [], onOpenSession, onSessionsChanged,
+}: {
   // Settings passes a setter; the card hands it a function that saves
   // pending changes and resolves to null (nothing to save), "ok", or
   // the reason it failed.
   onRegisterSave?: (fn: (() => Promise<string | null>) | null) => void;
+  // Every meeting, to say which are not on the hub or not complete.
+  sessions?: SessionSummary[];
+  clients?: string[];
+  onOpenSession?: (id: string, tab?: string) => void;
+  onSessionsChanged?: () => void;
 } = {}) {
   const [conn, setConn] = useState<HubConnection | null>(null);
   const [hubUrl, setHubUrl] = useState("");
@@ -116,7 +125,16 @@ export function HubConnectionCard({ onRegisterSave }: {
     return () => onRegisterSave?.(null);
   }, [onRegisterSave]);
 
+  const toFix = hubMeetingsToFix(sessions);
+
   const syncAll = async () => {
+    const n = toFix.unnamed.length;
+    if (n && !(await confirmDialog(
+      `${n} meeting${n === 1 ? " has" : "s have"} speakers without a name. `
+      + "The hub will show them as SPEAKER_03 and the like until you name "
+      + "them; the record is corrected when you do. Send now?",
+      { title: "Speakers without a name" },
+    ))) return;
     setBusy("sync");
     try {
       const res = await api.hubSyncAll();
@@ -161,8 +179,9 @@ export function HubConnectionCard({ onRegisterSave }: {
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Sends each processed meeting&apos;s summary, open action items and
-          decisions to your personal hub workspace. Every client gets its own
+          Sends each processed meeting&apos;s summary, open action items,
+          decisions and the names of who was there (never their email
+          addresses) to your personal hub workspace. Every client gets its own
           hub project, named after the client and created the first time one
           of its meetings is sent. Prep Brief and Live Co-Pilot read that
           project back. Transcripts and audio never leave this computer, and
@@ -207,6 +226,15 @@ export function HubConnectionCard({ onRegisterSave }: {
               </ul>
             )}
           </div>
+        )}
+
+        {connected && (
+          <HubMeetingsList
+            meetings={toFix}
+            clients={clients}
+            onOpenSession={onOpenSession}
+            onChanged={onSessionsChanged}
+          />
         )}
 
         <div className="space-y-2">

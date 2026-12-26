@@ -8,6 +8,7 @@ import {
 import type { CoPilotBoardItem } from "@/lib/api";
 import { followUps, openAsText } from "@/lib/copilot-followups";
 import { countPeople, isUnattributed } from "@/lib/speakers";
+import { countUnnamed } from "@/lib/hub-meetings";
 import { callClock } from "@/lib/recap";
 import { useRecordingStatus } from "@/lib/recording-status";
 import { RecapBody } from "./live-recap";
@@ -598,6 +599,17 @@ export function SessionDetailDialog({
         ) : session && (
           <Tabs value={tab} onValueChange={setTab} className="flex-1 flex flex-col min-h-0">
             <div className="px-6 pt-3 border-b">
+              {tab !== "speakers" && session.summary
+                && countUnnamed(session.speakers) > 0 && (
+                <p className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+                  {countUnnamed(session.speakers) === 1
+                    ? "1 speaker has no name yet."
+                    : `${countUnnamed(session.speakers)} speakers have no name yet.`}
+                  <button type="button" className="underline" onClick={() => setTab("speakers")}>
+                    Name them
+                  </button>
+                </p>
+              )}
               <TabsList variant="line" className="h-auto gap-1 p-0">
                 <TabsTrigger value="overview">Overview</TabsTrigger>
                 <TabsTrigger value="notes">

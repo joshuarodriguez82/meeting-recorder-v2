@@ -45,8 +45,18 @@ def as_sent(entry: Any) -> Optional[Sent]:
     def texts(key: str) -> List[str]:
         values = entry.get(key)
         return [str(v) for v in values] if isinstance(values, list) else []
-    return {"session": str(entry.get("session") or ""),
+    sent = {"session": str(entry.get("session") or ""),
             "tasks": texts("tasks"), "memories": texts("memories")}
+    # The version the hub gave the record when it was last corrected.
+    if isinstance(entry.get("version"), int):
+        sent["version"] = entry["version"]
+    # A mark of the record that was on its way when this was written.
+    if entry.get("sending"):
+        sent["sending"] = str(entry["sending"])
+    # What the hub calls the record, for its tasks to point to.
+    if entry.get("record"):
+        sent["record"] = str(entry["record"])
+    return sent
 
 
 class HubLedger:
