@@ -119,7 +119,7 @@ async def sync_briefing_from_outlook_web():
     if not svc.daily_briefing_svc:
         raise HTTPException(status_code=503,
                             detail="Briefing service not initialized")
-    summ = svc.summarizer or svc.live_summarizer
+    summ = srv()._briefing_ai()
     if summ is None:
         raise HTTPException(
             status_code=400,

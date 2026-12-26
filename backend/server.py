@@ -499,7 +499,7 @@ from services.speaker_profile_service import (
 from utils import events
 from utils import diagnostics_bundle
 from utils.atomic_io import copy_atomic
-from utils.endpoint_guard import llm_base_url_error, open_without_redirect
+from utils.endpoint_guard import is_local, llm_base_url_error, open_without_redirect
 from utils.logger import get_logger
 from utils.paths import resolve_within
 from utils.session_ids import is_session_id
@@ -754,6 +754,21 @@ def _model_choice(s) -> tuple:
     """The settings the speech models are loaded with."""
     return (s.whisper_model, s.hf_token, s.max_speakers,
             s.diarization_device)
+
+def _live_model_name(s, live_provider: str) -> str:
+    """The model the Live Co-Pilot asks for. Left blank it is the main
+    one, but only from the same kind of provider: a hosted one does not
+    know the other's models. A server on the user's own machine often has
+    just one and does not look at the name."""
+    if s.live_claude_model:
+        return s.live_claude_model
+    if (live_provider == "anthropic") == (s.ai_provider != "openai"):
+        return s.claude_model
+    if live_provider == "openai" and s.claude_model and is_local(
+            s.live_openai_base_url or s.openai_base_url):
+        return s.claude_model
+    raise ValueError("No model is chosen for the Live Co-Pilot's provider.")
+
 
 class Services:
     def __init__(self):
@@ -1211,12 +1226,14 @@ class Services:
                 have_llm = bool(s.openai_api_key) or bool(s.openai_base_url)
             else:
                 have_llm = bool(s.anthropic_api_key)
-            if have_llm:
+            live_provider = (s.live_ai_provider or "").strip().lower()
+            if have_llm or live_provider:
                 # Lazy import Summarizer (pulls in anthropic / openai SDKs)
                 global Summarizer
                 if Summarizer is None:
                     from core.summarizer import Summarizer as _Summarizer
                     Summarizer = _Summarizer
+            if have_llm:
                 try:
                     self.summarizer = Summarizer(
                         api_key=s.anthropic_api_key,
@@ -1240,10 +1257,11 @@ class Services:
             # cheap/free model the user picked for live ticks (local
             # Ollama, a free OpenRouter model, a smaller Anthropic
             # model). Unset → reuse the main summarizer so the tick
-            # endpoint doesn't have to branch.
-            live_provider = (s.live_ai_provider or "").strip().lower()
-            if live_provider and self.summarizer is not None:
+            # endpoint doesn't have to branch. It does not need a main
+            # provider: a local model can coach a call on its own.
+            if live_provider:
                 try:
+                    live_model = _live_model_name(s, live_provider)
                     if live_provider == "anthropic":
                         # Fall back to the main Anthropic key when the
                         # override-specific one is blank — users on
@@ -1253,13 +1271,13 @@ class Services:
                             s.live_anthropic_api_key or s.anthropic_api_key)
                         self.live_summarizer = Summarizer(
                             api_key=live_key,
-                            model=s.live_claude_model or s.claude_model,
+                            model=live_model,
                             provider="anthropic",
                         )
                     else:
                         self.live_summarizer = Summarizer(
                             api_key="",  # ignored for the openai path
-                            model=s.live_claude_model or s.claude_model,
+                            model=live_model,
                             provider="openai",
                             base_url=s.live_openai_base_url,
                             openai_api_key=s.live_openai_api_key,
@@ -2878,6 +2896,8 @@ async def _auto_extract_commitments(session) -> None:
         commits = await extract_commitments_from_session(
             svc.summarizer, session,
             customer_hint=session.client or "",
+            notes=_llm_notes(session),
+            call=_llm_call_with_retry,
         )
         if commits:
             await asyncio.to_thread(
@@ -3186,7 +3206,12 @@ def _save_voice_profile(session, speaker, name: str, emb,
         store.confirm_match(same_name.profile_id, emb, session.session_id)
         return "linked"
     # Case 3: brand-new name → create a fresh profile.
-    profile = store.create(name, emb, session.session_id)
+    try:
+        profile = store.create(name, emb, session.session_id)
+    except ValueError as e:
+        # The name still goes on this meeting.
+        logger.warning(f"No voice profile saved for this speaker: {e}")
+        return "skipped"
     speaker.profile_id = profile.profile_id
     return "created"
 
@@ -4513,6 +4538,15 @@ def _raise_if_finalizing_dict(data: dict) -> None:
 # the message. Keep this textual rather than catching specific
 # exception classes; the alternative is a fragile import-time SDK
 # detection that breaks the moment a new provider is added.
+def _briefing_ai():
+    """The AI client that reads a calendar: the main one, or the Live
+    Co-Pilot's when there is no main one. Not when the main one was
+    refused: then it is to be put right, not quietly replaced."""
+    if svc.summarizer is None and getattr(svc, "ai_problem", ""):
+        return None
+    return svc.summarizer or svc.live_summarizer
+
+
 async def _llm_call_with_retry(coro_factory, op_name: str,
                                 max_attempts: int = 3):
     delays = [2.0, 8.0, 30.0]
@@ -4598,12 +4632,12 @@ async def _run_extraction(session_id: str, extractor_name: str, field_name: str,
         # rebuilds the coroutine on each retry — coroutines can't be
         # awaited twice.
         meeting_date = _meeting_date(session)
+        images = _session_images(session)
 
         async def _invoke():
-            if extra_arg is not None:
-                return await method(transcript, extra_arg, notes=user_notes,
-                                    meeting_date=meeting_date)
-            return await method(transcript, notes=user_notes,
+            args = () if extra_arg is None else (extra_arg,)
+            return await method(transcript, *args, notes=user_notes,
+                                image_paths=images,
                                 meeting_date=meeting_date)
         result = await _llm_call_with_retry(_invoke, extractor_name)
         setattr(session, field_name, result)
@@ -4632,9 +4666,10 @@ async def _make_catch_up(session, transcript: str, notes: str) -> str:
     previous = cu.previous_meeting(rows, session)
     reader = cu.reader_context(getattr(svc.settings, "email_to", "") or "")
     try:
-        reply = await svc.summarizer.catch_up(
-            transcript, notes=notes, reader=reader,
-            previous=cu.previous_context(previous))
+        reply = await _llm_call_with_retry(
+            lambda: svc.summarizer.catch_up(
+                transcript, notes=notes, reader=reader,
+                previous=cu.previous_context(previous)), "catch_up")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Catch-up brief failed: {e}")
         return f"failed: {e}"
@@ -4654,7 +4689,8 @@ async def _make_slide_notes(session) -> str:
     if not sections:
         return "skipped (no slides)"
     try:
-        replies = await svc.summarizer.slide_notes(sections)
+        replies = await _llm_call_with_retry(
+            lambda: svc.summarizer.slide_notes(sections), "slide_notes")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Slide notes failed: {e}")
         return f"failed: {e}"
@@ -4677,8 +4713,9 @@ async def _resolve_copilot_followups(session, transcript: str,
             session.copilot_board = board
         return "skipped (nothing to check)"
     try:
-        results = await svc.summarizer.resolve_copilot_items(
-            transcript, pending, notes=notes)
+        results = await _llm_call_with_retry(
+            lambda: svc.summarizer.resolve_copilot_items(
+                transcript, pending, notes=notes), "copilot_followups")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Co-Pilot follow-up check failed: {e}")
         return f"failed: {e}"
@@ -4871,11 +4908,12 @@ async def _extract_structured_and_save(session_id: str) -> dict:
         # zero counts instead of failing the whole sweep.
         logger.info("structured: %s has no transcript — skipped", session_id)
         return {k: 0 for k in STRUCTURED_FIELDS}
-    parsed = await svc.summarizer.extract_structured(
-        session.full_transcript(),
-        notes=_llm_notes(session),
-        image_paths=_session_images(session),
-        meeting_date=_meeting_date(session))
+    parsed = await _llm_call_with_retry(
+        lambda: svc.summarizer.extract_structured(
+            session.full_transcript(),
+            notes=_llm_notes(session),
+            image_paths=_session_images(session),
+            meeting_date=_meeting_date(session)), "extract_structured")
     created_at = session.started_at.isoformat() if session.started_at else ""
     stamped = stamp_records(parsed, session.session_id, created_at)
     counts: dict = {}
@@ -5590,6 +5628,9 @@ def _gather_diagnostics() -> dict:
         if not s or not s.live_copilot_enabled:
             add("copilot_model", "Live Co-Pilot model", "info",
                 "Live Co-Pilot disabled")
+        elif getattr(svc, "live_ai_problem", ""):
+            add("copilot_model", "Live Co-Pilot model", "error",
+                svc.live_ai_problem)
         else:
             provider = (s.live_ai_provider or "").strip().lower()
             if provider and provider != "anthropic":

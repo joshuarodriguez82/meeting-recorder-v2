@@ -217,12 +217,27 @@ def roster_names(
         name = _name_from_entry(entry if isinstance(entry, str) else "")
         if not name:
             continue
-        key = name.casefold()
+        # By its words: "Doe, Jane [EMEA]" and "Jane Doe" are one person.
+        key = _person_key(name) or name.casefold()
         if key in seen:
             continue
         seen.add(key)
         out.append(name)
     return out
+
+
+_ROOM_TOKENS = frozenset({
+    "boardroom", "conference", "huddle", "room", "rooms"})
+
+
+def _is_room(entry: str) -> bool:
+    """Whether an invite entry is a meeting room, by its shown name or,
+    without one, its address."""
+    m = _ANGLE_ADDR_RE.match(entry)
+    name = (m.group("display").strip() if m else "") or (
+        m.group("addr") if m else entry)
+    words = re.split(r"[\W\d_]+", name.split("@")[0].casefold())
+    return any(w in _ROOM_TOKENS for w in words)
 
 
 def head_count(
@@ -233,7 +248,8 @@ def head_count(
 
     Counts EVERY entry, including the addresses `roster_names` cannot
     turn into a name (``jdoe@acme.example``): those are still people on
-    the call. Zero means the invite gave no attendee list at all (the
+    the call. A meeting room is not: the people in it are invited
+    themselves. A team's address is counted, as at least one. Zero means the invite gave no attendee list at all (the
     extension calendar source, which carries only the organiser), and
     callers must read that as "unknown", not as "one person"."""
     if not any(isinstance(a, str) and a.strip() for a in (attendees or ())):
@@ -241,11 +257,10 @@ def head_count(
     seen = set()
     for entry in [organizer or "", *(attendees or ())]:
         raw = (entry if isinstance(entry, str) else "").strip()
-        if not raw:
+        if not raw or _is_room(raw):
             continue
         parsed = _name_from_entry(raw)
-        key = parsed.casefold() if parsed else raw.casefold()
-        seen.add(key)
+        seen.add(_person_key(parsed) or raw.casefold())
     return len(seen)
 
 
@@ -258,6 +273,13 @@ def _name_tokens(name: str) -> frozenset:
     so "Doe, Jane [EMEA]" and "Jane Doe" compare equal."""
     plain = _BRACKETED_RE.sub(" ", name or "")
     return frozenset(t.casefold() for t in _NAME_TOKEN_RE.findall(plain))
+
+
+def _person_key(name: str) -> frozenset:
+    """The same for each way an invite writes one person: the words and
+    numbers of the name, in any order, without ``[EMEA]``-style tags."""
+    plain = _BRACKETED_RE.sub(" ", name or "").casefold()
+    return frozenset(re.findall(r"[^\W_]+", plain))
 
 
 def roster_has_name(name: str, roster: Sequence[str]) -> bool:

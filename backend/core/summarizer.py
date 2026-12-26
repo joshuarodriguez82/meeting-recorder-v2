@@ -40,7 +40,7 @@ from core._precision import (
 # Same "state it once" reasoning as _precision above: the roster rules
 # are text, they live in one module, and no builder paraphrases them.
 from core.speaker_roster import roster_block, roster_names
-from utils.endpoint_guard import llm_base_url_error
+from utils.endpoint_guard import is_local, llm_base_url_error
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -298,7 +298,8 @@ def _visual_instruction(n_imgs: int) -> str:
     )
 
 
-def _flag_truncation(text: str, truncated: bool, limit: int, model: str) -> str:
+def _flag_truncation(text: str, truncated: bool, limit: int, model: str,
+                     note: bool = True) -> str:
     """Make a hit token ceiling VISIBLE instead of silently returning a
     half-written artifact.
 
@@ -310,6 +311,9 @@ def _flag_truncation(text: str, truncated: bool, limit: int, model: str) -> str:
     complete. Raising the budgets fixes the common case; this makes any
     remaining case self-evident instead of a mystery the user has to
     notice by reading to the end.
+
+    ``note=False`` for JSON: only the log says it, because a sentence
+    after the JSON makes what did arrive unreadable too.
     """
     if not truncated:
         return text
@@ -317,11 +321,45 @@ def _flag_truncation(text: str, truncated: bool, limit: int, model: str) -> str:
         f"Output TRUNCATED at max_tokens={limit} on {model} — returned "
         f"{len(text)} chars; artifact is incomplete."
     )
+    if not note:
+        return text
     return (
         f"{text.rstrip()}\n\n---\n"
         f"⚠️ **This output was cut off** — the model hit its {limit:,}-token "
         f"limit. Re-run this step to regenerate it in full."
     )
+
+
+#: Statuses an OpenAI-compatible server answers with when it does not
+#: know ``response_format``. A timeout, a rate limit or a bad key is not
+#: one: asking again without the parameter would only double it.
+_FORMAT_REFUSED = frozenset({400, 404, 415, 422, 501})
+
+
+class NoAnswer(RuntimeError):
+    """A reply without an answer. ``status_code`` is the error it carries,
+    so that it is handled like the same error sent as a status."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _first_choice(resp, model: str):
+    """The answer in an OpenAI-compatible reply. OpenRouter reports an
+    upstream failure as a 200 with an ``error`` and no choices."""
+    choices = getattr(resp, "choices", None)
+    if choices:
+        return choices[0]
+    error = getattr(resp, "error", None)
+    why, code = error, None
+    if isinstance(error, dict):
+        why, code = error.get("message"), error.get("code")
+    status = int(code) if str(code).isdecimal() else None
+    raise NoAnswer(
+        f"{model} sent no answer"
+        + (f" (error {status})" if status else "")
+        + (f": {str(why)[:200]}" if why else ""), status)
 
 
 def _coerce_json(text: str) -> Optional[dict]:
@@ -490,6 +528,7 @@ class Summarizer:
             effective_base = (base_url or "").strip() or "https://openrouter.ai/api/v1"
             # Settings checks the address when it is saved, but one can
             # also come from an older version or from the file itself.
+            self._local = is_local(effective_base)
             refused = llm_base_url_error(effective_base)
             if refused:
                 raise ValueError(f"The AI provider's Base URL {refused}.")
@@ -574,7 +613,8 @@ class Summarizer:
                     image_paths: Optional[List[str]] = None,
                     json_mode: bool = False,
                     cache_prefix: str = "",
-                    image_limit: Optional[int] = None) -> str:
+                    image_limit: Optional[int] = None,
+                    live: bool = False) -> str:
         """
         Provider-agnostic "one-shot user prompt → assistant text" helper.
 
@@ -587,6 +627,9 @@ class Summarizer:
         vision-capable; the OpenAI-compat path covers local/text-only
         models (Ollama etc.) where blindly sending images would error,
         so there we silently fall back to text-only.
+
+        `live`: someone is waiting for this during a call, so the
+        caller's `timeout` is kept instead of being raised.
         """
         if self._provider == "anthropic":
             imgs = (
@@ -642,7 +685,8 @@ class Summarizer:
                         budget = bigger
                         continue
                 break
-            return _flag_truncation(text, truncated, budget, self._model)
+            return _flag_truncation(text, truncated, budget, self._model,
+                                    note=not json_mode)
         # OpenAI-compatible (OpenRouter / Ollama / LM Studio / ...).
         # Text-only — see docstring.
         #
@@ -654,7 +698,14 @@ class Summarizer:
         # transcript routinely needs minutes. Floor the timeout at 600s
         # (10 min) for local providers so a real generation isn't killed
         # mid-flight; still bounded so a genuine hang eventually fails.
-        local_timeout = max(timeout, 600.0)
+        # A hosted model answers sooner, though the free ones can take
+        # minutes over a long summary. During a call a hosted model gets
+        # what the caller asked for: the next suggestion waits behind
+        # this one. A local model still gets time to load.
+        if getattr(self, "_local", False):
+            timeout = max(timeout, 120.0 if live else 600.0)
+        elif not live:
+            timeout = max(timeout, 300.0)
         # No prompt caching on the OpenAI-compat providers (local models,
         # OpenRouter): recombine into the single string they expect, in
         # the same order the Anthropic path sends it.
@@ -668,33 +719,43 @@ class Summarizer:
         # servers) honor response_format to force a clean JSON object.
         # Older / smaller endpoints (some Ollama builds, a few OpenRouter
         # models) reject the param — so we try WITH it and fall back to a
-        # plain call on any error rather than failing the whole tick.
+        # plain call when they say so.
         if json_mode:
             try:
                 resp = await asyncio.wait_for(
                     self._openai_client.chat.completions.create(
                         **kwargs, response_format={"type": "json_object"}),
-                    timeout=local_timeout,
+                    timeout=timeout,
                 )
+                choice = _first_choice(resp, self._model)
                 return _flag_truncation(
-                    resp.choices[0].message.content or "",
-                    getattr(resp.choices[0], "finish_reason", None) == "length",
+                    choice.message.content or "",
+                    getattr(choice, "finish_reason", None) == "length",
                     max_tokens,
                     self._model,
+                    note=False,
                 )
             except Exception as e:
+                status = getattr(e, "status_code", None)
+                # Some local servers answer 500 to a parameter they can't
+                # read. From a hosted one it is a failure like any other.
+                if status not in _FORMAT_REFUSED and not (
+                        status == 500 and self._local):
+                    raise
                 logger.info(
                     "response_format=json_object rejected by %s (%s); "
                     "retrying without it", self._model, type(e).__name__)
         resp = await asyncio.wait_for(
             self._openai_client.chat.completions.create(**kwargs),
-            timeout=local_timeout,
+            timeout=timeout,
         )
+        choice = _first_choice(resp, self._model)
         return _flag_truncation(
-            resp.choices[0].message.content or "",
-            getattr(resp.choices[0], "finish_reason", None) == "length",
+            choice.message.content or "",
+            getattr(choice, "finish_reason", None) == "length",
             max_tokens,
             self._model,
+            note=not json_mode,
         )
 
     async def stream_chat(self, prompt: str, max_tokens: int = 2048):
@@ -1026,7 +1087,8 @@ class Summarizer:
             # support it (Gemini, most OpenAI-compat) — best-effort with
             # a plain-call fallback inside _chat.
             raw = await self._chat(
-                prompt, max_tokens=tokens, timeout=timeout_s, json_mode=True)
+                prompt, max_tokens=tokens, timeout=timeout_s, json_mode=True,
+                live=True)
         except Exception as e:
             # Include the exception type because some exceptions
             # (asyncio.TimeoutError in particular) have an empty __str__,
@@ -1147,7 +1209,8 @@ class Summarizer:
             f"{transcript or '(nothing transcribed yet)'}\n\n"
             f"QUESTION: {question}")
         tokens = 400 if self._provider == "anthropic" else 1200
-        raw = await self._chat(prompt, max_tokens=tokens, timeout=timeout_s)
+        raw = await self._chat(prompt, max_tokens=tokens, timeout=timeout_s,
+                               live=True)
         return (raw or "").strip()
 
     async def live_recap(

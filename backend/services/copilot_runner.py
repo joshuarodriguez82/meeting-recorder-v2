@@ -72,6 +72,7 @@ class CopilotRunner:
         self.last_error_detail: Optional[str] = None
         self.last_tick_at: Optional[str] = None
         self.last_segment_count = 0
+        self._last_line: Dict[bool, Any] = {}
 
     # ── per-recording state ──────────────────────────────────────────
 
@@ -91,6 +92,8 @@ class CopilotRunner:
         self.last_error = self.last_error_detail = None
         self.last_tick_at = None
         self.last_segment_count = 0
+        # The newest line each kind of tick has read, by ``hot``.
+        self._last_line = {}
 
     def _persist(self, session) -> None:
         if session is not None:
@@ -105,11 +108,14 @@ class CopilotRunner:
     async def tick(self, hot: bool = False) -> Optional[Dict[str, Any]]:
         """Run one tick now. None when there is nothing to coach (not
         recording, Co-Pilot off, no model). Never raises."""
-        deps = self._deps()
-        if deps is None:
-            return None
-        self._bind(deps.session)
         async with self._lock:
+            # Asked for in here: the tick before this one can have taken
+            # until after its recording ended and the next one began.
+            deps = self._deps()
+            if deps is None:
+                return None
+            self._bind(deps.session)
+            board, bound = self._board, self._session_id
             window = HOT_WINDOW_S if hot else WIDE_WINDOW_S
             segments = deps.transcriber.recent_segments(last_seconds=window)
             interval = (max(MIN_HOT_INTERVAL_S, deps.hot_interval_s) if hot
@@ -129,7 +135,7 @@ class CopilotRunner:
                     custom_context=deps.custom_context,
                     prior_ticks=list(getattr(deps.session, "copilot_ticks",
                                              None) or []),
-                    board_memory=self._board.prompt_memory(),
+                    board_memory=board.prompt_memory(),
                     mode_name=deps.mode_name, mode_prompt=deps.mode_prompt,
                     meeting_type_name=deps.type_name,
                     meeting_type_prompt=deps.type_prompt,
@@ -139,6 +145,13 @@ class CopilotRunner:
                 result = {"error": "error",
                           "error_detail": f"{type(e).__name__}: {e}"[:200]}
 
+            if self._session_id != bound:
+                # Another recording started while the model was thinking.
+                # The board and the clocks are that one's now.
+                logger.info("Co-Pilot answer dropped: its recording is over")
+                return None
+            if not result.get("error"):
+                self._last_line[hot] = self._newest_line(segments)
             now_iso = datetime.now().isoformat(timespec="seconds")
             payload = {
                 "clarifying_questions": result.get("clarifying_questions") or [],
@@ -163,14 +176,28 @@ class CopilotRunner:
             if (payload["clarifying_questions"] or payload["risks"]
                     or payload["follow_ups"]):
                 # Kept as before: the post-meeting summary reads ticks.
+                # Without the board: that is saved once, on the session.
                 deps.session.copilot_ticks.append(payload)
                 # Meaning-level matching loads a sentence model the first
                 # time: off the event loop. merge() itself is instant.
-                await asyncio.to_thread(self._board.prepare, payload)
-                self._board.merge(payload, now=now_iso)
-                self._persist(deps.session)
-            payload["board"] = self._board.to_list()
-            return payload
+                await asyncio.to_thread(board.prepare, payload)
+                board.merge(payload, now=now_iso)
+                deps.session.copilot_board = board.to_list()
+            return {**payload, "board": board.to_list()}
+
+    @staticmethod
+    def _newest_line(segments) -> Any:
+        if not segments:
+            return None
+        last = segments[-1]
+        return last.get("id"), last.get("end"), last.get("text")
+
+    def _nothing_new(self, deps: TickDeps, hot: bool) -> bool:
+        """Nobody has said anything since the last tick of this kind."""
+        window = HOT_WINDOW_S if hot else WIDE_WINDOW_S
+        newest = self._newest_line(
+            deps.transcriber.recent_segments(last_seconds=window))
+        return newest is None or newest == self._last_line.get(hot)
 
     def due(self, deps: TickDeps) -> Optional[bool]:
         """Which tick is due now: False = wide, True = hot, None = none."""
@@ -201,6 +228,13 @@ class CopilotRunner:
         which = self.due(deps)
         if which is None or self._lock.locked():
             return None
+        if self._nothing_new(deps, which):
+            # Not asked, so not paid for. Looked at again one interval on.
+            if which:
+                self._last_hot = self._clock()
+            else:
+                self._last_wide = self._clock()
+            return None
         return await self.tick(hot=which)
 
     async def run_forever(self, poll_s: float = 2.0) -> None:
@@ -216,6 +250,8 @@ class CopilotRunner:
 
     def set_item_status(self, item_id: str, status: str):
         deps = self._deps()
+        if deps is not None:
+            self._bind(deps.session)
         item = self._board.set_status(item_id, status)
         if deps is not None:
             self._persist(deps.session)

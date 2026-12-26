@@ -68,14 +68,21 @@ COVERAGE = 0.7
 #: Relative levels closer than this can't say which copy leaked.
 AMBIGUOUS_DB = 3.0
 
+#: How far below its stream's usual level a few words have to be to count
+#: as a leak of a longer sentence. Leaks lose 15 to 25 dB; people answer a
+#: few dB quieter, in words the long sentence often has too.
+SHORT_LEAK_DB = 10.0
+
 #: Recent chunk levels kept per source for the median.
 LEVEL_HISTORY = 30
 
-_WORD = re.compile(r"[a-z0-9']+")
+#: Letters of any alphabet: with a-z only, a line in Greek had no words
+#: and "déjà" had two.
+_WORD = re.compile(r"(?:[^\W_]|')+")
 
 
 def words(text: str) -> List[str]:
-    return _WORD.findall((text or "").lower())
+    return _WORD.findall((text or "").casefold())
 
 
 def _coverage(needle: Sequence[str], haystack: Sequence[str]) -> float:
@@ -85,6 +92,15 @@ def _coverage(needle: Sequence[str], haystack: Sequence[str]) -> float:
     sm = SequenceMatcher(None, needle, haystack, autojunk=False)
     matched = sum(b.size for b in sm.get_matching_blocks())
     return matched / float(len(needle))
+
+
+def _longest_run(needle: Sequence[str], haystack: Sequence[str]) -> float:
+    """Fraction of ``needle`` found inside ``haystack`` in one piece. Of a
+    long sentence almost any short reply can be found in scattered words."""
+    if not needle or not haystack:
+        return 0.0
+    sm = SequenceMatcher(None, needle, haystack, autojunk=False)
+    return sm.find_longest_match().size / float(len(needle))
 
 
 @dataclass
@@ -124,9 +140,15 @@ class CrossStreamDeduper:
         self._levels.clear()
 
     def _relative(self, source: str, level_db: float) -> float:
-        hist = self._levels.setdefault(source, deque(maxlen=LEVEL_HISTORY))
-        hist.append(level_db)
-        return level_db - statistics.median(hist)
+        return level_db - statistics.median(
+            [*self._levels.get(source, ()), level_db])
+
+    def _remember_level(self, source: str, level_db: float) -> None:
+        """What this stream normally sounds like. Leaked copies are not
+        that: counted in, a run of them pulls the median down to their own
+        level and the next one passes for normal speech."""
+        self._levels.setdefault(
+            source, deque(maxlen=LEVEL_HISTORY)).append(level_db)
 
     def observe(self, source: str, segment_ids: List[int], text: str,
                 level_db: float) -> Decision:
@@ -151,7 +173,16 @@ class CrossStreamDeduper:
                 # The other stream's chunks that hold these words.
                 matched = [c for c in others
                            if _coverage(c.words, chunk.words) >= 0.5]
-                if matched:
+                # And a longer one that has the whole of this chunk in it:
+                # a few leaked words of a long sentence. It can show this
+                # copy up as the leak, but is never taken back for it: that
+                # would lose the rest of the sentence.
+                longer = [c for c in others if c not in matched
+                          and _longest_run(chunk.words, c.words) >= self._coverage]
+                if longer and chunk.rel_db < min(
+                        c.rel_db for c in longer) - SHORT_LEAK_DB:
+                    decision.drop = True
+                elif matched:
                     loudest = max(c.rel_db for c in matched)
                     quietest = min(c.rel_db for c in matched)
                     if chunk.rel_db > loudest + self._ambiguous_db:
@@ -166,4 +197,5 @@ class CrossStreamDeduper:
 
         if not decision.drop:
             self._recent.append(chunk)
+            self._remember_level(source, level_db)
         return decision
