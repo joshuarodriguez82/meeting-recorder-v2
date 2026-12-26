@@ -50,6 +50,9 @@ def as_sent(entry: Any) -> Optional[Sent]:
     # The version the hub gave the record when it was last corrected.
     if isinstance(entry.get("version"), int):
         sent["version"] = entry["version"]
+    # A mark of the record that was on its way when this was written.
+    if entry.get("sending"):
+        sent["sending"] = str(entry["sending"])
     return sent
 
 

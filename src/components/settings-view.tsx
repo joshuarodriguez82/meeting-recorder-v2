@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, formatBytes, type ArchiveStatus, type McpClientState, type McpStatus, type Settings, type TemplateEntry, type CoPilotPromptEntry } from "@/lib/api";
+import { api, formatBytes, type ArchiveStatus, type McpClientState, type McpStatus, type SessionSummary, type Settings, type TemplateEntry, type CoPilotPromptEntry } from "@/lib/api";
 import { MCP_CLIENTS, mcpClient, mcpConfigSnippet } from "@/lib/mcp-config";
 import {
   estimateCopilotCost, formatUsd, hasKnownRate, loadCustomRates, rateKey,
@@ -183,7 +183,12 @@ function isMac(): boolean {
   return navigator.userAgent.toLowerCase().includes("mac");
 }
 
-export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
+export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
+  onSaved?: () => void;
+  sessions?: SessionSummary[];
+  clients?: string[];
+  onOpenSession?: (id: string, tab?: string) => void;
+} = {}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [storage, setStorage] = useState<{
     total_bytes: number;
@@ -780,7 +785,13 @@ export function SettingsView({ onSaved }: { onSaved?: () => void } = {}) {
           and only hidden on the other tabs: taken away, it lost what had
           been typed, and Save Settings saved nothing of it. */}
       <div className={tab === "integrations" ? undefined : "hidden"}>
-        <HubConnectionCard onRegisterSave={registerHubSave} />
+        <HubConnectionCard
+          onRegisterSave={registerHubSave}
+          sessions={sessions}
+          clients={clients}
+          onOpenSession={onOpenSession}
+          onSessionsChanged={onSaved}
+        />
       </div>
 
       {tab === "integrations" && (<>

@@ -379,12 +379,14 @@ def test_meetings_pushed_by_2_90_bindings_are_not_sent_again(svc, hub, tmp_path)
     assert svc.push_session(session, force=True)["skipped"] is True
     assert hub.calls == []
 
-    # Re-processed later with a new action item: only that item goes, to P-37.
+    # Re-processed later with a new action item: only that item goes, to
+    # P-37. (This hub lists no record that could be corrected.)
     session.action_items_struct.append(
         ActionItem(text="Confirm carrier port date", owner="Bo Noh", status="open"))
     svc.push_session(session)
-    assert hub.names() == ["create_task"]
-    assert hub.calls[0][1]["project_id"] == "P-37"
+    assert hub.names()[-1] == "create_task"
+    assert "record_session" not in hub.names()
+    assert hub.calls[-1][1]["project_id"] == "P-37"
 
 
 def test_disconnect_removes_the_connection_and_token(svc, hub):

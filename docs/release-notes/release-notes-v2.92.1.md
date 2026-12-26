@@ -1,4 +1,4 @@
-# v2.92.1: meeting records on the Context Hub read well and are complete
+# v2.92.1: complete meeting records on the Context Hub, with names
 
 ## Install (macOS)
 
@@ -43,16 +43,38 @@ App-only. The Chrome extension stays at **1.26.0**.
 Hub). It corrects the records that are already there. Records that were
 edited or deleted on the hub are left as they are.
 
-## What changed
+## New
+
+- **Speakers without a name.** Settings, AI Context Hub lists the meetings
+  whose speakers are still called "SPEAKER_03", with a button to name them.
+  **Send past meetings** warns about them first, and an open meeting says so
+  at the top. A new meeting is still sent as soon as it is processed; name
+  its speakers afterwards and its record is corrected. Tasks that were sent
+  already keep the wording they had.
+- **Attendees.** The record says who was there: the speakers with a name, and
+  the others on the invite, marked "invited". Names only, never an email
+  address, and no meeting rooms.
+- **Meetings that were not sent.** A meeting without a client stays off the
+  hub. The same card lists them, and a client can be assigned right there.
+- **Changes follow.** A new title or project, or merged speakers, corrects
+  the record as well.
+- **Summaries keep to the work.** New summaries leave out small talk, personal
+  matters and audio trouble, whatever template is used. An older meeting
+  gets this when it is processed again.
+
+## Fixed
 
 - **Plain text.** Headings and names arrived with stray symbols, such as
   `*Date:** Monday`.
 - **Whole summaries.** A summary ended at its 30th line, which is the most
-  the hub takes. Short lines are joined now so that all of it fits. When a
-  very long one still does not, its last line says how many are missing.
+  the hub takes, and a paragraph at 500 characters. Lines are joined or split
+  now so that it fits. When a very long one still does not, its last line
+  says how many are missing.
 - **The right time.** Local times were sent as UTC, so meetings were filed
   some hours off.
 - **No second record.** Sending a meeting again after it was reprocessed
-  added another record. It corrects the first one now.
+  added another record. It corrects the first one now. The same goes for a
+  meeting whose first sending was cut off by the network.
 
-Decisions, tasks and next steps are not affected by any of these.
+In a client project with more than 100 meeting records, only the newest 100
+can be corrected.

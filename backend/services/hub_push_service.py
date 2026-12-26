@@ -34,6 +34,7 @@ import hashlib
 import itertools
 import json
 import re
+import textwrap
 import threading
 import time
 import urllib.error
@@ -41,9 +42,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from config import secrets
+from core.speaker_roster import is_unnamed, meeting_people
 from services.hub_ledger import HubLedger, Sent, as_sent, nothing_sent
 from utils.atomic_io import write_text_atomic
 from utils.endpoint_guard import open_without_redirect
@@ -183,6 +185,20 @@ def _read_reply(resp: Any, rpc_id: int, timeout_s: float) -> str:
     return last
 
 
+def _content_mark(goal: Any, done: Any, next_steps: Any) -> str:
+    """Tells whether a record on the hub is the one we wrote."""
+    texts = [str(goal or "").strip(),
+             [str(t).strip() for t in done or []],
+             [str(t).strip() for t in next_steps or []]]
+    raw = json.dumps(texts, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _mark_of(record: Dict[str, Any]) -> str:
+    return _content_mark(
+        record.get("goal"), record.get("done"), record.get("nextSteps"))
+
+
 def _payload_fingerprint(args: Dict[str, Any]) -> str:
     """What a session record says, ignoring the order of its list fields,
     so items that only moved around do not count as a change."""
@@ -199,7 +215,8 @@ _RECORDS_LISTED = 100
 # What update_session can change of a record.
 _CORRECTABLE = frozenset((
     "goal", "started_at", "ended_at", "done", "decisions", "open_questions",
-    "next_steps", "links"))
+    "next_steps", "links", "attendees"))
+_RECORDS_CACHE_TTL_S = 60.0
 
 
 def _parse_records(
@@ -395,8 +412,7 @@ def _plain_lines(markdown: Optional[str]) -> List[str]:
         line = _ITALIC_RE.sub(r"\1", _BOLD_RE.sub(r"\2", line)).strip()
         if heading and line[-1:] not in ".:;!?":
             line += ":"
-        if line:
-            lines.append(line[:_MAX_ENTRY])
+        lines += textwrap.wrap(line, _MAX_ENTRY, break_on_hyphens=False)
     return lines
 
 
@@ -404,11 +420,16 @@ def _extract_bullets(markdown: Optional[str], limit: int) -> List[str]:
     return _plain_lines(markdown)[:limit]
 
 
+def _joined(a: str, b: str) -> str:
+    return a + (" " if a[-1:] in ".:;!?" else ". ") + b
+
+
 def _summary_lines(markdown: Optional[str]) -> List[str]:
     """A summary in the entries the hub takes. A longer one has its
-    shortest neighbours joined, so that all of it arrives."""
-    lines = _plain_lines(markdown)
-    counts = [1] * len(lines)
+    shortest neighbours joined, so that all of it arrives. Where that
+    leaves gaps, each entry is filled up before the next."""
+    plain = _plain_lines(markdown)
+    lines, counts = list(plain), [1] * len(plain)
     while len(lines) > _MAX_DONE:
         joins = [(len(a) + len(b), i)
                  for i, (a, b) in enumerate(zip(lines, lines[1:]))
@@ -418,13 +439,50 @@ def _summary_lines(markdown: Optional[str]) -> List[str]:
         if not joins:
             break
         i = min(joins)[1]
-        gap = " " if lines[i][-1:] in ".:;!?" else ". "
-        lines[i:i + 2] = [lines[i] + gap + lines[i + 1]]
+        lines[i:i + 2] = [_joined(lines[i], lines[i + 1])]
         counts[i:i + 2] = [counts[i] + counts[i + 1]]
+    if len(lines) > _MAX_DONE:
+        full, held = plain[:1], [1]
+        for line in plain[1:]:
+            if len(full[-1]) + len(line) + 2 <= _MAX_ENTRY:
+                full[-1] = _joined(full[-1], line)
+                held[-1] += 1
+            else:
+                full.append(line)
+                held.append(1)
+        if sum(held[_MAX_DONE - 1:]) < sum(counts[_MAX_DONE - 1:]) or (
+                len(full) <= _MAX_DONE):
+            lines, counts = full, held
     if len(lines) > _MAX_DONE:
         left = sum(counts[_MAX_DONE - 1:])
         lines[_MAX_DONE - 1:] = [f"{left} more lines are in Meeting Recorder"]
     return lines
+
+
+_SPEAKER_LABEL_RE = re.compile(r"\bSPEAKER[_ ]0*(\d+)\b", re.I)
+
+
+def _naming(session: Any) -> Callable[[str], str]:
+    """Puts today's names where a text says "SPEAKER_03". The AI wrote its
+    texts with the names there were then."""
+    names: Dict[int, str] = {}
+    for label, speaker in (getattr(session, "speakers", None) or {}).items():
+        match = _SPEAKER_LABEL_RE.fullmatch(str(label))
+        name = (getattr(speaker, "display_name", "") or "").strip()
+        if match and not is_unnamed(name):
+            names[int(match.group(1))] = name
+    return lambda text: _SPEAKER_LABEL_RE.sub(
+        lambda m: names.get(int(m.group(1)), m.group(0)), text)
+
+
+def _attendees(session: Any) -> List[Dict[str, str]]:
+    people = meeting_people(
+        [getattr(s, "display_name", "")
+         for s in (getattr(session, "speakers", None) or {}).values()],
+        getattr(session, "attendees", None),
+        getattr(session, "organizer", "") or "")
+    return [{"name": name[:120], **({} if spoke else {"role": "invited"})}
+            for name, spoke in people][:50]
 
 
 def _build_session_payload(
@@ -435,7 +493,8 @@ def _build_session_payload(
     sid = (getattr(session, "session_id", "") or "").strip()
     goal = (f"Meeting: {title}" if title else f"Meeting session {sid}")[:500]
 
-    done = _summary_lines(getattr(session, "summary", None))
+    named = _naming(session)
+    done = _summary_lines(named(getattr(session, "summary", None) or ""))
     if not done:
         done = [f"Recorded and processed meeting {title or sid}"[:500]]
 
@@ -484,12 +543,16 @@ def _build_session_payload(
         "kind": "meeting",
         "goal": goal,
         "done": done,
-        "next_steps": next_steps,
+        "next_steps": [named(s)[:_MAX_ENTRY] for s in next_steps],
     }
     if decisions:
-        args["decisions"] = decisions
+        args["decisions"] = [named(s)[:_MAX_ENTRY] for s in decisions]
     if open_questions:
-        args["open_questions"] = open_questions
+        args["open_questions"] = [
+            named(s)[:_MAX_ENTRY] for s in open_questions]
+    attendees = _attendees(session)
+    if attendees:
+        args["attendees"] = attendees
     started = _to_iso_utc(getattr(session, "started_at", None))
     ended = _to_iso_utc(getattr(session, "ended_at", None))
     if started:
@@ -578,6 +641,9 @@ class HubPushService:
         # its hub project. Falls back to the session's own client string.
         self._client_label = client_label or (lambda key: "")
         self._ctx_cache: Dict[str, Tuple[float, float, str]] = {}
+        # The records of the hub projects asked about: (when, rows).
+        self._records_cache: Dict[Tuple[str, str, str],
+                                  Tuple[float, List[Dict[str, Any]]]] = {}
         self._ctx_lock = threading.Lock()
         self._session_locks: Dict[str, threading.Lock] = {}
         self._session_locks_guard = threading.Lock()
@@ -1504,17 +1570,19 @@ class HubPushService:
     # ── outbound push ────────────────────────────────────────────────
 
     def push_session(self, session: Any, *, force: bool = False) -> Dict[str, Any]:
-        """Push one processed session's structured outcomes to Context Hub."""
+        """Send the hub what it lacks of one processed session, and correct
+        its record when that no longer says the same. ``force`` is what
+        older callers pass; every push does all of it."""
         sid = (getattr(session, "session_id", "") or "").strip()
         with self._session_lock(sid):
-            return self._push_session_locked(session, sid=sid, force=force)
+            return self._push_session_locked(session, sid=sid)
 
     def _push_session_locked(
-        self, session: Any, *, sid: str, force: bool
+        self, session: Any, *, sid: str
     ) -> Dict[str, Any]:
         target = self._target(session)
         try:
-            return self._send(session, target, sid=sid, force=force)
+            return self._send(session, target, sid=sid)
         except HubPermanent as e:
             # The client's project can have been deleted on the hub. Then
             # there is a new one, which has nothing of the client yet.
@@ -1522,7 +1590,7 @@ class HubPushService:
                 raise
             self._forget_client_project(target.client)
             return self._send(
-                session, self._target(session), sid=sid, force=force)
+                session, self._target(session), sid=sid)
 
     def _target(self, session: Any) -> "_Target":
         """Where a session goes."""
@@ -1598,7 +1666,7 @@ class HubPushService:
         return "not found" in why and target.project_id.lower() in why
 
     def _send(
-        self, session: Any, target: "_Target", *, sid: str, force: bool
+        self, session: Any, target: "_Target", *, sid: str
     ) -> Dict[str, Any]:
         # The hub project is the client, so the recorder project it was
         # filed under travels with the record.
@@ -1630,12 +1698,10 @@ class HubPushService:
             session_fp=session_fp, open_items=open_items, decisions=decisions,
         )
 
-        # The session record goes once. A forced sync corrects it when what
-        # it would say has changed (the meeting was re-processed); an
-        # automatic push leaves a meeting the hub already has alone.
-        send_session = not sent["session"] or (
-            force and sent["session"] != session_fp
-        )
+        # The session record goes once, and is corrected when what it would
+        # say has changed: processed again, renamed, a speaker named.
+        send_session = sent["session"] != session_fp
+        named = _naming(session)
         new: List[Tuple[str, str, str, Dict[str, Any]]] = []
         for key, tool, items, args_for in (
             ("tasks", "create_task", open_items, _task_args),
@@ -1649,7 +1715,9 @@ class HubPushService:
                     new.append((key, tool, fp, {
                         "workspace_id": target.workspace_id,
                         "project_id": target.project_id,
-                        **args_for(item, sid, recorder_project),
+                        **{k: named(v) if isinstance(v, str) else v
+                           for k, v in args_for(
+                               item, sid, recorder_project).items()},
                     }))
 
         if not (send_session or new):
@@ -1671,17 +1739,12 @@ class HubPushService:
         # push here, not after the hub has something nobody remembers.
         self._save_sent(target, sid, sent)
         if send_session:
-            if sent["session"]:
-                corrected = self._correct_record(
-                    hub_url, token, target, sid, session_args, sent)
-            else:
-                corrected = True
-                self._call_mcp_tool(
-                    hub_url, token, "record_session", session_args,
-                    scope=target.scope,
-                )
-            if corrected:
+            if self._put_record(
+                    hub_url, token, target, sid, session_args, sent):
                 sent["session"] = session_fp
+                sent.pop("sending", None)
+            else:
+                send_session = False
             self._save_sent(target, sid, sent)
 
         created = {"tasks": 0, "memories": 0}
@@ -1720,22 +1783,30 @@ class HubPushService:
             "refused": len(refusals),
         }
 
-    def _correct_record(
+    def _put_record(
         self, hub_url: str, token: str, target: "_Target", sid: str,
         session_args: Dict[str, Any], sent: Sent,
     ) -> bool:
-        """Bring the hub's record of a meeting up to date. A second record
-        would stand beside the first one. False: to be tried again."""
-        text, structured = self._call_mcp_tool_raw(
-            hub_url, token, "use_tool",
-            {"name": "list_sessions", "arguments": {
-                "workspace_id": target.workspace_id,
-                "project_id": target.project_id,
-                "kind": "meeting", "limit": _RECORDS_LISTED,
-                "detail": "full"}},
-            scope=target.scope,
-        )
-        records = _parse_records(text, structured)
+        """Record a meeting on the hub, or correct the record that is
+        there: a second one would stand beside it. False: to be tried
+        again.
+
+        What is about to be sent is noted first. An answer that got lost
+        then looks like what it is, and not like a meeting that was never
+        recorded, or one somebody edited on the hub."""
+        before = sent.get("sending")
+        if not (sent["session"] or before):
+            self._note_sending(target, sid, session_args, sent)
+            try:
+                self._call_mcp_tool(
+                    hub_url, token, "record_session", session_args,
+                    scope=target.scope,
+                )
+            finally:
+                # Also when it failed: it may have arrived all the same.
+                self._forget_records(target)
+            return True
+        records = self._records(hub_url, token, target)
         if records is None:
             logger.warning("context hub: its list of meetings was not "
                            f"understood, so session {sid} is not corrected")
@@ -1744,27 +1815,87 @@ class HubPushService:
         record = next((r for r in records if any(
             isinstance(link, dict) and link.get("id") == ref
             for link in r.get("links") or [])), None)
+        if record is None and not sent["session"]:
+            # It did not arrive the first time.
+            sent.pop("sending")
+            return self._put_record(
+                hub_url, token, target, sid, session_args, sent)
         if record is None:
             # Deleted on the hub, or older than what it lists. Either way
             # not a reason to record the meeting again.
             logger.info(f"context hub: no record of session {sid} to correct")
-            return True
+            return len(records) < _RECORDS_LISTED
         version = record.get("version")
-        if not isinstance(version, int) or version != sent.get("version", 1):
+        if not isinstance(version, int):
+            return False
+        if version != sent.get("version", 1) and _mark_of(record) != before:
             logger.info(f"context hub: the record of session {sid} was "
                         f"edited there and is left as it is")
             return True
-        self._call_mcp_tool(
-            hub_url, token, "use_tool",
-            {"name": "update_session", "arguments": {
-                "session_id": record["id"], "version": version,
-                "workspace_id": target.workspace_id,
-                **{k: v for k, v in session_args.items() if k in _CORRECTABLE},
-            }},
-            scope=target.scope,
-        )
+        # A list that is left out would keep what it says now.
+        fields: Dict[str, Any] = {
+            "decisions": [], "open_questions": [], "attendees": [],
+            **{k: v for k, v in session_args.items() if k in _CORRECTABLE}}
+        sent["version"] = version
+        self._note_sending(target, sid, session_args, sent)
+        try:
+            self._call_mcp_tool(
+                hub_url, token, "use_tool",
+                {"name": "update_session", "arguments": {
+                    "session_id": record["id"], "version": version,
+                    "workspace_id": target.workspace_id, **fields}},
+                scope=target.scope,
+            )
+        except HubBindingBroken:
+            raise
+        except HubPermanent as e:
+            # Edited since it was listed, say. Its tasks still go.
+            logger.warning(f"context hub: session {sid} not corrected: {e}")
+            self._forget_records(target)
+            return False
+        except HubTransient:
+            self._forget_records(target)
+            raise
         sent["version"] = version + 1
+        record.update(version=version + 1, goal=fields["goal"],
+                      done=fields["done"], nextSteps=fields["next_steps"])
         return True
+
+    def _records(
+        self, hub_url: str, token: str, target: "_Target"
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The meeting records of a hub project. Kept for a minute: sending
+        all past meetings asks for each of them."""
+        key = (hub_url, target.workspace_id, target.project_id)
+        with self._ctx_lock:
+            kept = self._records_cache.get(key)
+        if kept and time.monotonic() - kept[0] < _RECORDS_CACHE_TTL_S:
+            return kept[1]
+        records = _parse_records(*self._call_mcp_tool_raw(
+            hub_url, token, "use_tool",
+            {"name": "list_sessions", "arguments": {
+                "workspace_id": target.workspace_id,
+                "project_id": target.project_id,
+                "kind": "meeting", "limit": _RECORDS_LISTED,
+                "detail": "full"}},
+            scope=target.scope,
+        ))
+        if records is not None:
+            with self._ctx_lock:
+                self._records_cache[key] = (time.monotonic(), records)
+        return records
+
+    def _forget_records(self, target: "_Target") -> None:
+        with self._ctx_lock:
+            for key in [k for k in self._records_cache
+                        if k[1:] == (target.workspace_id, target.project_id)]:
+                del self._records_cache[key]
+
+    def _note_sending(self, target: "_Target", sid: str,
+                      args: Dict[str, Any], sent: Sent) -> None:
+        sent["sending"] = _content_mark(
+            args["goal"], args["done"], args["next_steps"])
+        self._save_sent(target, sid, sent)
 
     # ── inbound pull ─────────────────────────────────────────────────
 

@@ -272,6 +272,17 @@ def _with_user_notes(instruction: str, transcript: str, notes: str = "") -> str:
 # their original names — the anchor text itself is unchanged.
 
 
+# Summaries are forwarded and sent to the Context Hub, so what people
+# said about their weekend does not belong in one.
+_WORK_ONLY = (
+    "\n\nKeep to the work. Leave out small talk, personal matters (health, "
+    "family, travel, weekend plans) and the mechanics of the call itself "
+    "(late joiners, audio trouble, screen sharing). Where a personal matter "
+    "changes the plan, give only its effect: \"Jane Doe is away until "
+    "Monday\", not why. Do not mention that anything was left out."
+)
+
+
 def _visual_instruction(n_imgs: int) -> str:
     """Standard appendix telling the model to use any attached screenshots.
 
@@ -853,7 +864,8 @@ class Summarizer:
         # grounding rules ride along after it — including for templates
         # the user wrote themselves, which is why this lives here and
         # not in services/template_service.py's DEFAULT_TEMPLATES.
-        instruction = f"{instruction}{_grounding_rules(meeting_date)}"
+        instruction = (
+            f"{instruction}{_grounding_rules(meeting_date)}{_WORK_ONLY}")
         if copilot_observations.strip():
             # PROVENANCE. Everything below this line is generated text.
             #

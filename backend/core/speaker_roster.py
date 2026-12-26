@@ -45,7 +45,7 @@ services layer.
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 # ── Address parsing ─────────────────────────────────────────────────
 
@@ -262,6 +262,48 @@ def head_count(
         parsed = _name_from_entry(raw)
         seen.add(_person_key(parsed) or raw.casefold())
     return len(seen)
+
+
+# What the app itself calls a speaker it has no name for.
+_STAND_INS = frozenset({"you", "me", "them", "unknown", "unattributed"})
+
+
+def is_unnamed(name: str) -> bool:
+    """Whether a speaker still has the label the diarizer gave."""
+    return not (name or "").strip() or bool(
+        re.match(r"SPEAKER(_\w+|[ _]?\d+)$", name.strip(), re.I))
+
+
+def meeting_people(
+    speakers: Sequence[str],
+    attendees: Optional[Sequence[str]] = None,
+    organizer: str = "",
+) -> List[Tuple[str, bool]]:
+    """Who was at a meeting: (name, whether they are known to have
+    spoken). The named speakers, then those invited who are not among
+    them. Names only, never an address."""
+    out: List[Tuple[str, bool]] = []
+    seen = set()
+    for name in speakers:
+        name = (name or "").strip()
+        key = _person_key(name)
+        if (is_unnamed(name) or "@" in name or not key or key in seen
+                or name.casefold() in _STAND_INS):
+            continue
+        seen.add(key)
+        out.append((name, True))
+    invited = roster_names(
+        [a for a in (attendees or ())
+         if isinstance(a, str) and not _is_room(a)], organizer)
+    for name in invited:
+        words = _name_tokens(name)
+        # "Jane" who spoke is the one Jane on the invite.
+        if "@" in name or any(
+                _name_tokens(spoke) <= words and roster_has_name(spoke, invited)
+                for spoke, _ in out if _name_tokens(spoke)):
+            continue
+        out.append((name, False))
+    return out
 
 
 _BRACKETED_RE = re.compile(r"[\[(][^\])]*[\])]")

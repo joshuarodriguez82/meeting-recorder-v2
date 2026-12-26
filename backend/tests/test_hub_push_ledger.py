@@ -92,9 +92,10 @@ def test_reprocessed_meeting_sends_only_the_new_action_item(svc, calls):
     ]
     result = svc.push_session(session)
 
-    assert _names(calls) == ["create_task"]
-    assert calls[0]["body"]["params"]["arguments"]["title"] == "Book the rollback rehearsal"
-    assert result["tasks_created"] == 1 and result["session_pushed"] is False
+    # Its next steps say more now, so the record is corrected as well.
+    assert _names(calls) == ["list_sessions", "update_session", "create_task"]
+    assert calls[-1]["body"]["params"]["arguments"]["title"] == "Book the rollback rehearsal"
+    assert result["tasks_created"] == 1
 
 
 def test_reordered_items_are_not_sent_again(svc, calls):
@@ -122,17 +123,17 @@ def test_owner_or_due_change_or_reworded_spacing_is_the_same_task(svc, calls):
     assert "create_task" not in _names(calls)
 
 
-def test_forced_sync_corrects_the_record_only_when_summary_changed(svc, calls):
+def test_a_push_corrects_the_record_only_when_summary_changed(svc, calls):
     session = _sample_session()
     svc.push_session(session)
     calls.clear()
 
     session.summary = "- Reviewed telephony cutover plan\n- Moved rollback window to Sunday"
-    svc.push_session(session)            # automatic push: leaves it
-    assert calls == []
-
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert _names(calls) == ["list_sessions", "update_session"]
+    svc.push_session(session)
+    svc.push_session(session, force=True)
+    assert len(calls) == 2
 
 
 def test_new_decision_after_reprocess_is_sent_once(svc, calls):
@@ -142,14 +143,12 @@ def test_new_decision_after_reprocess_is_sent_once(svc, calls):
 
     session.decisions_struct.append(Decision(title="Freeze changes", decided="No changes after Thursday"))
     svc.push_session(session)
-    assert _names(calls) == ["save_memory"]
+    assert _names(calls) == ["list_sessions", "update_session", "save_memory"]
 
-    # A forced sync corrects the record once (it now says more) but
-    # does not send the decision again.
     calls.clear()
+    svc.push_session(session)
     svc.push_session(session, force=True)
-    svc.push_session(session, force=True)
-    assert _names(calls) == ["list_sessions", "update_session"]
+    assert calls == []
 
 
 def test_ledger_survives_success_and_rebind_to_same_target(svc, calls):

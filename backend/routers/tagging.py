@@ -49,7 +49,7 @@ def _tag(sid: str, req: BulkTagRequest) -> bool:
     # Without this the folder stays empty no matter how many meetings
     # you tag (2026-08-07 field report).
     _auto_export_to_client(session)
-    if req.client is not None:
+    if req.client is not None or req.project is not None:
         _queue_hub_push(sid)
     return True
 

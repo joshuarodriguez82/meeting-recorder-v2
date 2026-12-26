@@ -17,8 +17,9 @@ from _app_import import _stub_optional_modules
 _stub_optional_modules()
 
 from models.extraction import ActionItem  # noqa: E402
+from models.speaker import Speaker  # noqa: E402
 from services.hub_push_service import (  # noqa: E402
-    _build_session_payload, _summary_lines)
+    HubTransient, _build_session_payload, _summary_lines)
 from test_hub_push import _patch_http, _rpc_ok, _sample_session  # noqa: E402
 from test_hub_push_ledger import svc  # noqa: E402,F401
 
@@ -70,6 +71,21 @@ def test_a_summary_that_cannot_fit_says_so():
     lines = _summary_lines("\n".join("- " + "x" * 400 for _ in range(50)))
     assert len(lines) == 30
     assert lines[-1] == "21 more lines are in Meeting Recorder"
+
+
+def test_a_long_paragraph_is_split_not_cut():
+    words = " ".join(f"word{i}" for i in range(200))
+    lines = _summary_lines(words)
+    assert len(lines) == 3 and " ".join(lines) == words
+
+
+def test_entries_are_filled_up_when_joining_neighbours_is_not_enough():
+    # In pairs these leave gaps; in order they fit.
+    lines = _summary_lines("\n".join(
+        "- " + f"p{i:02}" + "x" * (n - 3)
+        for i, n in enumerate([100, 230, 160] * 20)))
+    joined = " ".join(lines)
+    assert len(lines) <= 30 and all(f"p{i:02}x" in joined for i in range(60))
 
 
 @pytest.fixture
@@ -151,7 +167,7 @@ def test_a_changed_meeting_corrects_its_record(
     hub, session = _changed_since_it_was_sent(
         svc, monkeypatch, _record("OTHER", "S-98"), _record())
     hub.structured = structured
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert hub.named("record_session") == []
     [sent] = hub.named("update_session")
     assert (sent["session_id"], sent["version"]) == ("S-99", 1)
@@ -159,16 +175,16 @@ def test_a_changed_meeting_corrects_its_record(
     assert not {"kind", "tool", "project_id"} & set(sent)
     # And once: nothing is left to correct.
     hub.used.clear()
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert hub.used == []
 
 
 def test_a_record_can_be_corrected_again(svc, monkeypatch):  # noqa: F811
     hub, session = _changed_since_it_was_sent(svc, monkeypatch, _record())
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     hub.records = [_record(version=2)]
     session.summary = "- And changed again"
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert [a["version"] for a in hub.named("update_session")] == [1, 2]
 
 
@@ -176,14 +192,14 @@ def test_a_record_someone_edited_on_the_hub_is_left_alone(
         svc, monkeypatch):  # noqa: F811
     hub, session = _changed_since_it_was_sent(
         svc, monkeypatch, _record(version=2))
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert hub.named("update_session") == hub.named("record_session") == []
 
 
 def test_a_record_deleted_on_the_hub_stays_deleted(
         svc, monkeypatch):  # noqa: F811
     hub, session = _changed_since_it_was_sent(svc, monkeypatch)
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert hub.named("update_session") == hub.named("record_session") == []
 
 
@@ -192,9 +208,165 @@ def test_no_second_record_when_the_list_is_not_understood(
     hub, session = _changed_since_it_was_sent(svc, monkeypatch, _record())
     session.action_items_struct.append(ActionItem(text="Book the room"))
     good, hub.records = hub.records, None
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert hub.named("record_session") == hub.named("update_session") == []
     assert [t["title"] for t in hub.named("create_task")] == ["Book the room"]
     hub.records = good
-    svc.push_session(session, force=True)
+    svc.push_session(session)
     assert len(hub.named("update_session")) == 1
+
+
+def test_a_list_that_became_empty_is_cleared(svc, monkeypatch):  # noqa: F811
+    hub, session = _changed_since_it_was_sent(svc, monkeypatch, _record())
+    session.decisions_struct, session.decisions = [], ""
+    session.open_questions = []
+    svc.push_session(session)
+    [sent] = hub.named("update_session")
+    assert sent["decisions"] == sent["open_questions"] == []
+
+
+class _KeepingHub(_Hub):
+    """Keeps records and versions as the hub does. ``lose`` saves the next
+    write and loses the answer to it."""
+
+    def __init__(self):
+        super().__init__([])
+        self.lose = False
+
+    def __call__(self, req, payload):
+        answer = super().__call__(req, payload)
+        name, args = self.used[-1]
+        if name == "record_session":
+            self.records.insert(0, {
+                **_record(rid=f"S-{len(self.records) + 1}"),
+                "links": args["links"], **self._said(args)})
+        elif name == "update_session":
+            record = next(r for r in self.records if r["id"] == args["session_id"])
+            assert args["version"] == record["version"]
+            record.update(self._said(args), version=record["version"] + 1)
+        else:
+            return answer
+        if self.lose:
+            self.lose = False
+            raise TimeoutError("timed out")
+        return answer
+
+    @staticmethod
+    def _said(args):
+        return {"goal": args["goal"], "done": args["done"],
+                "nextSteps": args["next_steps"]}
+
+
+@pytest.fixture
+def keeping(monkeypatch):
+    hub = _KeepingHub()
+    _patch_http(monkeypatch, hub)
+    return hub
+
+
+def _push_losing_the_answer(svc, hub, session):  # noqa: F811
+    hub.lose = True
+    with pytest.raises(HubTransient):
+        svc.push_session(session)
+
+
+def test_a_lost_answer_to_a_new_record_makes_no_second_one(
+        svc, keeping):  # noqa: F811
+    session = _sample_session()
+    svc.push_session(_sample_session("OTHER"))
+    svc._records("https://hub.example.com", "t", svc._target(session))
+    _push_losing_the_answer(svc, keeping, session)
+    svc.push_session(session)
+    assert len(keeping.records) == 2
+
+
+def test_a_record_that_never_arrived_is_sent_again(
+        svc, keeping):  # noqa: F811
+    session = _sample_session()
+    _push_losing_the_answer(svc, keeping, session)
+    keeping.records.clear()
+    svc.push_session(session)
+    assert len(keeping.records) == 1
+
+
+def test_a_lost_answer_to_a_correction_does_not_stop_the_next(
+        svc, keeping):  # noqa: F811
+    session = _sample_session()
+    svc.push_session(session)
+    session.summary = "- Changed once"
+    _push_losing_the_answer(svc, keeping, session)
+    session.summary = "- Changed twice"
+    svc.push_session(session)
+    [record] = keeping.records
+    assert record["done"] == ["Changed twice"] and record["version"] == 3
+    # Somebody's own edit after that is kept.
+    record.update(done=["Edited by hand"], version=4)
+    svc._records_cache.clear()
+    session.summary = "- Changed again"
+    svc.push_session(session)
+    assert record["done"] == ["Edited by hand"]
+
+
+def test_a_record_past_the_end_of_the_list_is_tried_again(
+        svc, monkeypatch):  # noqa: F811
+    hub, session = _changed_since_it_was_sent(svc, monkeypatch, *(
+        _record(f"NEWER{i}", f"S-{i + 100}") for i in range(100)))
+    assert svc.push_session(session)["session_pushed"] is False
+    hub.records[-1] = _record()
+    svc._records_cache.clear()
+    svc.push_session(session)
+    assert len(hub.named("update_session")) == 1
+
+
+# ── Names ───────────────────────────────────────────────────────────
+
+
+def _with_speakers(**names):
+    session = _sample_session()
+    session.speakers = {
+        k: Speaker(speaker_id=k, display_name=v) for k, v in names.items()}
+    return session
+
+
+def test_a_speaker_named_later_is_named_in_the_record(
+        svc, monkeypatch):  # noqa: F811
+    hub = _Hub([_record()])
+    _patch_http(monkeypatch, hub)
+    session = _with_speakers(SPEAKER_03="", SPEAKER_04="")
+    session.summary = "- **SPEAKER_03** will ask Speaker 4"
+    session.action_items_struct = [
+        ActionItem(text="Send SPEAKER_03 the plan", owner="SPEAKER_04")]
+    svc.push_session(session)
+    [first] = hub.named("record_session")
+    assert first["done"] == ["SPEAKER_03 will ask Speaker 4"]
+
+    session.speakers["SPEAKER_03"].display_name = "Jane Doe"
+    session.speakers["SPEAKER_04"].display_name = "Rick Roe"
+    svc.push_session(session)
+    [sent] = hub.named("update_session")
+    assert sent["done"] == ["Jane Doe will ask Rick Roe"]
+    assert sent["next_steps"] == ["Rick Roe: Send Jane Doe the plan"]
+    # The task is the one that was sent before the names were known.
+    assert len(hub.named("create_task")) == 1
+
+
+def test_attendees_are_names_of_people_and_never_addresses():
+    session = _with_speakers(
+        SPEAKER_00="You", SPEAKER_01="Jane", SPEAKER_02="SPEAKER_02",
+        SPEAKER_03="Ann Poe", SPEAKER_UNKNOWN="Unattributed")
+    session.organizer = "Roe, Rick [EMEA]"
+    session.attendees = [
+        "Doe, Jane [EMEA]", "bo.noh@example.com", "jdoe@example.com",
+        "Rick Roe <rick.roe@example.com>", "Conference Room 4"]
+    args = _build_session_payload(session, "ws-personal", "P-10")
+    assert args["attendees"] == [
+        {"name": "Jane"}, {"name": "Ann Poe"},
+        {"name": "Roe, Rick [EMEA]", "role": "invited"},
+        {"name": "Bo Noh", "role": "invited"}]
+    assert "@" not in json.dumps(args["attendees"])
+
+
+def test_no_attendees_when_nobody_is_known():
+    args = _build_session_payload(
+        _with_speakers(SPEAKER_00=""), "ws-personal", "P-10")
+    assert "attendees" not in args
