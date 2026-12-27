@@ -1,13 +1,13 @@
 """Each thing reaches the Context Hub once, also when a push is cut off.
 
 Decisions are part of the meeting record only. A task whose answer was lost
-is looked up before it is sent again. A record that is older than the 100
-the hub lists is corrected by its own id.
+is looked up before it is sent again. A record is found however many came
+after it.
 
-The answers of list_tasks, get_task and get_session are in the form the hub
-gave on 2026-12-26 and 27, content replaced: a task's row has no tags, a task
-comes as JSON, and a record that is not there is not named. list_tasks takes
-no tag (it ignores one), and ends a list that goes on with a cursor.
+The answers of list_tasks, get_task and list_sessions are in the form the hub
+gave on 2026-12-26 and 27, content replaced: a task's row has no tags, and a
+task comes as JSON. list_tasks takes no tag (it ignores one). Both lists give
+100 at a time and a cursor when they go on.
 """
 import json
 import threading
@@ -72,19 +72,22 @@ class Hub:
                 "openQuestions": args.get("open_questions", [])}
 
     def _list_sessions(self, args):
-        rows = [r for r in reversed(self.records)
-                if (r["startedAt"] or "") >= args.get("since", "")]
-        return _rpc_ok(json.dumps({"items": rows[:args["limit"]]}))
+        rows, refused, more = self._page(list(reversed(self.records)), args)
+        return refused or _rpc_ok(json.dumps(
+            {"items": rows, **({"nextCursor": more} if more else {})}))
 
-    def _get_session(self, args):
-        for r in self.records:
-            if r["id"] == args["session_id"]:
-                return _rpc_ok(
-                    f"# {r['id']}: {r['goal']}\n"
-                    "Project: P-10 | Kind: meeting | Tool: other | Author: A "
-                    f"Doe | Date: 2026-12-26 | Version: {r['version']}\n\n"
-                    "## Done\n- x")
-        return _rpc_tool_error("Not found: No such session.")
+    @staticmethod
+    def _page(rows, args):
+        """The part of a list that is asked for, or the hub's refusal, and
+        the cursor for what follows."""
+        start = 0
+        if "cursor" in args:
+            if not args["cursor"].startswith("eyJ-_"):
+                return [], _rpc_tool_error(
+                    "Invalid input: The cursor is not valid for this list."), ""
+            start = int(args["cursor"].removeprefix("eyJ-_"))
+        end = start + args["limit"]
+        return rows[start:end], None, f"eyJ-_{end}" if len(rows) > end else ""
 
     def _update_session(self, args):
         record = next(r for r in self.records if r["id"] == args["session_id"])
@@ -108,17 +111,10 @@ class Hub:
                 for t in reversed(self.tasks)
                 if t["status"] in args["status"]
                 and t["project_id"] == args["project_id"]]
-        start = 0
-        if "cursor" in args:
-            if not args["cursor"].startswith("eyJ-_"):
-                return _rpc_tool_error(
-                    "Invalid input: The cursor is not valid for this list.")
-            start = int(args["cursor"].removeprefix("eyJ-_"))
-        end = start + args["limit"]
-        page = rows[start:end]
-        if len(rows) > end:
-            page.append(f"More results: pass cursor eyJ-_{end}.")
-        return _rpc_ok("\n".join(page) or "No matching tasks.")
+        page, refused, more = self._page(rows, args)
+        if more:
+            page.append(f"More results: pass cursor {more}.")
+        return refused or _rpc_ok("\n".join(page) or "No matching tasks.")
 
     def _get_task(self, args):
         t = next(t for t in self.tasks if t["id"] == args["task_id"])
@@ -440,7 +436,7 @@ def test_closing_the_app_in_a_send_makes_nothing_twice(svc, hub, tmp_path):  # n
     assert _titles(hub) == ["Send cutover checklist", "Book the room"]
 
 
-# ── More meetings than the hub lists ────────────────────────────────
+# ── More meetings than the hub lists at once ────────────────────────
 
 
 def _newer(hub, count=100):
@@ -450,17 +446,17 @@ def _newer(hub, count=100):
         for n in range(500, 500 + count)]
 
 
-def test_a_record_older_than_the_list_is_corrected_by_its_id(svc, hub):  # noqa: F811
+@pytest.mark.parametrize("newer", [99, 100, 250])
+def test_a_record_past_the_first_list_is_corrected(svc, hub, newer):  # noqa: F811
     session = _sample_session()
     svc.push_session(session)
-    _newer(hub)
+    _newer(hub, newer)
     for n, text in enumerate(("Changed once", "Changed twice"), 1):
         session.summary = f"- {text}"
-        hub.used.clear()
         assert svc.push_session(session)["session_pushed"] is True
         assert hub.records[0]["done"] == [text]
         assert hub.records[0]["version"] == n + 1
-    assert hub.named("record_session") == []
+    assert len(hub.named("record_session")) == 1
 
 
 def test_an_old_record_edited_on_the_hub_is_left_alone(svc, hub):  # noqa: F811
@@ -474,7 +470,7 @@ def test_an_old_record_edited_on_the_hub_is_left_alone(svc, hub):  # noqa: F811
     assert hub.records[0]["done"] == ["Edited by hand"]
 
 
-def test_a_lost_correction_of_an_old_record_is_not_guessed_at(svc, hub):  # noqa: F811
+def test_a_lost_correction_of_an_old_record_is_known_as_ours(svc, hub):  # noqa: F811
     session = _sample_session()
     svc.push_session(session)
     _newer(hub)
@@ -482,9 +478,9 @@ def test_a_lost_correction_of_an_old_record_is_not_guessed_at(svc, hub):  # noqa
     hub.lose = "update_session"
     _lost(svc, session)
     session.summary = "- Changed twice"
-    hub.used.clear()
-    assert svc.push_session(session)["session_pushed"] is False
-    assert hub.named("update_session") == []
+    assert svc.push_session(session)["session_pushed"] is True
+    assert hub.records[0]["done"] == ["Changed twice"]
+    assert hub.records[0]["version"] == 3
 
 
 def test_an_old_record_deleted_on_the_hub_stays_deleted(svc, hub):  # noqa: F811
@@ -499,40 +495,56 @@ def test_an_old_record_deleted_on_the_hub_stays_deleted(svc, hub):  # noqa: F811
     assert len(hub.records) == 100
 
 
-@pytest.mark.parametrize("answer", [
-    "Something else", "# S-1: g\nProject: P-10 | Kind: meeting",
-    "# S-2: g\nProject: P-10 | Kind: meeting | Version: 1"])
-def test_an_answer_about_a_record_that_is_not_understood(svc, hub, answer):  # noqa: F811
+@pytest.mark.parametrize("started", [True, False])
+@pytest.mark.parametrize("newer", [99, 100, 250])
+@pytest.mark.parametrize("arrived", [True, False])
+def test_a_first_record_with_no_answer_is_there_once(  # noqa: F811
+        svc, hub, arrived, newer, started):
+    """With 100 later ones, one that had not arrived was never recorded."""
     session = _sample_session()
-    svc.push_session(session)
-    _newer(hub)
-    session.summary = "- Changed"
-    hub.fail["get_session"] = _rpc_ok(answer)
-    assert svc.push_session(session)["session_pushed"] is False
-    assert hub.named("update_session") == []
-
-
-def test_a_first_record_that_may_be_past_the_list_is_not_made_again(svc, hub):  # noqa: F811
-    hub.lose = "record_session"
-    session = _sample_session()
+    if not started:
+        session.started_at = None
+    if arrived:
+        hub.lose = "record_session"
+    else:
+        hub.fail["record_session"] = TimeoutError("timed out")
     _lost(svc, session)
-    _newer(hub)
-    svc.push_session(session)
-    assert len(hub.records) == 101
-    assert len(hub.named("record_session")) == 1
+    _newer(hub, newer)
+    for _ in range(2):
+        svc.push_session(session)
+    assert len([r for r in hub.records if r["links"]]) == 1
+    assert len(hub.records) == newer + 1
+    hub.used.clear()
+    assert svc.push_session(session)["skipped"] is True
 
 
-def test_a_first_record_that_never_arrived_is_sent_to_a_large_project(svc, hub):  # noqa: F811
-    _newer(hub)
-    for record in hub.records:
-        record["startedAt"] = "2026-01-01T00:00:00Z"
-    hub.fail["record_session"] = TimeoutError("timed out")
+@pytest.mark.parametrize("second", [
+    _rpc_tool_error("Invalid input: The cursor is not valid for this list."),
+    _rpc_ok("Something else")])
+def test_records_that_break_off_are_tried_again(svc, hub, second):  # noqa: F811
     session = _sample_session()
+    hub.fail["record_session"] = TimeoutError("timed out")
+    _lost(svc, session)
+    _newer(hub, 150)
+    real = hub._list_sessions
+    hub._list_sessions = lambda args: second if "cursor" in args else real(args)
+    assert svc.push_session(session)["session_pushed"] is False
+    assert len(hub.records) == 150
+    hub._list_sessions = real
+    assert svc.push_session(session)["session_pushed"] is True
+    assert len(hub.records) == 151
+
+
+def test_records_that_never_end_are_left(svc, hub):  # noqa: F811
+    session = _sample_session()
+    hub.fail["record_session"] = TimeoutError("timed out")
     _lost(svc, session)
     hub.used.clear()
-    assert svc.push_session(session)["session_pushed"] is True
-    assert len(hub.records) == 101
-    assert hub.named("list_sessions")[-1]["since"].startswith("2026-12-15")
+    hub._list_sessions = lambda args: _rpc_ok(json.dumps(
+        {"items": [], "nextCursor": "eyJ-_0"}))
+    assert svc.push_session(session)["session_pushed"] is False
+    assert len(hub.named("list_sessions")) == 2
+    assert hub.records == []
 
 
 # ── Pressed twice ───────────────────────────────────────────────────

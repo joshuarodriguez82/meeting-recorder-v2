@@ -233,15 +233,13 @@ def _payload_fingerprint(args: Dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-# Most records list_sessions gives at once. One past them is asked for by
-# its id.
-_RECORDS_LISTED = 100
-# Most tasks list_tasks gives at once, how many such lists are read at most,
-# and the statuses a task can have.
-_TASKS_LISTED = 100
-_TASK_PAGES = 50
-# The last line of a list that goes on.
+# Most records or tasks the hub lists at once, and how many such lists are
+# read at most. Without a cursor, a list is at its end.
+_LISTED = 100
+_MAX_LISTS = 50
+# The last line of a list of tasks that goes on.
 _MORE_RE = re.compile(r"^More results: pass cursor (\S+?)\.?\s*$", re.M)
+# The statuses a task can have.
 _TASK_STATUSES = ("backlog", "up_next", "in_progress", "blocked", "done")
 _TASK_LINE_RE = re.compile(r"^- \[[a-z_]+\] \*\*(T-\d+)\*\* (.+?)\s*$", re.M)
 _NO_TASKS = "No matching tasks."
@@ -267,25 +265,11 @@ def _task_text(reply: str) -> str:
         return reply
 
 
-def _record_version(text: str, record_id: str) -> Optional[int]:
-    """The version in a get_session answer about ``record_id``:
-
-        # S-17: <goal>
-        Project: P-3 | Kind: meeting | Tool: other | ... | Version: 2
-
-    None when the answer is not that."""
-    lines = (text or "").split("\n", 2)
-    if len(lines) < 2 or not lines[0].startswith(f"# {record_id}:"):
-        return None
-    found = re.match(
-        r"Project: [^|]+\| Kind: meeting \|.*\| Version: (\d+)\s*$", lines[1])
-    return int(found.group(1)) if found else None
-
-
 def _parse_records(
     text: str, structured: Any
-) -> Optional[List[Dict[str, Any]]]:
-    """The rows of a list_sessions reply. None when it is not one."""
+) -> Optional[Tuple[List[Dict[str, Any]], str]]:
+    """The rows of a list_sessions reply, and the cursor for the next ones
+    ("" at the end). None when it is not such a reply."""
     if not isinstance(structured, dict):
         try:
             structured = json.loads(text)
@@ -294,7 +278,8 @@ def _parse_records(
     rows = structured.get("items") if isinstance(structured, dict) else None
     if not isinstance(rows, list):
         return None
-    return [r for r in rows if isinstance(r, dict) and r.get("id")]
+    return ([r for r in rows if isinstance(r, dict) and r.get("id")],
+            str(structured.get("nextCursor") or ""))
 
 
 def clean_hub_url(url: str) -> str:
@@ -520,10 +505,6 @@ def _plain_lines(markdown: Optional[str]) -> List[str]:
     return lines
 
 
-def _extract_bullets(markdown: Optional[str], limit: int) -> List[str]:
-    return _plain_lines(markdown)[:limit]
-
-
 def _joined(a: str, b: str) -> str:
     return a + (" " if a[-1:] in ".:;!?" else ". ") + b
 
@@ -592,18 +573,6 @@ def _attendees(session: Any) -> List[Dict[str, str]]:
             for name, spoke in people][:50]
 
 
-def _day_before(moment: Optional[str]) -> str:
-    """A day before an ISO time, to leave room for clocks. "" when there is
-    none."""
-    try:
-        start = datetime.datetime.fromisoformat(
-            str(moment).replace("Z", "+00:00"))
-    except ValueError:
-        return ""
-    return (start - datetime.timedelta(days=1)).isoformat().replace(
-        "+00:00", "Z")
-
-
 def _counted(lines: List[str], what: str) -> List[str]:
     """At most 20 entries. When there are more, the last one says so."""
     if len(lines) <= 20:
@@ -643,7 +612,8 @@ def _build_session_payload(
                 named(text), named((getattr(d, "rationale", "") or "").strip())))
     decisions = _counted(decisions, "decisions")
     if not decisions:
-        decisions = _extract_bullets(getattr(session, "decisions", None), limit=20)
+        decisions = _counted(
+            _plain_lines(getattr(session, "decisions", None)), "decisions")
 
     open_questions: List[str] = []
     for q in getattr(session, "open_questions", None) or []:
@@ -665,7 +635,8 @@ def _build_session_payload(
             next_steps.append(line[:500])
     next_steps = _counted(next_steps, "action items")
     if not next_steps:
-        next_steps = _extract_bullets(getattr(session, "action_items", None), limit=20)
+        next_steps = _counted(
+            _plain_lines(getattr(session, "action_items", None)), "action items")
     if not next_steps:
         next_steps = ["Review meeting outcomes and follow-ups"]
 
@@ -2064,7 +2035,7 @@ class HubPushService:
 
         note = f"ok: session={sid} tasks={created}"
         if held_back:
-            note = f"record of session {sid} not corrected yet; {note[4:]}"
+            note = f"record of session {sid} not sent or not corrected yet; {note[4:]}"
         if unsure:
             note = (f"{unsure} task(s) of session {sid} may or may not have "
                     "arrived and could not be looked up on the hub; looked "
@@ -2116,7 +2087,7 @@ class HubPushService:
         named_in = re.compile(rf"{re.escape(meeting)}(?![\w-])")
         wanted: Dict[str, Any] = {
             "project_id": target.project_id, "status": list(_TASK_STATUSES),
-            "limit": _TASKS_LISTED}
+            "limit": _LISTED}
         cursors: Set[str] = set()
 
         def ask(name: str, arguments: Dict[str, Any]) -> str:
@@ -2125,7 +2096,7 @@ class HubPushService:
                     "workspace_id": target.workspace_id, **arguments}},
                 scope=target.scope)
         try:
-            while len(cursors) < _TASK_PAGES:
+            while len(cursors) < _MAX_LISTS:
                 reply = ask("list_tasks", wanted)
                 if reply.strip() == _NO_TASKS:
                     return False
@@ -2188,54 +2159,22 @@ class HubPushService:
             return True
         records = self._records(hub_url, token, target)
         if records is None:
-            logger.warning("context hub: its list of meetings was not "
-                           f"understood, so session {sid} is not corrected")
+            logger.warning("context hub: its list of meetings could not be "
+                           f"read, so session {sid} is not sent or corrected")
             return False
         ref = f"meeting-recorder:{sid}"
-
-        def ours_in(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-            return next((r for r in rows if any(
-                isinstance(link, dict) and link.get("id") == ref
-                for link in r.get("links") or [])), None)
-        record = ours_in(records)
-        full = len(records) >= _RECORDS_LISTED
+        record = next((r for r in records if any(
+            isinstance(link, dict) and link.get("id") == ref
+            for link in r.get("links") or [])), None)
         if record is None and not sent["session"]:
-            # It did not arrive the first time, unless the list is too
-            # short to show it. Then only those since the meeting are asked
-            # for, which include it however the hub dates them.
-            if full:
-                later = self._records(
-                    hub_url, token, target,
-                    since=_day_before(session_args.get("started_at")))
-                record = ours_in(later or [])
-                if record is None and (
-                        later is None or len(later) >= _RECORDS_LISTED):
-                    return False
-            if record is None:
-                sent.pop("sending")
-                return self._put_record(
-                    hub_url, token, target, sid, session_args, sent)
+            # It did not arrive the first time.
+            sent.pop("sending")
+            return self._put_record(
+                hub_url, token, target, sid, session_args, sent)
         if record is None:
-            if not full:
-                # Deleted on the hub: no reason to record it again.
-                logger.info(
-                    f"context hub: no record of session {sid} to correct")
-                return True
-            # Older than what the hub lists. Ask for it by its id.
-            if not sent.get("record"):
-                return False
-            try:
-                record = self._record_by_id(
-                    hub_url, token, target, sent["record"])
-            except HubPermanent as e:
-                why = str(e).lower()
-                logger.info(f"context hub: record of session {sid}: {e}")
-                return "no such session" in why     # deleted there
-            if record is None or (
-                    before and record["version"] == sent.get("version", 1) + 1):
-                # Not understood, or one further after a correction with no
-                # answer: ours or an edit, which only the text could tell.
-                return False
+            # Deleted on the hub: no reason to record it again.
+            logger.info(f"context hub: no record of session {sid} to correct")
+            return True
         sent["record"] = str(record.get("id") or "")
         version = record.get("version")
         if not isinstance(version, int):
@@ -2285,48 +2224,51 @@ class HubPushService:
                       done=fields["done"], nextSteps=fields["next_steps"])
         return True
 
-    def _record_by_id(
-        self, hub_url: str, token: str, target: "_Target", record_id: str
-    ) -> Optional[Dict[str, Any]]:
-        """Id and version of one record, without what it says."""
-        version = _record_version(self._call_mcp_tool(
-            hub_url, token, "use_tool",
-            {"name": "get_session", "arguments": {
-                "workspace_id": target.workspace_id,
-                "session_id": record_id}},
-            scope=target.scope), record_id)
-        return None if version is None else {
-            "id": record_id, "version": version}
-
     def _records(
-        self, hub_url: str, token: str, target: "_Target", since: str = ""
+        self, hub_url: str, token: str, target: "_Target"
     ) -> Optional[List[Dict[str, Any]]]:
-        """The meeting records of a hub project, the newest 100 (from
-        ``since`` on). Kept for a minute: sending all past meetings asks for
-        each of them."""
-        key = (hub_url, target.workspace_id, target.project_id, since)
+        """All meeting records of a hub project. None when they cannot be
+        read to the end: one that is missing may be further on. Kept for a
+        minute: sending all past meetings asks for each of them."""
+        key = (hub_url, target.workspace_id, target.project_id)
         with self._ctx_lock:
             kept = self._records_cache.get(key)
         if kept and time.monotonic() - kept[0] < _RECORDS_CACHE_TTL_S:
             return kept[1]
-        records = _parse_records(*self._call_mcp_tool_raw(
-            hub_url, token, "use_tool",
-            {"name": "list_sessions", "arguments": {
-                "workspace_id": target.workspace_id,
-                "project_id": target.project_id,
-                "kind": "meeting", "limit": _RECORDS_LISTED,
-                "detail": "full", **({"since": since} if since else {})}},
-            scope=target.scope,
-        ))
-        if records is not None:
-            with self._ctx_lock:
-                self._records_cache[key] = (time.monotonic(), records)
-        return records
+        wanted: Dict[str, Any] = {
+            "workspace_id": target.workspace_id,
+            "project_id": target.project_id,
+            "kind": "meeting", "limit": _LISTED, "detail": "full"}
+        records: List[Dict[str, Any]] = []
+        cursors: Set[str] = set()
+        while len(cursors) < _MAX_LISTS:
+            try:
+                listed = _parse_records(*self._call_mcp_tool_raw(
+                    hub_url, token, "use_tool",
+                    {"name": "list_sessions", "arguments": wanted},
+                    scope=target.scope))
+            except HubPermanent:
+                if not cursors:
+                    raise
+                return None
+            if listed is None:
+                return None
+            records += listed[0]
+            cursor = listed[1]
+            if not cursor:
+                with self._ctx_lock:
+                    self._records_cache[key] = (time.monotonic(), records)
+                return records
+            if cursor in cursors:
+                break
+            cursors.add(cursor)
+            wanted = {**wanted, "cursor": cursor}
+        return None
 
     def _forget_records(self, target: "_Target") -> None:
         with self._ctx_lock:
             for key in [k for k in self._records_cache
-                        if k[1:3] == (target.workspace_id, target.project_id)]:
+                        if k[1:] == (target.workspace_id, target.project_id)]:
                 del self._records_cache[key]
 
     def _note_sending(self, target: "_Target", sid: str,

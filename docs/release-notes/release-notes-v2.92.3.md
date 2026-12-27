@@ -67,20 +67,16 @@ workspace.
 - **No second task after a lost answer.** When the hub made a task and its
   answer did not arrive, the next send made it again. The app now looks for
   such a task first. When it cannot tell whether the task is there, it does
-  not make one, says so under Last result, and looks again with the next
-  send. The action item is in the meeting's record either way.
+  not make one and looks again with the next send. The action item is in the
+  meeting's record either way. This covers sends made with 2.92.3 or later.
 - **Clients with more than 100 meetings.** A change to an older meeting now
-  reaches its record. A record that was never confirmed is no longer made a
-  second time.
+  reaches its record. A record that was never confirmed is found, and not
+  made a second time.
 - **More than 20 action items, decisions or open questions.** The record now
   says how many more are in Meeting Recorder.
 
 ## Known limits
 
-- With more than 100 meetings for a client, an older meeting is not
-  corrected when the app does not know its record's id, or when the answer to
-  an earlier correction of it was lost. Under Last result it says "not
-  corrected yet".
 - Only the first 20 action items of a meeting become tasks.
 - A meeting moved to another client is sent to that client's project. What
   the first client's project already has stays there until you delete it.
