@@ -8,8 +8,8 @@ Acceptance criteria proven without a live Hub:
      appears in the bindings file, logs, or exception text — including
      a hostile response body that echoes the token back.
   2. Outbound push sends structured extraction (record_session with
-     kind="meeting", create_task for open action items, save_memory
-     for decisions) and NEVER transmits the raw transcript text.
+     kind="meeting", decisions included, and create_task for open
+     action items) and NEVER transmits the raw transcript text.
   3. Push is idempotent per session_id: pushing the same session twice
      without force=True skips the second network round-trip.
   4. Failure semantics:
@@ -213,10 +213,9 @@ def test_push_session_sends_structured_extraction_and_never_raw_transcript(tmp_p
     assert result["skipped"] is False
     assert result["session_pushed"] is True
     assert result["tasks_created"] == 1  # only the open action item
-    assert result["memories_created"] == 1
 
     tool_names = [c["body"]["params"]["name"] for c in calls]
-    assert tool_names == ["record_session", "create_task", "save_memory"]
+    assert tool_names == ["record_session", "create_task"]
     for c in calls:
         assert c["url"] == "https://hub.example.com/mcp"
         assert c["headers"].get("Authorization") == f"Bearer {TOKEN}"
@@ -375,10 +374,15 @@ def test_partial_failure_retry_never_duplicates_completed_steps(tmp_path, fake_s
     assert attempt_calls == ["record_session", "create_task", "create_task"]
 
     # Retry: must NOT call record_session or task 0 again.
-    retry_calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok("OK"))
+    # Task 1 may have arrived, so it is looked for before it is sent.
+    retry_calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok(
+        "No matching tasks." if payload["params"]["name"] == "use_tool" else "OK"))
     res = svc.push_session(session)
     assert res["skipped"] is False
-    assert [c["body"]["params"]["name"] for c in retry_calls] == ["create_task", "save_memory"]
+    params = [c["body"]["params"] for c in retry_calls]
+    assert [p["name"] for p in params] == ["use_tool", "create_task"]
+    assert params[0]["arguments"]["name"] == "list_tasks"
+    assert params[1]["arguments"]["title"] == "Task two"
 
 
 def test_pull_uses_short_timeout_and_caches_by_scope(tmp_path, fake_secrets, monkeypatch):

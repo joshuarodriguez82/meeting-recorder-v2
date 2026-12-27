@@ -353,7 +353,7 @@ def test_concurrent_push_session_serializes_without_duplicates(tmp_path, monkeyp
 
     assert rpc_calls.count("record_session") == 1
     assert rpc_calls.count("create_task") == 1
-    assert rpc_calls.count("save_memory") == 1
+    assert rpc_calls.count("save_memory") == 0
     assert sorted(r["skipped"] for r in results) == [False, True]
 
 

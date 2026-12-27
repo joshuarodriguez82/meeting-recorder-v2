@@ -14,6 +14,7 @@ takes the new one by name.
 
 import json
 import re
+import threading
 
 import pytest
 
@@ -391,8 +392,7 @@ def test_a_meeting_moved_to_another_client_is_sent_there(svc, hub):
     svc.push_session(session)
     session.client = "Globex"
     result = svc.push_session(session)
-    assert (result["session_pushed"], result["tasks_created"],
-            result["memories_created"]) == (True, 1, 1)
+    assert (result["session_pushed"], result["tasks_created"]) == (True, 1)
     session.client = "Acme"
     assert svc.push_session(session)["skipped"] is True, "Acme's has it already"
 
@@ -882,3 +882,24 @@ def test_the_first_project_of_an_empty_workspace_is_created(
     svc.connect(hub_url=HUB, token=TOKEN)
     svc.push_session(_meeting("S1", "Acme"))
     assert _sent_to(hub) == ["P-41"]
+
+
+@pytest.mark.parametrize("other", ["ACME Corp", "  acme   corp "])
+def test_names_that_differ_in_case_or_spaces_are_one_client(tmp_path, hub, other):
+    svc = HubPushService(tmp_path)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    assert _push_as(svc, "Acme Corp", "S1") == _push_as(svc, other, "S2")
+    assert hub.names().count("upsert_project") == 1
+
+
+def test_two_meetings_of_a_new_client_at_once_make_one_project(tmp_path, hub):
+    svc = HubPushService(tmp_path)
+    svc.connect(hub_url=HUB, token=TOKEN)
+    threads = [threading.Thread(target=svc.push_session, args=(_meeting(s, "Acme"),))
+               for s in ("S1", "S2", "S3")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert hub.names().count("upsert_project") == 1
+    assert _sent_to(hub) == ["P-41"] * 3

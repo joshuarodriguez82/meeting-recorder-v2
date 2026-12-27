@@ -17,8 +17,9 @@ from _app_import import _stub_optional_modules
 
 _stub_optional_modules()
 
-from models.extraction import ActionItem, Decision  # noqa: E402
+from models.extraction import ActionItem, Decision, OpenQuestion  # noqa: E402
 from models.speaker import Speaker  # noqa: E402
+from services import hub_push_service as hps  # noqa: E402
 from services.hub_push_service import (  # noqa: E402
     HubTransient, _build_session_payload, _summary_lines)
 from test_hub_push import (  # noqa: E402
@@ -131,6 +132,7 @@ def _record(session_id="SESS0001", rid="S-99", version=1):
 class _Hub:
     def __init__(self, records):
         self.records, self.used, self.structured = records, [], False
+        self.more = ""      # the cursor its list of records ends with
 
     def __call__(self, req, payload):
         params = payload.get("params") or {}
@@ -140,6 +142,8 @@ class _Hub:
         self.used.append((name, args))
         if name == "list_sessions":
             reply = {"items": copy.deepcopy(self.records)}
+            if self.more:
+                reply["nextCursor"] = self.more
             if not self.structured:
                 return _rpc_ok(json.dumps(reply))
             answer = _rpc_ok("13 sessions, newest first")
@@ -371,15 +375,30 @@ def test_a_line_that_starts_with_a_number_sign_is_kept():
         "#4521 login fails"]
 
 
-def test_a_record_past_the_end_of_the_list_is_tried_again(
-        svc, monkeypatch):  # noqa: F811
-    hub, session = _changed_since_it_was_sent(svc, monkeypatch, *(
-        _record(f"NEWER{i}", f"S-{i + 100}") for i in range(100)))
+@pytest.mark.parametrize("structured", [True, False])
+def test_a_list_not_read_to_its_end_is_tried_again(
+        svc, monkeypatch, structured):  # noqa: F811
+    hub, session = _changed_since_it_was_sent(
+        svc, monkeypatch, _record("NEWER", "S-100"))
+    hub.structured, hub.more = structured, "eyJ-_1"
     assert svc.push_session(session)["session_pushed"] is False
-    hub.records[-1] = _record()
-    svc._records_cache.clear()
+    assert "not corrected yet" in next(
+        iter(svc.bindings().values()))["last_push_result"]
+    hub.records.append(_record())
+    hub.more = ""
     svc.push_session(session)
     assert len(hub.named("update_session")) == 1
+
+
+def test_old_lists_say_how_many_more_there_are():
+    session = _sample_session()
+    session.decisions_struct = session.action_items_struct = []
+    session.decisions = "\n".join(f"- Decision {n}" for n in range(23))
+    session.action_items = "\n".join(f"- Action {n}" for n in range(20))
+    args = hps._build_session_payload(session, "ws", "P-10")
+    assert len(args["decisions"]) == 20
+    assert args["decisions"][-1] == "4 more decisions are in Meeting Recorder"
+    assert args["next_steps"][-1] == "Action 19"
 
 
 # ── Names ───────────────────────────────────────────────────────────
@@ -491,9 +510,10 @@ def test_a_long_decision_fits_and_keeps_its_words(
         Decision(title=long.strip(), decided="Yes"), Decision(title="", decided=long.strip()),
         Decision(title="", decided=long.strip(), rationale="It is cheaper")]
     svc.push_session(session)
-    for sent in hub.named("save_memory"):
-        assert len(sent["title"]) <= 120
-        assert sent["body"].count(long.strip()) == 1
+    [record] = hub.named("record_session")
+    assert all(len(line) <= 500 and line.count(long.strip()) == 1
+               for line in record["decisions"])
+    assert record["decisions"][2] == f"{long.strip()} (why: It is cheaper)"
 
 
 def test_a_task_added_later_leads_to_the_same_record(svc, keeping):  # noqa: F811
@@ -502,3 +522,18 @@ def test_a_task_added_later_leads_to_the_same_record(svc, keeping):  # noqa: F81
     session.action_items_struct.append(ActionItem(text="Book the room"))
     svc.push_session(session)
     assert "Meeting: [[S-1]]" in keeping.named("create_task")[-1]["description"]
+
+
+def test_what_does_not_fit_in_a_record_is_counted():
+    session = _sample_session()
+    session.action_items_struct = [
+        ActionItem(text=f"Item {n}") for n in range(23)]
+    session.decisions_struct = [
+        Decision(title=f"Decision {n}") for n in range(21)]
+    session.open_questions = [
+        OpenQuestion(text=f"Question {n}") for n in range(20)]
+    args = _build_session_payload(session, "ws-personal", "P-10")
+    assert len(args["next_steps"]) == len(args["decisions"]) == 20
+    assert args["next_steps"][-1] == "4 more action items are in Meeting Recorder"
+    assert args["decisions"][-1] == "2 more decisions are in Meeting Recorder"
+    assert args["open_questions"][-1] == "Question 19", "all 20 fit"
