@@ -77,8 +77,8 @@ _PROJECT_LINE_RE = re.compile(
     r"^\s*-\s*\*\*(P-[1-9][0-9]*)\*\*\s+(.+?)\s+\(([a-z][a-z _-]*)\)\s*(?:\|.*)?$"
 )
 _PRIVATE_NOTES_SUFFIX_RE = re.compile(r"\s*\(private notes\)\s*$", re.IGNORECASE)
-# list_projects names only the newest ones, without saying that there are
-# more and without a way to ask for them (seen 2026-12-26).
+# list_projects named only the newest ones, without saying that there are
+# more (seen 2026-12-26). A list this long is not taken for all of them.
 _PROJECTS_LISTED = 25
 # get_context, asked for a project by name, opens the one with that name:
 # "# Acme (My workspace/P-12)", or lists those that come close:
@@ -233,10 +233,15 @@ def _payload_fingerprint(args: Dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-# Most records list_sessions gives at once. It has no way to page.
+# Most records list_sessions gives at once. One past them is asked for by
+# its id.
 _RECORDS_LISTED = 100
-# Most tasks list_tasks gives at once, and the statuses a task can have.
+# Most tasks list_tasks gives at once, how many such lists are read at most,
+# and the statuses a task can have.
 _TASKS_LISTED = 100
+_TASK_PAGES = 50
+# The last line of a list that goes on.
+_MORE_RE = re.compile(r"^More results: pass cursor (\S+?)\.?\s*$", re.M)
 _TASK_STATUSES = ("backlog", "up_next", "in_progress", "blocked", "done")
 _TASK_LINE_RE = re.compile(r"^- \[[a-z_]+\] \*\*(T-\d+)\*\* (.+?)\s*$", re.M)
 _NO_TASKS = "No matching tasks."
@@ -2104,15 +2109,15 @@ class HubPushService:
         description has to name the meeting, and hold the whole text where
         the title is cut."""
         # "<title> (<priority>) (<project>)", then what else the hub says of
-        # it. Tags are only in its long rows; the list is asked for by tag.
+        # it. The list has no filter for tags, so it is everybody's tasks.
         ours = re.compile(
             rf"{re.escape(_squeezed(title))} \([a-z]+\) "
             rf"\({re.escape(target.project_id)}\)")
         named_in = re.compile(rf"{re.escape(meeting)}(?![\w-])")
-        # All at once; when that list is full, each status for itself, which
-        # holds five times as many.
-        wanted = [list(_TASK_STATUSES)]
-        full = False
+        wanted: Dict[str, Any] = {
+            "project_id": target.project_id, "status": list(_TASK_STATUSES),
+            "limit": _TASKS_LISTED}
+        cursors: Set[str] = set()
 
         def ask(name: str, arguments: Dict[str, Any]) -> str:
             return self._call_mcp_tool(
@@ -2120,22 +2125,15 @@ class HubPushService:
                     "workspace_id": target.workspace_id, **arguments}},
                 scope=target.scope)
         try:
-            for statuses in wanted:
-                reply = ask("list_tasks", {
-                    "project_id": target.project_id, "status": statuses,
-                    "tag": _TASK_TAG, "limit": _TASKS_LISTED})
+            while len(cursors) < _TASK_PAGES:
+                reply = ask("list_tasks", wanted)
                 if reply.strip() == _NO_TASKS:
-                    continue
+                    return False
                 rows = _TASK_LINE_RE.findall(reply)
                 if not rows:
                     logger.warning("context hub: its list of tasks was not "
                                    "understood")
                     return None
-                if len(rows) >= _TASKS_LISTED:
-                    if len(statuses) > 1:
-                        wanted += [[status] for status in _TASK_STATUSES]
-                    else:
-                        full = True
                 for task_id, rest in rows:
                     if not ours.match(_squeezed(rest)):
                         continue
@@ -2143,11 +2141,18 @@ class HubPushService:
                     if (named_in.search(detail)
                             and _squeezed(whole) in _squeezed(detail)):
                         return True
+                more = _MORE_RE.search(reply)
+                if more is None:
+                    return False
+                if more.group(1) in cursors:
+                    break
+                cursors.add(more.group(1))
+                wanted = {**wanted, "cursor": more.group(1)}
         except HubPermanent as e:
             logger.warning(f"context hub: a task could not be looked up: {e}")
             return None
-        # A full list can leave it out.
-        return None if full else False
+        # The list did not come to an end, so the task may be further on.
+        return None
 
     def _put_record(
         self, hub_url: str, token: str, target: "_Target", sid: str,

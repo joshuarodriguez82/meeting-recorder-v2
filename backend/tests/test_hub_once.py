@@ -5,8 +5,9 @@ is looked up before it is sent again. A record that is older than the 100
 the hub lists is corrected by its own id.
 
 The answers of list_tasks, get_task and get_session are in the form the hub
-gave on 2026-12-26, content replaced: a task's row has no tags, a task comes
-as JSON, and a record that is not there is not named.
+gave on 2026-12-26 and 27, content replaced: a task's row has no tags, a task
+comes as JSON, and a record that is not there is not named. list_tasks takes
+no tag (it ignores one), and ends a list that goes on with a cursor.
 """
 import json
 import threading
@@ -105,9 +106,19 @@ class Hub:
                 f"({t['project_id']})"
                 + (f" due {t['due_date']}" if t.get("due_date") else "")
                 for t in reversed(self.tasks)
-                if t["status"] in args["status"] and args["tag"] in t["tags"]
+                if t["status"] in args["status"]
                 and t["project_id"] == args["project_id"]]
-        return _rpc_ok("\n".join(rows[:args["limit"]]) or "No matching tasks.")
+        start = 0
+        if "cursor" in args:
+            if not args["cursor"].startswith("eyJ-_"):
+                return _rpc_tool_error(
+                    "Invalid input: The cursor is not valid for this list.")
+            start = int(args["cursor"].removeprefix("eyJ-_"))
+        end = start + args["limit"]
+        page = rows[start:end]
+        if len(rows) > end:
+            page.append(f"More results: pass cursor eyJ-_{end}.")
+        return _rpc_ok("\n".join(page) or "No matching tasks.")
 
     def _get_task(self, args):
         t = next(t for t in self.tasks if t["id"] == args["task_id"])
@@ -200,7 +211,7 @@ def test_a_task_that_arrived_is_not_made_again(svc, hub):  # noqa: F811
     assert hub.named("list_tasks")[0] == {
         "workspace_id": "ws-personal", "project_id": "P-10",
         "status": ["backlog", "up_next", "in_progress", "blocked", "done"],
-        "tag": "meeting-action", "limit": 100}
+        "limit": 100}
     assert result["tasks_created"] == 0
     hub.used.clear()
     assert svc.push_session(session)["skipped"] is True
@@ -335,28 +346,56 @@ def test_while_it_cannot_be_found_out_no_task_is_made(svc, hub, answer):  # noqa
     assert svc.push_session(session)["skipped"] is True
 
 
-def test_a_full_list_is_asked_again_status_by_status(svc, hub):  # noqa: F811
+def _others(hub, count):
+    hub.tasks += [{
+        "id": f"T-{n}", "title": f"Other {n}", "status": "backlog",
+        "project_id": "P-10", "tags": ["mine"]}
+        for n in range(1000, 1000 + count)]
+
+
+@pytest.mark.parametrize("others", [99, 100, 101, 250])
+@pytest.mark.parametrize("arrived", [True, False])
+def test_in_a_large_project_the_task_is_there_once(svc, hub, others, arrived):  # noqa: F811
+    """Its last page has to be read: not found on the first, the task was
+    never made (a project had 101 on 2026-12-27)."""
     session = _sample_session()
-    hub.lose = "create_task"
+    if arrived:
+        hub.lose = "create_task"
+    else:
+        hub.fail["create_task"] = TimeoutError("timed out")
     _lost(svc, session)
-    ours = hub.tasks[0]
-    hub.tasks += [{**ours, "id": f"T-{n}", "title": f"Other {n}",
-                   "status": "done"} for n in range(2, 103)]
+    _others(hub, others)
     svc.push_session(session)
-    assert len(hub.tasks) == 102
+    assert _titles(hub).count("Send cutover checklist") == 1
     hub.used.clear()
     assert svc.push_session(session)["skipped"] is True
 
 
-def test_a_full_list_without_it_makes_no_task(svc, hub):  # noqa: F811
+@pytest.mark.parametrize("second", [
+    _rpc_tool_error("Invalid input: The cursor is not valid for this list."),
+    _rpc_ok("Something else")])
+def test_a_list_that_breaks_off_makes_no_task(svc, hub, second):  # noqa: F811
     session = _sample_session()
-    hub.lose = "create_task"
+    hub.fail["create_task"] = TimeoutError("timed out")
     _lost(svc, session)
-    ours = hub.tasks[0]
-    hub.tasks += [{**ours, "id": f"T-{n}", "title": f"Other {n}"}
-                  for n in range(2, 103)]
-    svc.push_session(session)
-    assert len(hub.tasks) == 102
+    _others(hub, 150)
+    real = hub._list_tasks
+    hub._list_tasks = lambda args: second if "cursor" in args else real(args)
+    assert svc.push_session(session)["tasks_created"] == 0
+    hub._list_tasks = real
+    assert svc.push_session(session)["tasks_created"] == 1
+
+
+def test_a_list_that_never_ends_is_left(svc, hub):  # noqa: F811
+    session = _sample_session()
+    hub.fail["create_task"] = TimeoutError("timed out")
+    _lost(svc, session)
+    hub.used.clear()
+    hub._list_tasks = lambda args: _rpc_ok(
+        "- [backlog] **T-9** Other (medium) (P-10)\n"
+        "More results: pass cursor eyJ-_1.")
+    assert svc.push_session(session)["tasks_created"] == 0
+    assert len(hub.named("list_tasks")) == 2
 
 
 def test_a_refused_task_is_not_looked_up(svc, hub):  # noqa: F811
