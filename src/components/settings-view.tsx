@@ -13,7 +13,7 @@ import { Alerted } from "@/components/common/alerted";
 import { Status } from "@/components/common/status";
 import { AppearanceTab } from "@/components/settings/appearance-tab";
 import { DataTab } from "@/components/settings/data-tab";
-import { useLoaded } from "@/components/settings/fields";
+import { useLoaded } from "@/lib/use-loaded";
 import { HubConnection } from "@/components/settings/hub-connection";
 import { IntegrationsTab } from "@/components/settings/integrations-tab";
 import { RecordingTab } from "@/components/settings/recording-tab";

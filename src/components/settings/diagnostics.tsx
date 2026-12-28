@@ -10,7 +10,7 @@ import { api, type Diagnostics as Health } from "@/lib/api";
 import { daysAgo } from "@/lib/short-date";
 import { CopyButton } from "@/components/common/copy-button";
 import { Status } from "@/components/common/status";
-import { useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
 
 const STATE = { ok: "success", warn: "warning", error: "error" } as const;
 

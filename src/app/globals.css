@@ -380,6 +380,8 @@ a.path { color: var(--primary); text-decoration: underline; }
   background: var(--page);
 }
 .number-box { max-inline-size: 120px; }
+.narrow-field { max-inline-size: 320px; }
+.plain-list { margin: 4px 0; padding-inline-start: 20px; list-style: disc; }
 .field-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));

@@ -12,7 +12,7 @@ import { confirmDialog } from "@/lib/confirm";
 import { toast } from "@/lib/notify";
 import { shortDate } from "@/lib/short-date";
 import { DataTable } from "@/components/common/data-table";
-import { useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

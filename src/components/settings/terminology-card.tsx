@@ -12,7 +12,7 @@ import { confirmDialog } from "@/lib/confirm";
 import { toast } from "@/lib/notify";
 import { correctionsText, readTerminology, termsText } from "@/lib/terminology";
 import { Status } from "@/components/common/status";
-import { useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
 
 /** Names and shorthand the transcriber would otherwise get wrong. */
 export function TerminologyCard() {

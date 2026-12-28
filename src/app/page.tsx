@@ -48,7 +48,7 @@ import { ViewErrorBoundary } from "@/components/view-error-boundary";
 const NAV_COLLAPSED_KEY = "navCollapsed";
 
 /** Views that draw their own page title, as their screen needs it. */
-const OWN_HEADER = new Set<string>(["decisions", "record", "sessions"]);
+const OWN_HEADER = new Set<string>(["clients", "decisions", "record", "sessions"]);
 
 export default function Home() {
   const [backendReady, setBackendReady] = useState(false);

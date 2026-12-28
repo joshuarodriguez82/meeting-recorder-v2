@@ -46,6 +46,10 @@ export interface DataTableProps<T> {
   footer?: ReactNode;
   /** No find box or pages while every row fits on the smallest page. */
   plainWhenShort?: boolean;
+  /** Without a frame, for a table in a dialog. */
+  embedded?: boolean;
+  /** Rows can be chosen, on every page. */
+  selection?: { ids: ReadonlySet<string>; onChange: (ids: Set<string>) => void; nameOf: (item: T) => string };
 }
 
 /**
@@ -56,7 +60,7 @@ export function DataTable<T>({
   id, title, description, noun, items, total = items.length, rowId, columns,
   defaultSort, searchText, searchPlaceholder, filters, filterKey = "",
   onClearFilters, actions, loading = false, empty, activeId, section = false, footer,
-  plainWhenShort = false,
+  plainWhenShort = false, embedded = false, selection,
 }: DataTableProps<T>) {
   // Views mount after start-up, never at build time, so storage is there.
   const [pageSize, setPageSize] = useState(() => loadPageSize(id));
@@ -91,16 +95,26 @@ export function DataTable<T>({
       items={page}
       columnDefinitions={columns}
       trackBy={rowId}
-      variant={section ? "container" : "full-page"}
-      stickyHeader={!section}
+      variant={embedded ? "embedded" : section ? "container" : "full-page"}
+      stickyHeader={!section && !embedded}
       footer={footer}
       wrapLines
       loading={loading}
       loadingText={`Loading ${noun[1]}`}
-      selectedItems={page.filter((i) => rowId(i) === activeId)}
+      {...(selection ? {
+        selectionType: "multi" as const,
+        // All of them, also those on another page or not found by the search.
+        selectedItems: items.filter((i) => selection.ids.has(rowId(i))),
+        onSelectionChange: ({ detail }) => selection.onChange(new Set(detail.selectedItems.map(rowId))),
+        ariaLabels: {
+          selectionGroupLabel: `Choose ${noun[1]}`,
+          allItemsSelectionLabel: () => `Choose every ${noun[0]} on this page`,
+          itemSelectionLabel: (_, item) => selection.nameOf(item),
+        },
+      } : { selectedItems: page.filter((i) => rowId(i) === activeId) })}
       header={(
         <Header
-          variant={section ? "h2" : "h1"}
+          variant={embedded ? "h3" : section ? "h2" : "h1"}
           description={description}
           counter={narrowed ? `(${shown}/${total})` : `(${total})`}
           actions={actions}

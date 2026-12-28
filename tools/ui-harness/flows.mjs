@@ -177,6 +177,47 @@ function sayYes(page) {
 const same = (got, want, what) => assert(
   JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}`);
 
+/** Clients, with what is set up for them. */
+async function openClients(page, configs = {}) {
+  await changeReply(page, '/clients/config', () => configs);
+  await open(page);
+  await goTo(page, 'Clients');
+}
+const client = (over = {}) => ({ export_folder: '', knowledge_folder: '', display_name: '', ...over });
+const mainPart = (page) => page.getByRole('main');
+async function openClient(page, name, configs) {
+  await openClients(page, configs);
+  await seen(mainPart(page), new RegExp(`^${name}$`)).click();
+  await page.getByRole('heading', { name, exact: true }).first().waitFor({ state: 'visible' });
+}
+const part = (page, name) => page.getByRole('tab', { name }).click();
+/** The rows of a list of meetings to pick from. */
+const pick = (page, name) =>
+  page.getByRole('dialog').last().getByRole('checkbox', { name }).first().click();
+const inDialog = (page, name) => page.getByRole('dialog').last().getByRole('button', { name }).click();
+
+// The way to each part of a client.
+async function clientForm(page, what) {
+  await page.getByRole('button', { name: 'Actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: what === 'delete' ? 'Delete' : 'Rename or merge' }).click();
+  return page.getByRole('dialog').getByRole('textbox');
+}
+const projects = (page) => part(page, /^Projects/);
+const folders = (page) => part(page, 'Folders');
+const onlyProject = async (page, name) => {
+  await picker(page, 'Project').click();
+  await page.getByRole('option', { name }).click();
+};
+const showItems = (page, name) => part(page, name);
+async function projectForm(page, name, what) {
+  await projects(page);
+  await page.getByRole('button', { name: `Actions for ${name}` }).click();
+  await page.getByRole('menuitem', { name: what === 'delete' ? 'Delete' : 'Rename' }).click();
+  return page.getByRole('dialog').getByRole('textbox');
+}
+const folderBox = (page, title) => page.getByRole('textbox', { name: /Designated/i.test(title) ? 'Copy to' : 'Read from' });
+const saveFolder = (page, title) => page.getByRole('button', { name: /Designated/i.test(title) ? 'Save the designated folder' : 'Save the knowledge folder' }).click();
+
 /** A machine with sound devices and a calendar, which this one is not. */
 async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
   await changeReply(page, '/audio/devices*', () => ({
@@ -1080,6 +1121,244 @@ const CHECKS = {
     const hit = await page.evaluate(([x, y]) =>
       !!document.elementFromPoint(x, y)?.closest('#top-bar'), [box.x + box.width / 2, box.y + box.height / 2]);
     assert(hit, 'the notes cover the Stop button');
+  },
+
+  async 'clients: two spellings are one client, and one without meetings is there too'(page) {
+    await changeReply(page, '/sessions', (all) => all.map((m, i) =>
+      (m.client === 'Acme' ? { ...m, client: i ? 'ACME ' : 'Acme' } : m)));
+    await openClients(page, { zorg: client({ display_name: 'Zorg' }) });
+    await visible(mainPart(page), /^Zorg$/);
+    const names = await mainPart(page).getByText(/^acme ?$/i).filter({ visible: true }).allInnerTexts();
+    assert(names.filter((n) => n !== 'Acme').length === 0, `it reads ${names}`);
+    await seen(mainPart(page), /^Acme$/).click();
+    await visible(mainPart(page), /11 meetings/);
+  },
+
+  async 'clients: a list that cannot be read is not shown as no clients'(page) {
+    let broken = true;
+    await changeReply(page, '/sessions', () => []);
+    // Without a meeting the app takes itself for new, and shows the tour.
+    await changeReply(page, '/settings', (r) => ({ ...r, is_configured: true }));
+    await page.route(`${API}/clients/config`, (route) => (broken
+      ? route.fulfill({ status: 503, json: { detail: 'still downloading' }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } })
+      : route.fulfill({ status: 200, json: { zorg: client({ display_name: 'Zorg' }) }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } })));
+    await open(page);
+    await goTo(page, 'Clients');
+    await visible(page, /clients (couldn.t|could not) be (read|loaded)|couldn.t (load|read) your clients/i);
+    assert(!(await page.getByText(/^No clients yet/).filter({ visible: true }).count()), 'it says there are none');
+    broken = false;
+    await visible(mainPart(page), /^Zorg$/);
+  },
+
+  async 'clients: it says when clients may be missing from the list'(page) {
+    await page.route(`${API}/clients/config`, (route) => route.fulfill({
+      status: 503, json: { detail: 'still downloading' },
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }));
+    await open(page);
+    await goTo(page, 'Clients');
+    await visible(mainPart(page), /^Acme$/);
+    await visible(page, /may be (incomplete|missing)/i);
+  },
+
+  async 'clients: a new client is saved, then given meetings'(page) {
+    await openClients(page);
+    const saved = await catchCalls(page, 'PUT', '/clients/config/Zorg', { ok: true, export_folder: '', knowledge_folder: '' });
+    const tagged = await catchCalls(page, 'POST', '/tags/apply', { updated: 1 });
+    await page.getByRole('button', { name: /new client/i }).click();
+    await page.getByRole('dialog').getByRole('textbox').fill('Zorg');
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog').getByText(/meetings to .*Zorg/i).first().waitFor({ state: 'visible' });
+    // Nothing about folders: a client that is there already keeps its own.
+    same(saved, [{}], 'saved');
+    await pick(page, /Acme design workshop/);
+    await inDialog(page, /^(Apply Tag|Tag 1 meeting)$/);
+    await visible(page, /Tagged 1 meetings? to Zorg|Moved 1 meeting to Zorg|1 meeting tagged/);
+    same(tagged, [{ session_ids: ['demo0000'], client: 'Zorg' }], 'tagged');
+  },
+
+  async 'clients: tagging leaves out what the client already has'(page) {
+    await openClient(page, 'Acme');
+    await page.getByRole('button', { name: /^Tag meetings$/i }).first().click();
+    const dialog = page.getByRole('dialog').last();
+    await dialog.getByText('Globex weekly status').first().waitFor({ state: 'visible' });
+    assert(!(await dialog.getByText(/^Acme /).count()), 'its own meetings are offered');
+    await dialog.getByPlaceholder(/meeting/i).fill('hooli');
+    await dialog.getByText('Globex weekly status').first().waitFor({ state: 'hidden' });
+    await visible(dialog, /^Hooli /);
+  },
+
+  async 'clients: suggested meetings come with the sure ones picked'(page) {
+    await openClient(page, 'Acme');
+    const asked = await catchCalls(page, 'POST', '/clients/suggest-tagging', { suggestions: [
+      { session_id: 'demo0001', display_name: 'Globex weekly status', started_at: '2026-10-01T09:00:00', confidence: 0.9, reason: 'Names the Acme pilot' },
+      { session_id: 'demo0002', display_name: 'Initech discovery call', started_at: '2026-10-01T09:00:00', confidence: 0.6, reason: 'Same people' },
+    ] });
+    const tagged = await catchCalls(page, 'POST', '/tags/apply', { updated: 1 });
+    await page.getByRole('button', { name: /AI suggest|Suggest (with AI|meetings)/i }).click();
+    await visible(page, 'Names the Acme pilot');
+    await visible(page, '60%');
+    await inDialog(page, /^(Apply to 1|Tag 1 meeting)$/);
+    await visible(page, /Tagged 1 meetings? to Acme/);
+    same(asked, [{ client: 'Acme', project: '' }], 'asked');
+    same(tagged, [{ session_ids: ['demo0001'], client: 'Acme' }], 'tagged');
+  },
+
+  async 'clients: renaming says when it is a merge'(page) {
+    await openClient(page, 'Acme');
+    const calls = await catchCalls(page, 'POST', '/clients/Acme/rename', {
+      ok: true, merged: true, sessions_retagged: 11, documents_rekeyed: 2, noop: false,
+    });
+    const name = await clientForm(page, 'rename');
+    await name.fill('acme');
+    await visible(page, /^Rename$/);
+    assert(!(await page.getByRole('button', { name: 'Merge', exact: true }).count()), 'other letters look like a merge');
+    await name.fill('globex');
+    await visible(page, /already exists/);
+    await page.getByRole('button', { name: 'Merge', exact: true }).click();
+    await visible(page, /Merged .*11 meetings.*2 documents/);
+    same(calls, [{ new_name: 'Globex' }], 'sent');
+  },
+
+  async 'clients: deleting one says that meetings stay, and can take its name off them'(page) {
+    await openClient(page, 'Acme');
+    const urls = [];
+    await page.route(`${API}/clients/Acme?*`, (route) => {
+      urls.push([route.request().method(), new URL(route.request().url()).search]);
+      return route.fulfill({
+        status: 200, json: { ok: true, sessions_untagged: 11, recordings_deleted: 0 },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await clientForm(page, 'delete');
+    await visible(page, /recordings are never deleted|No recording is deleted/i);
+    await page.getByRole('checkbox', { name: /remove this client.s name|take .*name off/i }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).last().click();
+    await visible(page, /Deleted Acme.*11 meetings/);
+    same(urls, [['DELETE', '?untag_sessions=true']], 'asked');
+  },
+
+  async 'clients: a new project is given meetings of its client'(page) {
+    await openClient(page, 'Acme');
+    const tagged = await catchCalls(page, 'POST', '/tags/apply', { updated: 1 });
+    await projects(page);
+    await page.getByRole('button', { name: /new project/i }).click();
+    await page.getByRole('dialog').getByRole('textbox').fill('Rollout');
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog').last();
+    await visible(dialog, /^Acme design workshop/);
+    assert(!(await dialog.getByText(/^Globex /).count()), 'meetings of others are offered');
+    await pick(page, /Acme design workshop/);
+    await inDialog(page, /^(Apply Tag|Tag 1 meeting)$/);
+    await visible(page, /Tagged 1 meetings? to (Acme \/ )?Rollout/);
+    same(tagged, [{ session_ids: ['demo0000'], client: 'Acme', project: 'Rollout' }], 'tagged');
+  },
+
+  async 'clients: a project is renamed and deleted'(page) {
+    await openClient(page, 'Acme');
+    const renamed = await catchCalls(page, 'POST', '/clients/Acme/projects/rename', { ok: true, sessions_retagged: 11 });
+    const deleted = await catchCalls(page, 'DELETE', '/clients/Acme/projects/*', { ok: true, sessions_retagged: 11, recordings_deleted: 0 });
+    const name = await projectForm(page, 'Pilot', 'rename');
+    await name.fill('Phase 9');
+    await page.keyboard.press('Enter');
+    await visible(page, /Renamed .*Phase 9.*11 meetings/);
+    same(renamed, [{ old_name: 'Pilot', new_name: 'Phase 9' }], 'renamed');
+    await openClient(page, 'Acme');
+    await projectForm(page, 'Pilot', 'delete');
+    await visible(page, /only a label/);
+    await page.getByRole('button', { name: 'Delete', exact: true }).last().click();
+    await visible(page, /Deleted .*Pilot.*11 meetings/);
+    assert(deleted.length === 1, `deleted ${deleted.length} times`);
+  },
+
+  async 'clients: one project at a time'(page) {
+    await changeReply(page, '/sessions', (all) => all.map((m) =>
+      (m.session_id === 'demo0000' ? { ...m, project: 'Rollout' } : m)));
+    await openClient(page, 'Acme');
+    await onlyProject(page, 'Rollout');
+    await visible(mainPart(page), /^Acme design workshop/);
+    await mainPart(page).getByText(/^Acme (security review|weekly status)/).first().waitFor({ state: 'hidden' });
+  },
+
+  async 'clients: open actions and decisions lead to their meeting'(page) {
+    await openClient(page, 'Acme');
+    await showItems(page, /Open actions/i);
+    await visible(mainPart(page), /Send the call flow export/);
+    await showItems(page, /Decisions/);
+    await visible(mainPart(page), /Start with the Acme billing queue/);
+    await mainPart(page).getByText(/^Acme design workshop/).filter({ visible: true }).first().click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'clients: an action ticked off in Follow-Ups is no longer open'(page) {
+    const done = createHash('sha1').update('jane doe|send the call flow export').digest('hex');
+    await changeReply(page, '/item-status', () => ({ sessions: {
+      demo0000: { follow_ups: { [done]: { done: true, updated_at: '2026-10-01T09:00:00' } }, decisions: {} },
+    } }));
+    await openClient(page, 'Acme');
+    await page.getByRole('tab', { name: 'Open actions (32)' }).waitFor({ state: 'visible' });
+  },
+
+  async 'clients: a meeting opens from its client'(page) {
+    await openClient(page, 'Acme');
+    await seen(mainPart(page), /^Acme design workshop/).click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'clients: the designated folder is set, and says what is not copied yet'(page) {
+    await changeReply(page, '/clients/Acme/export-status', (r) => ({
+      ...r, folder: '/shared/acme', folder_present: true, mirrored: 9, exportable: 11,
+    }));
+    const synced = await catchCalls(page, 'POST', '/clients/Acme/reconcile', { queued: 2 });
+    const saved = await catchCalls(page, 'PUT', '/clients/config/Acme', { ok: true, export_folder: '/shared/new', knowledge_folder: '' });
+    await openClient(page, 'Acme', { acme: client({ display_name: 'Acme', export_folder: '/shared/acme' }) });
+    await folders(page);
+    await visible(page, /9 of 11 meetings/);
+    await page.getByRole('button', { name: /Sync now|Copy (now|the rest)/ }).click();
+    await visible(page, /2 meetings/);
+    await folderBox(page, /Designated Folder/i).fill('/shared/new');
+    await saveFolder(page, /Designated Folder/i);
+    await visible(page, /Designated folder (set|saved)/i);
+    same([synced.length, saved], [1, [{ export_folder: '/shared/new' }]], 'sent');
+  },
+
+  async 'clients: a knowledge folder is indexed once set, and says what it left out'(page) {
+    const saved = await catchCalls(page, 'PUT', '/clients/config/Acme', { ok: true, export_folder: '/shared/acme', knowledge_folder: '/shared/acme' });
+    const indexed = await catchCalls(page, 'POST', '/clients/Acme/knowledge/reindex', {
+      indexed: 3, unchanged: 1, removed_stale: 0, total_chunks: 20, skipped: [
+        { file: '/shared/acme/a.docx', reason: 'python-docx not installed', expected: false },
+        { file: '/shared/acme/b.docx', reason: 'python-docx not installed', expected: false },
+        { file: '/shared/acme/photo.png', reason: 'not a text document', expected: true },
+      ],
+    });
+    await openClient(page, 'Acme', { acme: client({ display_name: 'Acme', export_folder: '/shared/acme' }) });
+    await folders(page);
+    await page.getByText(/same as (the )?designated folder/i).first().click();
+    assert(await folderBox(page, /Knowledge Folder/i).inputValue() === '/shared/acme', 'the folder was not filled in');
+    await saveFolder(page, /Knowledge Folder/i);
+    await visible(page, /Indexed 3 documents/);
+    await visible(page, /3 files (skipped|left out)/);
+    await visible(page, /python-docx not installed/);
+    assert(!(await page.getByText('/shared/acme/b.docx').filter({ visible: true }).count()), 'every file is listed');
+    await page.getByText(/(Show|See) all 3 files/).click();
+    await visible(page, '/shared/acme/b.docx');
+    same([saved, indexed.length], [[{ knowledge_folder: '/shared/acme' }], 1], 'sent');
+  },
+
+  async 'clients: it says when documents are there but not searchable'(page) {
+    await changeReply(page, '/clients/Acme/knowledge', (r) => ({
+      ...r, knowledge_folder: '/shared/k', folder_present: true, files_indexable: 36, unindexed_documents: 36,
+    }));
+    await openClient(page, 'Acme', { acme: client({ display_name: 'Acme', knowledge_folder: '/shared/k' }) });
+    await folders(page);
+    await visible(page, /36 documents.*(none indexed|none of them)/);
+  },
+
+  async 'clients: a folder that is not reachable is said'(page) {
+    await openClient(page, 'Acme', { acme: client({ display_name: 'Acme', export_folder: '/gone', knowledge_folder: '/gone' }) });
+    await folders(page);
+    await visible(page, /not reachable/i);
+    assert(await page.getByRole('button', { name: /Sync now|Copy (now|the rest)/ }).isDisabled(), 'it can be synced');
   },
 
   async 'settings: a tab opens at its top'(page) {

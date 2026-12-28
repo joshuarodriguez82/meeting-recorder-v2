@@ -2365,6 +2365,12 @@ export const api = {
 
   // Designated-Folder mirror status: how many of this client's meetings
   // have their artifacts on disk in the folder, and which don't.
+  /** Makes a client known. One that is there keeps its folders: an empty
+   *  folder sent along would take away the one that is set. */
+  addClient: (name: string) =>
+    request<{ ok: boolean }>(`/clients/config/${encodeURIComponent(name)}`,
+      { method: "PUT", body: "{}" }),
+
   getClientExportStatus: (name: string) =>
     request<ClientExportStatus>(
       `/clients/${encodeURIComponent(name)}/export-status`),

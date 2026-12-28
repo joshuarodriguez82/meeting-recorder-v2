@@ -12,7 +12,7 @@ import TokenGroup from "@cloudscape-design/components/token-group";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/notify";
 import { counted } from "@/lib/table-prefs";
-import { useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
 
 /** Words in a title that keep a meeting from being recorded by itself. */
 export function SkipPatterns() {

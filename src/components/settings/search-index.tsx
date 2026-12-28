@@ -11,7 +11,7 @@ import { toast } from "@/lib/notify";
 import { inDataFolder } from "@/lib/platform";
 import { counted } from "@/lib/table-prefs";
 import { Status } from "@/components/common/status";
-import { useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
 
 const MEETINGS = ["meeting", "meetings"] as const;
 const BATCH = 25;

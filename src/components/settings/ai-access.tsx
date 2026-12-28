@@ -17,7 +17,8 @@ import { Alerted } from "@/components/common/alerted";
 import { CopyButton } from "@/components/common/copy-button";
 import { Status } from "@/components/common/status";
 import { useBackendAccess } from "./backend-access";
-import { CopyField, useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
+import { CopyField } from "./fields";
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

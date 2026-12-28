@@ -11,7 +11,8 @@ import { api, formatBytes } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import { toast } from "@/lib/notify";
 import { counted } from "@/lib/table-prefs";
-import { NumberField, SwitchField, useLoaded, type SettingsProps } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
+import { NumberField, SwitchField, type SettingsProps } from "./fields";
 
 const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

@@ -61,7 +61,7 @@ async function rememberClient(name: string) {
   const known = Object.entries(await api.getClientConfigs())
     .flatMap(([key, c]) => [key, c.display_name ?? ""]);
   if (known.some((k) => k.trim().toLowerCase() === name.toLowerCase())) return;
-  await api.setClientConfig(name, { export_folder: "" });
+  await api.addClient(name);
 }
 
 /** The Co-Pilot's switch. It can be flipped during a call, which the rest

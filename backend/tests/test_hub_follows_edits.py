@@ -76,3 +76,16 @@ def test_tagging_many_with_a_project(server):
     asyncio.run(tagging.bulk_tag_sessions(tagging.BulkTagRequest(
         session_ids=["S1"], project="Phase 2")))
     assert server.queued == ["S1"]
+
+
+def test_adding_a_client_that_is_there_keeps_its_folder(server, tmp_path):
+    from routers import clients
+
+    def put(name, **config):
+        asyncio.run(clients.put_client_config(name, clients.ClientConfigDTO(**config)))
+
+    put("Acme", export_folder=str(tmp_path / "acme"))
+    put("acme ")
+    assert server.svc.client_cfg_svc.get("Acme").export_folder == str(tmp_path / "acme")
+    put("Zorg")
+    assert server.svc.client_cfg_svc.get("Zorg").display_name == "Zorg"

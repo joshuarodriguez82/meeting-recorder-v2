@@ -11,7 +11,8 @@ import { api, formatBytes, type DiagnosticsExport as Export } from "@/lib/api";
 import { toast } from "@/lib/notify";
 import { counted } from "@/lib/table-prefs";
 import { Status } from "@/components/common/status";
-import { CopyField, useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
+import { CopyField } from "./fields";
 
 /** One file to send with a bug report. What is in it is listed before it
  *  is made, and again after, then read from the file itself. */

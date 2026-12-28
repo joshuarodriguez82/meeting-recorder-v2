@@ -9,7 +9,8 @@ import SpaceBetween from "@cloudscape-design/components/space-between";
 import { inDataFolder } from "@/lib/platform";
 import { AppUpdates } from "./app-updates";
 import { ArchiveStatus } from "./archive-status";
-import { FolderField, NumberField, Out, SelectField, TextField, type SettingsProps } from "./fields";
+import { FolderField } from "@/components/common/folder-field";
+import { NumberField, Out, SelectField, TextField, type SettingsProps } from "./fields";
 import { ModelFields } from "./model-fields";
 
 const WHISPER_MODELS = [

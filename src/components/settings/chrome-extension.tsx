@@ -15,7 +15,8 @@ import { shortDate } from "@/lib/short-date";
 import { counted } from "@/lib/table-prefs";
 import { Status } from "@/components/common/status";
 import { useBackendAccess } from "./backend-access";
-import { CopyField, useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
+import { CopyField } from "./fields";
 
 type Info = Awaited<ReturnType<typeof api.getExtensionInfo>>;
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import Button from "@cloudscape-design/components/button";
 import FormField from "@cloudscape-design/components/form-field";
 import Input from "@cloudscape-design/components/input";
@@ -126,43 +126,6 @@ export function TextField({
   );
 }
 
-export function FolderField({ label, description, constraint, value, onChange, placeholder }: {
-  label: string;
-  description?: ReactNode;
-  constraint?: ReactNode;
-  value: string;
-  onChange: (value: string) => void;
-  placeholder?: string;
-}) {
-  const browse = async () => {
-    try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const picked = await open({
-        directory: true, multiple: false, defaultPath: value || undefined, title: label,
-      });
-      if (typeof picked === "string" && picked) onChange(picked);
-    } catch (e) {
-      toast.error(`The folder picker did not open: ${e instanceof Error ? e.message : e}`);
-    }
-  };
-  return (
-    <FormField
-      label={label}
-      description={description}
-      constraintText={constraint}
-      secondaryControl={<Button ariaLabel={`Browse: ${label}`} onClick={() => void browse()}>Browse</Button>}
-    >
-      <Input
-        value={value}
-        onChange={({ detail }) => onChange(detail.value)}
-        placeholder={placeholder}
-        autoComplete={false}
-        spellcheck={false}
-      />
-    </FormField>
-  );
-}
-
 /** Something to take elsewhere, such as an address or a token. */
 export function CopyField({ label, constraint, value, secret = false, actions }: {
   label: string;
@@ -197,35 +160,4 @@ export function Out({ href, children }: { href: string; children: ReactNode }) {
       {children}
     </Link>
   );
-}
-
-/** Loads something once, when the card is first shown. `again` asks for
- *  it anew. A reply that comes after the card is gone is dropped. */
-export function useLoaded<T>(load: () => Promise<T>) {
-  const [state, setState] = useState<{ data: T | null; error: unknown; loading: boolean }>(
-    { data: null, error: null, loading: true });
-  const how = useRef(load);
-  const gone = useRef(false);
-  const ask = useRef(async () => {
-    try {
-      const data = await how.current();
-      if (!gone.current) setState({ data, error: null, loading: false });
-    } catch (error) {
-      if (!gone.current) setState((s) => ({ ...s, error, loading: false }));
-    }
-  });
-  useEffect(() => { how.current = load; });
-  useEffect(() => {
-    gone.current = false;
-    void ask.current();
-    return () => { gone.current = true; };
-  }, []);
-  return {
-    ...state,
-    set: (data: T) => setState({ data, error: null, loading: false }),
-    again: () => {
-      setState((s) => ({ ...s, loading: true }));
-      return ask.current();
-    },
-  };
 }

@@ -16,7 +16,7 @@ import { confirmDialog } from "@/lib/confirm";
 import { toast } from "@/lib/notify";
 import { Alerted } from "@/components/common/alerted";
 import { DataTable } from "@/components/common/data-table";
-import { useLoaded } from "./fields";
+import { useLoaded } from "@/lib/use-loaded";
 
 export type Prompt = Pick<TemplateEntry, "name" | "prompt" | "is_default" | "default_prompt">;
 

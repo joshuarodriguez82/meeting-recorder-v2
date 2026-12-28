@@ -51,7 +51,7 @@ export function useMeetingForm(m: ReturnType<typeof useMeeting>, clients: string
       if (client && !known) {
         // A client named here for the first time becomes one of the
         // clients. The meeting itself is saved already.
-        await api.setClientConfig(client, { export_folder: "" })
+        await api.addClient(client)
           .catch((e) => console.warn("Could not add the new client", e));
       }
       toast.success("Saved");

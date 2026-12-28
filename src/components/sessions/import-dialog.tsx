@@ -124,7 +124,7 @@ export function ImportDialog({
       // A client named here for the first time becomes one of the clients.
       const c = client.trim();
       if (c && !clients.some((x) => x.toLowerCase() === c.toLowerCase())) {
-        api.setClientConfig(c, { export_folder: "" }).catch(() => {});
+        api.addClient(c).catch(() => {});
       }
       toast.success(imported.length === 1 ? "Imported" : `Imported ${imported.length} meetings`, {
         description: [
