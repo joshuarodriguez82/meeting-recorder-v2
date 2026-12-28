@@ -380,6 +380,7 @@ a.path { color: var(--primary); text-decoration: underline; }
   background: var(--page);
 }
 .number-box { max-inline-size: 120px; }
+.kept-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
 .narrow-field { max-inline-size: 320px; }
 .plain-list { margin: 4px 0; padding-inline-start: 20px; list-style: disc; }
 .field-grid {

@@ -2763,6 +2763,7 @@ export interface EngagementRegister {
     // Co-Pilot questions / follow-ups not answered in any meeting yet.
     // Optional: an older backend doesn't send it.
     open_copilot_followups?: number;
+    open_defects?: number;
     outstanding_commitments: number;
     total_commitments: number;
   };
@@ -2779,6 +2780,8 @@ export interface EngagementRegister {
   // The Co-Pilot's questions and follow-ups across the engagement,
   // checked against each meeting's transcript. AI suggestions.
   copilot_followups?: EngagementRecord[];
+  // From UAT and triage calls. Here the last meeting says how it stands.
+  defects?: EngagementRecord[];
   // Manual overlay merged in by the backend. Always present (with
   // empty fields when nothing has been set yet) so the UI doesn't
   // have to null-check.

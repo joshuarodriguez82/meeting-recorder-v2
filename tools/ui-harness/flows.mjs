@@ -298,6 +298,16 @@ async function toMeeting(page, name) {
   await page.getByRole('button', { name: 'Open meeting' }).click();
 }
 
+// Engagements, on the records of one client.
+async function openEngagement(page, name = 'Acme') {
+  await open(page);
+  await goTo(page, 'Engagements');
+  await narrow(page, 'Client', name);
+  await visible(mainPart(page), /11 (sessions|meetings)|^11$/);
+}
+const pickProject = (page, name) => narrow(page, 'Project', name);
+const engagementPart = part;
+
 /** A machine with sound devices and a calendar, which this one is not. */
 async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
   await changeReply(page, '/audio/devices*', () => ({
@@ -1361,6 +1371,92 @@ const CHECKS = {
     await open(page);
     await goTo(page, 'Commitments');
     await visible(page, /the folder is not there/);
+  },
+
+  async 'engagements: what every meeting of a client said is one register'(page) {
+    await openEngagement(page);
+    await engagementPart(page, /^Requirements/);
+    await visible(mainPart(page), 'Single sign-on before go-live.');
+    await visible(mainPart(page), /open/i);
+    await engagementPart(page, /^Decisions/);
+    await visible(mainPart(page), 'Start with the billing queue');
+    await engagementPart(page, /^Action items/);
+    await visible(mainPart(page), 'Send the call flow export');
+    await visible(mainPart(page), /Jane Doe/);
+    await engagementPart(page, /^Open questions/);
+    await visible(mainPart(page), 'Who approves the change window?');
+    await visible(mainPart(page), /from notes|notes/i);
+  },
+
+  async 'engagements: a record leads to the meetings it was raised in'(page) {
+    await openEngagement(page);
+    await engagementPart(page, /^Defects \(1 open\)/);
+    await visible(mainPart(page), 'Retest');
+    await mainPart(page).getByText('Callers hear silence after the menu').click();
+    await visible(inPanel(page), 'In scope');
+    await visible(inPanel(page), 'Raised in 11 meetings');
+    await inPanel(page).getByText('Acme design workshop').first().click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'engagements: details that are not saved stay in the window'(page) {
+    await openEngagement(page);
+    await failCalls(page, '/engagements/Acme/overlay');
+    await page.getByRole('button', { name: 'Add details' }).click();
+    await page.getByLabel('Notes').fill('They want it before summer.');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await visible(page, /the folder is not there/);
+    assert(await page.getByLabel('Notes').inputValue() === 'They want it before summer.', 'what was typed is gone');
+  },
+
+  async 'engagements: only one project'(page) {
+    const asked = [];
+    page.on('request', (r) => { if (/\/register/.test(r.url())) asked.push(new URL(r.url()).search); });
+    await openEngagement(page);
+    await pickProject(page, 'Pilot');
+    for (let i = 0; i < 40 && asked.length < 2; i++) await page.waitForTimeout(100);
+    same(asked, ['', '?project=Pilot'], 'asked');
+    await engagementPart(page, /^Requirements/);
+    await visible(mainPart(page), 'Single sign-on before go-live.');
+  },
+
+  async 'engagements: details are written down and kept'(page) {
+    await openEngagement(page);
+    const kept = { status: 'at-risk', exec_sponsor: 'Jane Doe, CTO', next_milestone: '', notes: 'They want it before summer.', updated_at: '2026-12-01T09:00:00' };
+    const sent = await catchCalls(page, 'PUT', '/engagements/Acme/overlay', { ok: true, overlay: kept });
+    await page.getByRole('button', { name: /Add details|Edit/ }).first().click();
+    await page.getByLabel('Executive sponsor').fill('Jane Doe, CTO');
+    await page.getByLabel('Notes').fill('They want it before summer.');
+    await page.getByRole('dialog').getByRole('button', { name: /^Status/ }).click();
+    await page.getByRole('option', { name: /at.risk/i }).click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await visible(mainPart(page), /^at.risk$/i);
+    await visible(mainPart(page), 'They want it before summer.');
+    same(sent, [{ project: '', status: 'at-risk', exec_sponsor: 'Jane Doe, CTO', next_milestone: '', notes: 'They want it before summer.' }], 'sent');
+  },
+
+  async 'engagements: the workbook says where it went, or what was wrong'(page) {
+    let reply = { ok: true, path: '/Users/you/Drive/Acme/Acme - Engagement Register.xlsx', warning: null };
+    await openEngagement(page);
+    await page.route(`${API}/engagements/Acme/export**`, (route) => route.fulfill({
+      status: 200, json: reply, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }));
+    await page.getByRole('button', { name: 'Export to Excel' }).click();
+    await visible(page, /Acme - Engagement Register\.xlsx/);
+    reply = { ...reply, warning: 'The workbook is open in Excel, so a copy was written.' };
+    // It lies over the button until it is closed or goes.
+    await page.getByRole('button', { name: /dismiss|close/i }).filter({ visible: true }).last().click();
+    await page.getByRole('button', { name: 'Export to Excel' }).click();
+    await visible(page, /open in Excel/);
+  },
+
+  async 'engagements: a register that cannot be read says so'(page) {
+    await page.route(`${API}/engagements/*/register**`, (route) => route.fulfill({
+      status: 500, json: { detail: 'a meeting is damaged' },
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }));
+    await openEngagement(page).catch(() => {});
+    await visible(page, /a meeting is damaged/);
   },
 
   async 'clients: two spellings are one client, and one without meetings is there too'(page) {

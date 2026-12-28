@@ -66,6 +66,41 @@ LINES = (
 )
 
 
+def typed_records(session, i: int) -> None:
+    """What the engagement register is rolled up from. The same words in
+    several meetings are one record there."""
+    from models.extraction import (
+        ActionItem, Decision, Defect, OpenQuestion, Requirement,
+    )
+    said = {"session_id": session.session_id,
+            "created_at": session.started_at.isoformat()}
+    session.requirements_struct = [
+        Requirement("Single sign-on before go-live.", kind="constraint",
+                    **said),
+        Requirement("Call recording in every queue.",
+                    status="met" if i >= 40 else "open", **said),
+    ]
+    session.decisions_struct = [Decision(
+        "Start with the billing queue", decided="Billing is migrated first.",
+        rationale="It has the clearest call reasons.", owner="Jane Doe",
+        **said)]
+    session.action_items_struct = [
+        ActionItem("Send the call flow export", owner="Jane Doe",
+                   due="Friday", **said),
+        ActionItem("Confirm the test numbers", owner="John Roe",
+                   status="done", **said),
+    ]
+    session.open_questions = [
+        OpenQuestion("Who approves the change window?", source="notes",
+                     **said)]
+    # One client is in testing.
+    if session.client == "Acme":
+        session.defects_struct = [Defect(
+            "Callers hear silence after the menu", ref="DEF-142",
+            severity="high", status="retest", owner="John Roe",
+            disposition="in_scope", **said)]
+
+
 def seed(recordings: Path, count: int = 64) -> None:
     from models.segment import Segment
     from models.session import Session
@@ -102,6 +137,7 @@ def seed(recordings: Path, count: int = 64) -> None:
             session.action_items = ACTIONS
             session.decisions = DECISIONS.format(client=client)
             session.requirements = REQUIREMENTS
+            typed_records(session, i)
         audio = recordings / f"session_{session.session_id}.wav"
         audio.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00"
                           b"\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00"
