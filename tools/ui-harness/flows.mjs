@@ -978,7 +978,7 @@ const CHECKS = {
 
   async 'record: a brief names its sources, and a meeting in it opens and comes back'(page) {
     await setUpRecord(page);
-    const [past] = await (await fetch(`${API}/sessions`)).json();
+    const [past] = await (await page.request.get(`${API}/sessions`)).json();
     const asks = await catchCalls(page, 'POST', '/prep-brief/from-meeting', {
       markdown: `## Hot topics\n- Export is open [${past.session_id}], see [DOC: Acme SOW.docx]. [Owner] signs`,
       referenced_sessions: [{ session_id: past.session_id, display_name: 'The kickoff', started_at: past.started_at }],
