@@ -110,6 +110,29 @@ is an overlap, in black and white).
   a later render, so it may still be visible in the final screenshot;
   that's expected, not a harness bug.
 
+## flows.mjs: what the app must still do
+
+`stub.py` and the two scripts above are for looking at a layout.
+`flows.mjs` checks behaviour: a recording can be stopped from every view,
+lost system audio is announced away from Record, saving settings sends
+them, and so on. It finds things by the words on the screen, not by
+markup, so the same checks hold before and after a redesign.
+
+It drives the built app in `out/`, served under the Content Security
+Policy from `tauri.conf.json`, against the real backend on invented
+meetings (`app_backend.py`; its replies are the app's own, not shapes
+written by hand):
+
+```sh
+npm run build
+python tools/ui-harness/app_backend.py &   # the backend's test environment
+node tools/ui-harness/flows.mjs            # all of them, under a minute
+node tools/ui-harness/flows.mjs recording  # those whose name matches
+SHOTS=/some/folder node tools/ui-harness/flows.mjs   # a picture of each failure
+```
+
+Run it after `npm run build`, or it checks the build before.
+
 ## Not wired into CI
 
 Deliberately. A real-browser layout check is exactly the kind of test
