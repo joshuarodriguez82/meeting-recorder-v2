@@ -418,18 +418,17 @@ meeting-recorder-v2/
 ├── src/                              # Next.js frontend
 │   ├── app/                          # App router (page, layout, global CSS)
 │   ├── components/
-│   │   ├── record-view.tsx           # Recording + AI extraction
+│   │   ├── record-view.tsx           # Start a recording, and follow it
+│   │   ├── record/                   # Its parts: form, devices, calendar, transcript, Co-Pilot
 │   │   ├── sessions-view.tsx         # Session history + bulk process
 │   │   ├── follow-ups-view.tsx       # Action items aggregator
 │   │   ├── decisions-view.tsx        # Decision log
 │   │   ├── commitments-view.tsx      # Who promised what
 │   │   ├── engagement-view.tsx       # Per-client register + Excel export
-│   │   ├── co-pilot-panel.tsx        # Live Co-Pilot
 │   │   ├── hub-connection-card.tsx   # AI Context Hub (in Settings)
 │   │   ├── knowledge-view.tsx        # Search + on-demand cited answers (one tab)
 │   │   ├── knowledge-results.tsx     # Session / document result rows
 │   │   ├── knowledge-answer.tsx      # Streamed answer thread + citations
-│   │   ├── live-transcript-panel.tsx # Live transcript stream while recording
 │   │   ├── known-speakers-section.tsx# Speaker profile management (in Settings)
 │   │   ├── clients-view.tsx          # Per-client dashboard
 │   │   ├── prep-brief-view.tsx       # Meeting prep brief generator

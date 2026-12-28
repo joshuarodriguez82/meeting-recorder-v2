@@ -40,6 +40,10 @@ export interface DataTableProps<T> {
   empty: string;
   /** The row whose details are open. */
   activeId?: string | null;
+  /** One part of a page, under a title of its own. */
+  section?: boolean;
+  /** Under the table, inside its frame. */
+  footer?: ReactNode;
 }
 
 /**
@@ -49,7 +53,7 @@ export interface DataTableProps<T> {
 export function DataTable<T>({
   id, title, description, noun, items, total = items.length, rowId, columns,
   defaultSort, searchText, searchPlaceholder, filters, filterKey = "",
-  onClearFilters, actions, loading = false, empty, activeId,
+  onClearFilters, actions, loading = false, empty, activeId, section = false, footer,
 }: DataTableProps<T>) {
   // Views mount after start-up, never at build time, so storage is there.
   const [pageSize, setPageSize] = useState(() => loadPageSize(id));
@@ -83,15 +87,16 @@ export function DataTable<T>({
       items={page}
       columnDefinitions={columns}
       trackBy={rowId}
-      variant="full-page"
-      stickyHeader
+      variant={section ? "container" : "full-page"}
+      stickyHeader={!section}
+      footer={footer}
       wrapLines
       loading={loading}
       loadingText={`Loading ${noun[1]}`}
       selectedItems={page.filter((i) => rowId(i) === activeId)}
       header={(
         <Header
-          variant="h1"
+          variant={section ? "h2" : "h1"}
           description={description}
           counter={narrowed ? `(${shown}/${total})` : `(${total})`}
           actions={actions}

@@ -112,7 +112,73 @@ async function openMeeting(page, name) {
   await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
 }
 
+const fixture = (name) =>
+  JSON.parse(readFileSync(join(ROOT, 'src/lib/__fixtures__', name), 'utf8'));
+const inMinutes = (n) => new Date(Date.now() + n * 60_000).toISOString();
+
+// What the calendar endpoints reply, by the shape of _serialize_meetings.
+const invite = (over) => ({
+  subject: 'Acme design review', start: inMinutes(60), end: inMinutes(90),
+  location: 'Online', organizer: 'Roe, Jane [EMEA]',
+  attendees: ['jane.roe@example.com', 'sam.poe@example.org'], duration: 30,
+  source: 'outlook', ...over,
+});
+
+/** A machine with sound devices and a calendar, which this one is not. */
+async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
+  await changeReply(page, '/audio/devices*', () => ({
+    input: [
+      { index: 3, name: 'Desk microphone', default_samplerate: 48000 },
+      { index: 5, name: 'Headset', default_samplerate: 16000 },
+    ],
+    output: [{ index: 7, name: 'Speakers', default_samplerate: 48000 }],
+  }));
+  await catchCalls(page, 'POST', '/audio/probe-mic*', {
+    message: 'Opens as asked.', detail: null, device: 3, channels: 1, samplerate: 48000, ...probe,
+  });
+  await changeReply(page, '/calendar/upcoming*', () => meetings);
+  await changeReply(page, '/calendar/meeting-detail*', () => ({
+    attendees: meetings[0]?.attendees ?? [], body: 'Bring the export plan.',
+    join_url: 'https://meet.example.com/abc',
+  }));
+}
+
+/** A recording in progress, with what its panels ask for. */
+async function setUpCall(page, { settings = {}, session = {} } = {}) {
+  await changeReply(page, '/settings', (s) => ({
+    ...s, live_transcription_enabled: true, live_copilot_enabled: true, ...settings,
+  }));
+  await changeReply(page, '/recording/status', recording({
+    duration_s: 65, mic_level: 0.4, mic_state: 'flowing', system_level: 0, system_state: 'silent',
+  }));
+  const reply = (json) => (route) => (route.request().method() === 'GET'
+    ? route.fulfill({
+      status: 200, json,
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }) : route.fallback());
+  await page.route(`${API}/recording/transcript/history`, reply({
+    segments: [
+      { id: 1, start: 2, end: 5, text: 'Can we go live in June?', speaker: 'them', speaker_label: 'Jane Roe' },
+      { id: 2, start: 6, end: 9, text: 'Yes, after the pilot.', speaker: 'you' },
+    ],
+  }));
+  await page.route(`${API}/recording/copilot/state`, reply(fixture('copilot-state.json')));
+  await page.route(`${API}/recording/recap`, reply({}));
+  await page.route(`${API}/recording/notes`, reply({ notes: '' }));
+  await page.route(`${API}/recording/screenshot/dir`, reply({ dir: '/tmp/shots' }));
+  await page.route(`${API}/sessions/live0001`, reply({
+    session_id: 'live0001', display_name: 'Acme design review', client: 'Acme',
+    project: 'Pilot', template: 'General', segments: [], speakers: {}, ...session,
+  }));
+}
+
 function assert(ok, message) { if (!ok) throw new Error(message); }
+
+/** Auto-record off for the first meeting, by its row. */
+async function noAutoRecord(page) {
+  await page.getByRole('button', { name: 'More for Acme design review' }).click();
+  await page.getByRole('menuitem', { name: /Never auto-record/ }).click();
+}
 
 const CHECKS = {
   async 'tables: pages with numbers, and a page size that is remembered'(page) {
@@ -498,6 +564,216 @@ const CHECKS = {
     assert(await page.getByRole('dialog').getByLabel('Meeting name').count() === 1, 'what failed was not kept');
   },
 
+  async 'record: a meeting from the calendar fills the form, and Start sends it all'(page) {
+    await setUpRecord(page);
+    const starts = await catchCalls(page, 'POST', '/recording/start', { session_id: 'live0001' });
+    await open(page);
+    await page.getByRole('button', { name: 'Use Acme design review' }).click();
+    const name = page.getByLabel('Meeting name');
+    await page.waitForFunction((el) => el.value.startsWith('Acme design review - '), await name.elementHandle());
+    await page.getByLabel('Client', { exact: true }).fill('Acme');
+    await page.getByLabel('Project', { exact: true }).fill('Pilot');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Start recording' }).click();
+    await visible(page, 'Recording started');
+    const [sent] = starts;
+    assert(sent.meeting_name.startsWith('Acme design review - ')
+      && sent.client === 'Acme' && sent.project === 'Pilot' && sent.template === 'General'
+      && sent.organizer === 'Roe, Jane [EMEA]' && sent.attendees.length === 2
+      && sent.scheduled_end_iso && sent.mic_device_index === 3 && sent.output_device_index === 7
+      && sent.conference_room_mode === false, JSON.stringify(sent));
+  },
+
+  async 'record: conference room mode records the microphone alone, and is remembered'(page) {
+    await setUpRecord(page);
+    const starts = await catchCalls(page, 'POST', '/recording/start', { session_id: 'live0001' });
+    await open(page);
+    await page.getByRole('switch', { name: 'Conference room mode' })
+      .or(page.getByLabel('Conference room mode', { exact: true })).first().click({ force: true });
+    await page.reload();
+    await page.getByRole('button', { name: 'Start recording' }).click();
+    await visible(page, 'Recording started');
+    assert(starts[0].conference_room_mode === true && starts[0].output_device_index === null,
+      JSON.stringify(starts[0]));
+  },
+
+  async 'record: a microphone that does not open is said before a meeting is lost'(page) {
+    await setUpRecord(page, { probe: { ok: false, message: 'The driver refused the microphone.' } });
+    await open(page);
+    await visible(page, 'Not ready to record');
+    await visible(page, /The driver refused the microphone/);
+  },
+
+  async 'record: only a changed field is saved to the recording'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    const saves = await catchCalls(page, 'PATCH', '/sessions/live0001', { ok: true });
+    await open(page);
+    const name = page.getByLabel('Meeting name').first();
+    await page.waitForFunction((el) => el.value === 'Acme design review', await name.elementHandle());
+    await page.waitForTimeout(900);
+    assert(!saves.length, `nothing was changed, and ${JSON.stringify(saves)} was saved`);
+    await name.fill('Acme design review, part 2');
+    await page.waitForTimeout(1200);
+    assert(saves.length === 1 && JSON.stringify(saves[0]) === '{"display_name":"Acme design review, part 2"}',
+      JSON.stringify(saves));
+  },
+
+  async 'record: after a recording the form is empty for the next one'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    let live = true;
+    await changeReply(page, '/recording/status', (s) =>
+      (live ? recording({ duration_s: 65 })(s) : { ...s, is_recording: false }));
+    await open(page);
+    await page.waitForFunction((el) => el.value === 'Acme design review',
+      await page.getByLabel('Meeting name').first().elementHandle());
+    live = false;
+    await page.getByRole('button', { name: 'Start recording' }).waitFor({ state: 'visible' });
+    assert(await page.getByLabel('Meeting name').inputValue() === ''
+      && await page.getByLabel('Client', { exact: true }).inputValue() === '',
+    'the last meeting is still in the form');
+  },
+
+  async 'record: a meeting is taken off auto-record'(page) {
+    await setUpRecord(page);
+    const added = await catchCalls(page, 'POST', '/auto-record/blocklist',
+      { subjects: ['Acme design review'], patterns: [] });
+    await open(page);
+    await noAutoRecord(page);
+    await visible(page, "Won't auto-record this meeting anymore");
+    await visible(page, /auto-record off/i);
+    assert(added[0].subject === 'Acme design review', JSON.stringify(added));
+  },
+
+  async 'record: what the invite says is there to read, with its link'(page) {
+    await setUpRecord(page);
+    await open(page);
+    await page.getByText('Acme design review').first().click();
+    await visible(page, 'Bring the export plan.');
+    await visible(page, 'Roe, Jane [EMEA]');
+    await visible(page, 'sam.poe@example.org');
+    await page.getByText('Join meeting').first().waitFor({ state: 'visible' });
+  },
+
+  async 'record: during a call the transcript and the Co-Pilot are both in view'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    await open(page);
+    await visible(page, 'Can we go live in June?');
+    await visible(page, 'Jane Roe');
+    await visible(page, 'Questions to ask');
+    await visible(page, /silent/i);
+  },
+
+  async 'record: a suggestion is ticked off, and a question is answered'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    const marks = await catchCalls(page, 'POST', '/recording/copilot/items/*', { ok: true });
+    const asks = await catchCalls(page, 'POST', '/recording/copilot/ask', { question: 'q', answer: 'a', asked_at: '' });
+    await open(page);
+    await visible(page, 'Questions to ask');
+    await page.getByRole('button', { name: /^(asked|done)\b/i }).first().click();
+    await page.waitForTimeout(300);
+    assert(marks.length === 1 && marks[0].status === 'done', JSON.stringify(marks));
+    await page.getByRole('textbox', { name: 'Ask the Co-Pilot about this call' }).fill('When do they go live?');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    assert(asks.length === 1 && asks[0].question === 'When do they go live?', JSON.stringify(asks));
+  },
+
+  async 'record: a recap is made and shown'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    await catchCalls(page, 'POST', '/recording/recap', {
+      recap: '## Agreed\n- Go live in June', as_of_s: 65, lines: 2, generated_at: '',
+    });
+    await open(page);
+    await page.getByRole('button', { name: 'Recap', exact: true }).click();
+    await visible(page, 'Recap as of 1:05');
+    await visible(page, 'Go live in June');
+  },
+
+  async 'record: call notes are saved as they are typed'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    const saves = await catchCalls(page, 'PUT', '/recording/notes', { notes: 'Legal signs off' });
+    await open(page);
+    await page.getByRole('button', { name: /call notes/i }).first().click();
+    await page.getByRole('textbox', { name: /call notes/i })
+      .or(page.locator('[aria-label="Call notes"] textarea')).first().fill('Legal signs off');
+    await page.waitForTimeout(1000);
+    assert(saves.length === 1 && saves[0].notes === 'Legal signs off' && saves[0].base === '',
+      JSON.stringify(saves));
+  },
+
+  async 'record: words from this call are found'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    await page.route(`${API}/recording/transcript/stream*`, (route) => route.fulfill({
+      status: 200, contentType: 'text/event-stream',
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      body: 'data: {"id":3,"start":12,"end":15,"text":"The cutover is on a Sunday.","speaker":"them"}\n\n',
+    }));
+    await open(page);
+    await visible(page, 'The cutover is on a Sunday.');
+    await page.getByPlaceholder(/phrase/i).fill('cutover');
+    await page.keyboard.press('Enter');
+    await visible(page, /1 match/);
+  },
+
+  async 'record: a brief names its sources, and a meeting in it opens and comes back'(page) {
+    await setUpRecord(page);
+    const [past] = await (await fetch(`${API}/sessions`)).json();
+    const asks = await catchCalls(page, 'POST', '/prep-brief/from-meeting', {
+      markdown: `## Hot topics\n- Export is open [${past.session_id}], see [DOC: Acme SOW.docx]. [Owner] signs`,
+      referenced_sessions: [{ session_id: past.session_id, display_name: 'The kickoff', started_at: past.started_at }],
+      referenced_documents: [{ doc_name: 'Acme SOW.docx', doc_path: '/x/Acme SOW.docx', chunk_count: 2, similarity: 0.8 }],
+      related_count: 1, identified_client: '', identified_project: '', last_meeting_at: null,
+    });
+    await open(page);
+    await page.getByRole('button', { name: 'More for Acme design review' }).click();
+    await page.getByRole('menuitem', { name: 'Write a brief' }).click();
+    await visible(page, 'Hot topics');
+    await visible(page, /\[Owner\] signs/);
+    await visible(page, 'Acme SOW.docx, 2 excerpts');
+    assert(asks.length === 1 && asks[0].body === 'Bring the export plan.', JSON.stringify(asks));
+    await page.getByRole('link', { name: 'The kickoff' }).click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await visible(page, 'Hot topics');
+    await page.getByRole('button', { name: 'Use for recording' }).click();
+    assert((await page.getByLabel('Meeting name').inputValue()).startsWith('Acme design review - '), 'the form is empty');
+  },
+
+  async 'record: what was typed last is saved before a stop, and the meeting can be opened'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    let live = true;
+    const order = [];
+    await changeReply(page, '/recording/status', (s) =>
+      (live ? recording({ duration_s: 65 })(s) : { ...s, is_recording: false }));
+    for (const [method, path] of [['PATCH', '/sessions/live0001'], ['POST', '/recording/stop']]) {
+      await page.route(`${API}${path}`, (route) => {
+        if (route.request().method() !== method) return route.fallback();
+        order.push([method, route.request().postData()]);
+        if (method === 'POST') live = false;
+        return route.fulfill({
+          status: 200, json: { session_id: 'live0001' },
+          headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+        });
+      });
+    }
+    await open(page);
+    const name = page.getByLabel('Meeting name').first();
+    await page.waitForFunction((el) => el.value === 'Acme design review', await name.elementHandle());
+    await name.fill('Acme sign-off');
+    await page.getByRole('main').getByRole('button', { name: 'Stop', exact: true }).click();
+    await visible(page, 'Recorded: Acme sign-off');
+    assert(order[0]?.[0] === 'PATCH' && order[1]?.[0] === 'POST', JSON.stringify(order));
+    await page.getByRole('button', { name: 'Open meeting' }).waitFor({ state: 'visible' });
+  },
+
   async 'recording: stop is in reach on every view and stops once'(page) {
     await changeReply(page, '/recording/status', recording());
     const stops = await catchCalls(page, 'POST', '/recording/stop', { session_id: 'live0001' });
@@ -630,8 +906,8 @@ const CHECKS = {
   async 'recording: call notes leave Stop in reach'(page) {
     await changeReply(page, '/recording/status', recording());
     await open(page);
-    await page.getByRole('button', { name: 'Open call notes' }).click();
-    await page.getByRole('complementary', { name: 'Call notes' }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Call notes' }).click();
+    await page.getByRole('group', { name: 'Call notes' }).waitFor({ state: 'visible' });
     const box = await page.locator('#top-bar').getByRole('button', { name: 'Stop recording' }).boundingBox();
     const hit = await page.evaluate(([x, y]) =>
       !!document.elementFromPoint(x, y)?.closest('#top-bar'), [box.x + box.width / 2, box.y + box.height / 2]);

@@ -1,14 +1,23 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import Box from "@cloudscape-design/components/box";
 import { boldParts, parseMeetingText, type TextBlock } from "@/lib/meeting-text";
 
-const line = (text: string): ReactNode =>
-  boldParts(text).map((p, i) => (p.bold ? <strong key={i}>{p.text}</strong> : p.text));
+/** Draws a piece of a line, for text that has links of its own in it. */
+type Inline = (text: string) => ReactNode;
+const plain: Inline = (text) => text;
+
+const draw = (text: string, inline: Inline): ReactNode =>
+  boldParts(text).map((p, i) => (p.bold
+    ? <strong key={i}>{inline(p.text)}</strong>
+    : <Fragment key={i}>{inline(p.text)}</Fragment>));
 
 const MARK = { true: "☑ ", false: "☐ " } as const;
 
 /** Bullets that follow each other, as lists inside lists. */
-function Bullets({ items }: { items: Extract<TextBlock, { kind: "bullet" }>[] }) {
+function Bullets({ items, line }: {
+  items: Extract<TextBlock, { kind: "bullet" }>[];
+  line: Inline;
+}) {
   const base = Math.min(...items.map((i) => i.depth));
   const groups: { own: (typeof items)[number] | null; under: typeof items }[] = [];
   for (const item of items) {
@@ -31,7 +40,7 @@ function Bullets({ items }: { items: Extract<TextBlock, { kind: "bullet" }>[] })
             <span role="img" aria-label={own.done ? "Done" : "Open"}>{MARK[`${own.done}`]}</span>
           )}
           {own && line(own.text)}
-          {under.length > 0 && <Bullets items={under} />}
+          {under.length > 0 && <Bullets items={under} line={line} />}
         </li>
       ))}
     </List>
@@ -39,7 +48,8 @@ function Bullets({ items }: { items: Extract<TextBlock, { kind: "bullet" }>[] })
 }
 
 /** Text the app's AI wrote, as headings, lists and tables. */
-export function Prose({ markdown }: { markdown: string }) {
+export function Prose({ markdown, inline = plain }: { markdown: string; inline?: Inline }) {
+  const line: Inline = (text) => draw(text, inline);
   const blocks = parseMeetingText(markdown);
   const out: ReactNode[] = [];
   for (let i = 0; i < blocks.length; i += 1) {
@@ -50,7 +60,7 @@ export function Prose({ markdown }: { markdown: string }) {
         i += 1;
         run.push(blocks[i] as typeof b);
       }
-      out.push(<Bullets key={i} items={run} />);
+      out.push(<Bullets key={i} items={run} line={line} />);
     } else if (b.kind === "heading") {
       out.push(<Box key={i} variant="h3" padding={{ top: out.length ? "s" : "n" }}>{b.text}</Box>);
     } else if (b.kind === "table") {

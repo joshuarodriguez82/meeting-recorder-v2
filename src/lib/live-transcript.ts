@@ -68,3 +68,54 @@ export function applyLiveMessage<S extends LiveSegment>(
   );
   return dup ? prev : [...prev, seg];
 }
+
+/** A pause this long starts a new paragraph. Pieces of speech arrive with
+ *  every gap between two sentences, so a shorter one would give a row per
+ *  sentence, and a much longer one runs separate points together. */
+const PAUSE_S = 3;
+
+/** One paragraph per turn, for reading. It starts when the turn did. */
+export function speakerTurns<S extends LiveSegment>(segments: readonly S[]): S[] {
+  const out: S[] = [];
+  for (const seg of segments) {
+    const last = out[out.length - 1];
+    if (last && last.speaker === seg.speaker
+      && (last.speaker_label || "") === (seg.speaker_label || "")
+      && seg.start - last.end < PAUSE_S) {
+      last.text = `${last.text} ${seg.text}`.replace(/\s+/g, " ").trim();
+      last.end = seg.end;
+    } else {
+      out.push({ ...seg });
+    }
+  }
+  return out;
+}
+
+/** Who is speaking, in a word. A voice the app can tell apart has its own
+ *  name; everyone else on the call is "Them". "" from older backends. */
+export function speakerName(seg: Pick<LiveSegment, "speaker" | "speaker_label">): string {
+  switch (seg.speaker) {
+    case "you": return "You";
+    case "room": return "Room";
+    case "them": return seg.speaker_label || "Them";
+    default: return "";
+  }
+}
+
+const CONTEXT_CHARS = 8000;
+
+/** The call so far as text for a question about it: the latest part, as
+ *  that is what people ask about. */
+export function askContext(segments: readonly LiveSegment[], clock: (s: number) => string): string {
+  const text = segments
+    .map((s) => `[${s.speaker?.toUpperCase() ?? "?"} ${clock(s.start)}] ${s.text}`).join("\n");
+  return text.length > CONTEXT_CHARS ? `…\n${text.slice(-CONTEXT_CHARS)}` : text;
+}
+
+/** `text` split around each `needle`, for marking them. */
+export function findParts(text: string, needle: string): { text: string; hit: boolean }[] {
+  if (!needle) return [{ text, hit: false }];
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.split(new RegExp(`(${escaped})`, "gi"))
+    .map((part, i) => ({ text: part, hit: i % 2 === 1 })).filter((p) => p.text);
+}

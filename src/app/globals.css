@@ -150,6 +150,9 @@
 .dark .bg-white { background-color: var(--card); }
 
 @layer base {
+  /* Tailwind collapses tables, which takes away the room Cloudscape's
+     have at their sides. */
+  table { border-collapse: separate; border-spacing: 0; }
   * {
     @apply border-border outline-ring/50;
   }
@@ -277,6 +280,78 @@ a:has(> * > .nav-count) {
 .thumb img { inline-size: 100%; }
 .zoomed { display: flex; justify-content: center; }
 .zoomed img { max-block-size: 70vh; object-fit: contain; }
+
+/* A recording in progress. */
+.meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px 24px;
+}
+.meter { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.meter > [role="meter"] {
+  flex: 0 0 100%;
+  block-size: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--muted);
+}
+.meter > [role="meter"] > div {
+  block-size: 100%;
+  border-radius: 4px;
+  background: light-dark(#879596, #8c99ad);
+  transition: inline-size 200ms ease-out;
+}
+.meter[data-state="flowing"] > [role="meter"] > div { background: light-dark(#00802f, #2bb534); }
+.meter[data-state="dead"] > [role="meter"] > div { background: light-dark(#db0000, #ff7a7a); }
+/* Side by side when there is room for both. */
+.side-by-side {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 20px;
+}
+.call-scroll {
+  block-size: clamp(280px, calc(100vh - 470px), 640px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-gutter: stable;
+}
+.turn {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  gap: 0 8px;
+  padding-block: 5px;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 52px;
+}
+.turn time { font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+.who { font-weight: 700; color: light-dark(#424650, #c6c6cd); }
+.who[data-voice="you"] { color: light-dark(#006ce0, #42b4ff); }
+.who[data-voice="room"], .who[data-voice="4"] { color: light-dark(#a82a0c, #ff9d57); }
+.who[data-voice="0"] { color: light-dark(#6237a7, #bf80ff); }
+.who[data-voice="1"] { color: light-dark(#00687a, #4cc8d9); }
+.who[data-voice="2"] { color: light-dark(#0b7a2f, #5cd17a); }
+.who[data-voice="3"] { color: light-dark(#b0084d, #ff8fb8); }
+.who[data-voice="5"] { color: light-dark(#7a5c00, #e0be42); }
+.board { margin: 0; padding: 0; list-style: none; }
+.board > li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-block: 4px;
+  border-block-end: 1px solid var(--border);
+}
+.board > li > div:first-child { flex: 1; min-inline-size: 0; padding-block: 4px; }
+.ask-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.found { max-block-size: 320px; overflow-y: auto; }
+.found mark { background: light-dark(#ffe347, #665800); color: inherit; }
+.path { overflow-wrap: anywhere; }
+a.path { color: var(--primary); text-decoration: underline; }
+.row-actions { display: flex; gap: 8px; align-items: center; }
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.strip { display: flex; gap: 8px; overflow-x: auto; padding-block-end: 4px; }
+.strip .thumb { flex: 0 0 120px; block-size: 76px; }
+.strip .thumb img { block-size: 100%; object-fit: cover; }
 
 /* While files are dragged over the window. */
 .drop-here {

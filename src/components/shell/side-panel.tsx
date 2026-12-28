@@ -131,7 +131,10 @@ export function SidePanel({ title, request, onClose, children }: {
   }, [close, id]);
   const shown = !!host && top === id;
   useEffect(() => {
-    if (shown) body.current?.focus({ preventScroll: true });
+    // Unless something in it took the keyboard already.
+    if (shown && !body.current?.contains(document.activeElement)) {
+      body.current?.focus({ preventScroll: true });
+    }
   }, [shown, request]);
   if (!shown) return null;
   return createPortal(

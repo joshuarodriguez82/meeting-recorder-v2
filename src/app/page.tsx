@@ -48,7 +48,7 @@ import { ViewErrorBoundary } from "@/components/view-error-boundary";
 const NAV_COLLAPSED_KEY = "navCollapsed";
 
 /** Views that draw their own page title, as their screen needs it. */
-const OWN_HEADER = new Set<string>(["decisions", "sessions"]);
+const OWN_HEADER = new Set<string>(["decisions", "record", "sessions"]);
 
 export default function Home() {
   const [backendReady, setBackendReady] = useState(false);
@@ -567,7 +567,13 @@ export default function Home() {
     setStopping(true);
     try {
       await api.stopRecording();
-      toast.success("Recording stopped");
+      // The backend starts on it by itself, whichever way it was stopped.
+      const settings = await api.getSettings().catch(() => null);
+      toast.success("Recording stopped", {
+        description: settings?.auto_process_after_stop
+          ? "It is transcribed and summarized in the background. That can take several minutes."
+          : undefined,
+      });
     } catch (err) {
       // The indicator stays. The backend may still be recording, and only
       // its own answer may clear it: guessing is how two parts of the app
@@ -604,10 +610,15 @@ export default function Home() {
       {nav === "record" && (
         <ViewErrorBoundary viewName="Record">
           <RecordView
-            onSessionsChanged={reloadSessions}
-            onOpenSession={openSession}
+            sessions={sessions}
+            clients={existingClients}
+            projectsByClient={projectsByClient}
             meetings={meetings}
             meetingsLoading={meetingsLoading}
+            stopping={stopping}
+            onStop={stopRecording}
+            onSessionsChanged={reloadSessions}
+            onOpenSession={openSession}
             onRefreshCalendar={(silent) => reloadCalendar({
               force: true,
               announce: !silent,

@@ -14,7 +14,7 @@ import { finalizeNote, isFinalizing, meetingProblems, type StateNote } from "@/l
 import type { MeetingTab } from "@/lib/meeting-tabs";
 import { toast } from "@/lib/notify";
 
-import { callClock } from "@/lib/recap";
+import { clock } from "@/lib/elapsed";
 import { useRecordingStatus } from "@/lib/recording-status";
 import { useMediaUrl } from "@/lib/use-media-url";
 import { CopyButton } from "@/components/common/copy-button";
@@ -114,7 +114,7 @@ function CallRecap({ recap }: { recap: SessionFull["live_recap"] }) {
       header={(
         <Header
           variant="h3"
-          description={`As of ${callClock(recap.as_of_s)}`}
+          description={`As of ${clock(recap.as_of_s)}`}
           actions={<CopyButton text={recap.recap} />}
         >
           Recap during the call

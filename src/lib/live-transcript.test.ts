@@ -18,9 +18,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  applyLiveMessage,
-  type LiveMessage,
-  type LiveSegment,
+  applyLiveMessage, type LiveMessage, type LiveSegment, askContext,
+  findParts, speakerName, speakerTurns,
 } from "./live-transcript";
 import STREAM from "./__fixtures__/live-transcript-stream.json";
 
@@ -109,5 +108,41 @@ describe("applyLiveMessage", () => {
       type: "relabel", from: "Speaker 2", to: "Speaker 1",
     });
     expect(next.map((s) => s.speaker_label)).toEqual([undefined, "Speaker 1"]);
+  });
+});
+
+describe("reading a call", () => {
+  const said = (start: number, text: string, over: Partial<LiveSegment> = {}): LiveSegment =>
+    ({ id: start, start, end: start + 2, text, speaker: "them", speaker_label: "Speaker 1", ...over });
+
+  it("puts one turn in one paragraph, until a pause or another voice", () => {
+    const list = [said(0, "Hello."), said(3, " How are you? "), said(9, "Anyone?"),
+      said(12, "Yes.", { speaker_label: "Speaker 2" })];
+    expect(speakerTurns(list).map((t) => [t.start, t.end, t.text])).toEqual([
+      [0, 5, "Hello. How are you?"], [9, 11, "Anyone?"], [12, 14, "Yes."],
+    ]);
+    expect(list[0].text).toBe("Hello.");
+  });
+
+  it("names who speaks", () => {
+    expect(speakerName({ speaker: "you" })).toBe("You");
+    expect(speakerName({ speaker: "them", speaker_label: "Jane Roe" })).toBe("Jane Roe");
+    expect(speakerName({ speaker: "them" })).toBe("Them");
+    expect(speakerName({})).toBe("");
+  });
+
+  it("asks about the latest part of a long call", () => {
+    const long = Array.from({ length: 400 }, (_, i) => said(i * 4, `Sentence number ${i}.`));
+    const text = askContext(long, String);
+    expect(text.length).toBeLessThan(8100);
+    expect(text).toMatch(/^…/);
+    expect(text).toMatch(/\[THEM 1596\] Sentence number 399\.$/);
+  });
+
+  it("marks what was found, whatever is in it", () => {
+    expect(findParts("Is it C++? c++ it is", "C++")).toEqual([
+      { text: "Is it ", hit: false }, { text: "C++", hit: true }, { text: "? ", hit: false },
+      { text: "c++", hit: true }, { text: " it is", hit: false },
+    ]);
   });
 });
