@@ -13,10 +13,9 @@ headless Linux without a daemon), every helper falls back to a no-op
 that leaves the value in config.env. The settings layer stays functional
 in that case — security degrades, app does not.
 
-First-time migration: when get_secret(name) is called and the keychain
-has no entry but the legacy config.env has a non-empty value, the value
-is copied into the keychain and BLANKED from the file on the next save.
-This is a one-shot migration; subsequent reads come from the keychain.
+config.env keeps the keys too, readable by its owner only, and is the
+lasting copy: a keychain entry becomes unreadable when an unsigned app is
+rebuilt. See Settings.save_to_env.
 """
 
 from __future__ import annotations

@@ -72,7 +72,7 @@ Healthy output:
 Meeting Recorder MCP — connection check
   base URL: http://127.0.0.1:17645
   token:    a1b2c3...9f0e  (from /Users/you/Library/Application Support/MeetingRecorder/extension-token)
-  health:   ok (backend reports version 2.0.0)
+  health:   ok (backend reports version 2.92.3)
   auth:     ok
   index:    71 of 73 sessions embedded
 
@@ -184,7 +184,7 @@ Code.
 
 ## Tools
 
-All five are annotated read-only, non-destructive. All return plain text.
+All seven are annotated read-only, non-destructive. All return plain text.
 
 ### `search_meetings(query, client?, project?, top_k?)`
 Semantic search over the whole index. Every hit is labelled **MEETING** or
@@ -198,14 +198,14 @@ Semantic search for 'when is the cutover?'
     date: 2026-07-14 10:15    client/project: ACME / CCaaS Migration
     session_id: session_20260714_101500    at 06:52-07:28    similarity: 0.812
     excerpt: We agreed the cutover window is the first weekend in October, ...
-    (cite as: "ACME — Discovery Call", 2026-07-14 10:15; full text via get_session('session_20260714_101500'))
+    (cite as: "ACME — Discovery Call", 2026-07-14 10:15; full text via get_meeting('session_20260714_101500'))
 
 [2] DOCUMENT — ACME_SOW_v3.docx
     client: ACME    similarity: 0.771
     path: /Users/sampleuser/Knowledge/ACME/ACME_SOW_v3.docx
     excerpt: Cutover is scheduled for the first weekend of October 2026. ...
     (this is a Knowledge Folder document, NOT a meeting — it has no session_id
-     and cannot be passed to get_session; cite it by filename)
+     and cannot be passed to get_meeting; cite it by filename)
 ```
 
 The distinction is load-bearing: the backend returns a discriminated union
@@ -224,13 +224,23 @@ that folder is currently reachable, indexed document/chunk counts, and
 overall index coverage. Also warns when a client's folders overlap (see
 below). Use it to get exact client names for the other tools' filters.
 
-### `list_sessions(client?, project?, limit?)`
+### `list_open_commitments(client?, project?, status?, owner?, limit?)`
+Who promised what, with the quote and the meeting it comes from, overdue
+first. `status` defaults to `active`; `limit` is clamped to 1–200
+(default 50).
+
+### `get_context_hub_binding(client, project?)`
+The AI Context Hub project a client's meetings are sent to: workspace id,
+project id, hub address, and whether this computer has a token. Never the
+token itself.
+
+### `list_meetings(client?, project?, limit?)`
 Recent meetings, newest first, with `session_id`, date, duration,
 client/project, which parts actually exist, and any audio-integrity or
-processing warnings. `limit` is clamped to 1–200 (default 20). Filters
-match names exactly.
+processing warnings. `limit` is clamped to 1–200 (default 20). The client
+filter ignores case and extra spaces; the project has to match exactly.
 
-### `get_session(session_id, part)`
+### `get_meeting(session_id, part)`
 One part of one meeting. `part` is `transcript`, `summary`, `action_items`,
 `decisions`, `requirements`, or `metadata` (defaults to `summary`).
 Transcripts are rendered with speaker names and timestamps and capped at
@@ -248,18 +258,20 @@ inline with the omitted count, e.g.:
 ### Port
 The Tauri shell pins the backend to **`127.0.0.1:17645`** and only falls
 back to an OS-assigned ephemeral port when 17645 is already taken
-(`src-tauri/src/lib.rs::pick_free_port`). That fallback port is not written
-to disk anywhere — the Chrome extension has the same constraint. So this
-server defaults to 17645, and you override it if the app fell back:
+(`src-tauri/src/lib.rs::pick_free_port`). Either way it writes the port to a
+`backend-port` file beside the token, which this server reads: there is
+nothing to configure. To override it:
 
 - `MEETING_RECORDER_URL` — full base URL, e.g. `http://127.0.0.1:52111`
 - `MEETING_RECORDER_PORT` / `MEETING_RECORDER_HOST` — parts, if you prefer
 
-The app shows its real URL under **Settings → Chrome Extension**.
+The order is `MEETING_RECORDER_URL`, `MEETING_RECORDER_PORT`, the port file,
+17645. The app shows its real URL under **Settings → Templates &
+Integrations**, on the AI assistant access and Chrome Extension cards.
 
 ### Token
 Every request except `/health` needs `Authorization: Bearer <token>`
-(`backend/server.py::require_backend_token`). Since v2.16 the app persists
+(`backend/routers/auth.py::require_backend_token`). Since v2.16 the app persists
 that token as a 64-character hex string in a file named **`extension-token`**
 in its user data folder, probed here in this order:
 
@@ -293,12 +305,12 @@ failed call can never be mistaken for an empty one.
 
 | Message begins | Meaning | Fix |
 |---|---|---|
-| `Meeting Recorder isn't running — nothing is listening on http://127.0.0.1:17645` | Nothing accepted the TCP connection. | Start the app. If it's already running, it fell back to another port — read the URL from Settings → Chrome Extension and set `MEETING_RECORDER_URL`. |
+| `Meeting Recorder isn't running — nothing is listening on http://127.0.0.1:17645` | Nothing accepted the TCP connection. | Start the app. If it's already running, quit and reopen it so it writes its port again; set `MEETING_RECORDER_URL` only if that fails. |
 | `No Meeting Recorder auth token found, so the request was never sent` | No token in the env and no `extension-token` file in any probed directory. Nothing was sent. | Launch Meeting Recorder once (it writes the file), or set `MEETING_RECORDER_TOKEN`. The message lists every path it checked. |
 | `Meeting Recorder rejected the auth token (HTTP 401)` | A token *was* sent and the backend refused it. | The token is stale — copy a fresh one from Settings → Chrome Extension, or delete `extension-token` and restart the app. The message names where the token came from. |
 | `Meeting Recorder accepted the connection … but didn't answer within 30s` | Backend is alive but busy (indexing, transcribing) or wedged. | Wait and retry. Q&A gets 180s before this fires. |
 | `Meeting Recorder can't serve this right now: Q&A needs both the semantic-search index and an AI provider configured…` | Backend is up; that capability isn't set up. | Follow the app's own instruction in the message (Settings → AI Provider). |
-| `No session with id '…'` | Bad or stale `session_id` — most often a DOCUMENT hit was passed to `get_session`. | Use `list_sessions`, or a MEETING hit's `session_id`. |
+| `No session with id '…'` | Bad or stale `session_id` — most often a DOCUMENT hit was passed to `get_meeting`. | Use `list_meetings`, or a MEETING hit's `session_id`. |
 | `unknown part '…'` | Bad `part` argument. | Use one of the six listed in the message. |
 | `unexpected failure in the MCP server itself` | A bug here, not in the app. Nothing was read or changed. | Re-run with `MEETING_RECORDER_MCP_LOG_LEVEL=DEBUG` and check Claude's MCP log. |
 
@@ -322,15 +334,18 @@ summary_<Meeting Name>.txt
 action_items_<Meeting Name>.txt
 decisions_<Meeting Name>.txt
 requirements_<Meeting Name>.txt
-<Meeting Name>.wav          (audio copy)
+copilot_followups_<Meeting Name>.md   (and what_i_missed_…, slide_notes_…)
+<Meeting Name>.wav                    (audio copy, if one was asked for)
 ```
 
 Knowledge Folder indexing (`backend/services/document_service.py`)
 walks its folder with `rglob("*")` and skips only dot-prefixed paths —
 nothing excludes exported transcripts — and `.txt` is in
-`_PLAIN_TEXT_EXTENSIONS`, so every one of those files is extracted,
-chunked and embedded as a *document*. Nothing anywhere compares
-`export_folder` to `knowledge_folder`.
+`_PLAIN_TEXT_EXTENSIONS` (as is `.md`), so every one of those files is
+extracted, chunked and embedded as a *document*. Indexing does not leave
+exports out; only `list_clients` warns about it. The Clients view even has
+a "Same as Designated Folder" box for the Knowledge Folder: leave it off
+unless the folder holds no exports.
 
 So if both point at the same directory (or the Knowledge Folder is a
 parent of the Designated Folder), each meeting is in the index twice:

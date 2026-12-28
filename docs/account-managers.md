@@ -96,11 +96,12 @@ one nobody thinks to ask.
 
 ## 4. Two things that will bite you
 
-**Only meetings are indexed, not your documents.** If your client
-folders show 0 documents, search is running on transcripts alone — your
-SOWs and proposals are invisible to it. Check Settings → Clients: a
-Knowledge Folder pointing at the same path as its Export Folder is the
-usual cause.
+**Check that your documents are indexed.** If a client shows 0
+documents, search is running on transcripts alone — your SOWs and
+proposals are invisible to it. Open **Clients**, set a Knowledge Folder
+for the client, and click Reindex. Use a folder of its own, not the
+client's Designated Folder: that one holds the app's exports, and every
+meeting would come up twice.
 
 **A client name spelled two ways is two clients.** Every meeting tagged
 to the misspelling is orphaned from the real account and will not show

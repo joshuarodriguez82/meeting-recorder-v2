@@ -104,22 +104,22 @@ const SECTIONS: Section[] = [
           <li>Select your microphone and a loopback device for System Audio (Record tab)</li>
           <li>Pick a Whisper model (see &quot;Whisper Models&quot; section below)</li>
           <li>(Optional) Email recipient, auto-process toggles, retention policy</li>
-          <li>(Optional) Settings → Transcription Acceleration → enable GPU if you have an NVIDIA / AMD / Intel GPU (3-10× faster transcription)</li>
+          <li>(Optional, Windows) Settings → Recording &amp; Co-Pilot → Transcription Acceleration → enable GPU if you have an NVIDIA / AMD / Intel GPU (3-10× faster transcription)</li>
         </ul>
 
         <Tip>
-          Requires <strong>Classic Outlook</strong> for calendar + email. New Outlook blocks COM
-          automation.
+          On Windows, the calendar and email drafts need <strong>Classic Outlook</strong>: New
+          Outlook blocks COM automation. Without it, use the Chrome extension, which reads the
+          calendar from Outlook on the web. A Mac uses Calendar.app and Mail or Outlook.
         </Tip>
         <Tip>
-          API keys (HuggingFace, Anthropic, OpenRouter) are stored in your OS&apos;s native
-          credential vault — Windows Credential Manager on Windows, Keychain on macOS — not in
-          plaintext on disk. Other settings live in{" "}
+          API keys (HuggingFace, Anthropic, OpenRouter) and settings are kept in one file that
+          only your account on this computer can read, with a copy of the keys in Windows
+          Credential Manager or the macOS Keychain. The file is{" "}
           <code>%LOCALAPPDATA%\MeetingRecorder\config.env</code>{" "}
           (Win) or{" "}
           <code>~/Library/Application Support/MeetingRecorder/config.env</code>{" "}
-          (Mac). Existing keys from older versions migrate into the keychain automatically the
-          first time the new build reads them.
+          (Mac). It is plain text, so don&apos;t share it.
         </Tip>
       </>
     ),
@@ -278,7 +278,9 @@ const SECTIONS: Section[] = [
         </Tip>
         <Warn>
           If System Audio is &quot;Skip&quot;, only your voice is captured — not the other participants.
-          Enable Stereo Mix in Windows Sound settings or install VB-Cable.
+          On Windows, choose the speakers or headset you listen on. On macOS 13 or later, choose{" "}
+          <strong>System audio — all apps</strong> and allow Screen &amp; System Audio Recording
+          when macOS asks; then stop and restart the recording.
         </Warn>
         <Warn>
           <strong>Match the audio formats on long recordings (Windows).</strong>
@@ -679,8 +681,8 @@ const SECTIONS: Section[] = [
           while audio is being captured. Each segment is tagged{" "}
           <strong>You</strong> (your mic) or <strong>Them</strong> (system audio — everyone
           else on the call). The two streams are transcribed independently rather than mixed,
-          which keeps your voice from drowning out the far end. Segments arrive in 15-second
-          windows — boundary words occasionally split across two segments, which is why the
+          which keeps your voice from drowning out the far end. Text arrives a sentence or so
+          at a time, 8 seconds at most, and can still contain mistakes, which is why the
           canonical post-stop transcript (run by <strong>Process</strong>) is what gets
           persisted. Disable in{" "}
           <strong>Settings → Workflow → Live transcription during recording</strong>{" "}
@@ -841,8 +843,8 @@ const SECTIONS: Section[] = [
         <p className="font-medium pt-2">Cost &amp; the optional cheap model</p>
         <p>
           By default each tick costs an LLM call on your main provider —
-          about <strong>$0.10–$0.20 per hour</strong> of meeting on Anthropic
-          Haiku. To drop the live side to $0 you can override just the
+          about <strong>3 cents per hour</strong> of meeting on Claude Haiku
+          5.5. The Co-Pilot card in Settings estimates it for your model. To drop the live side to $0 you can override just the
           co-pilot&apos;s model in{" "}
           <strong>Settings → Live Co-Pilot model</strong> (the card appears
           when the feature is on):
@@ -1028,7 +1030,7 @@ const SECTIONS: Section[] = [
         <p className="font-medium pt-2">Two-provider configuration recap</p>
         <p>
           The right setup for most users is{" "}
-          <strong>main provider = Anthropic Claude (Haiku 4.5)</strong>{" "}
+          <strong>main provider = Anthropic Claude (Haiku 5.5)</strong>{" "}
           for post-meeting summaries (it has vision and reads
           screenshots) and{" "}
           <strong>Live Co-Pilot override = Ollama / OpenRouter free</strong>{" "}
@@ -1139,7 +1141,8 @@ const SECTIONS: Section[] = [
           <strong>Where it works:</strong> any AI tool running on the <em>same computer</em>
           as this app. <strong>Not</strong> claude.ai in a browser, and not Claude on your
           phone — those run on someone else&apos;s machines, and this is a program on your
-          disk. That is the same property that keeps your transcripts off the internet.
+          disk. For those, connect the AI Context Hub (below). What a tool returns goes to the
+          model your assistant uses.
         </p>
         <p>Worth asking:</p>
         <ul className="list-disc pl-5 space-y-1">
@@ -1154,6 +1157,41 @@ const SECTIONS: Section[] = [
           Everything it can do is <strong>read-only</strong>. Nothing an assistant reaches
           can delete a recording, edit a session, or change a setting.
         </Tip>
+      </>
+    ),
+  },
+  {
+    id: "context-hub",
+    title: "Send meetings to the AI Context Hub",
+    content: (
+      <>
+        <p>
+          The AI Context Hub is a shared memory for AI tools. Connected, the app sends each
+          processed meeting there, so an assistant on any computer knows what was agreed.
+        </p>
+        <ol className="list-decimal pl-5 space-y-1">
+          <li>In the hub, create a personal access token (Connect AIs, Advanced: access
+            tokens).</li>
+          <li>Here, open <strong>Settings → Templates &amp; Integrations → AI Context
+            Hub</strong> and enter the hub address and the token. Leave the workspace ID empty
+            to use your personal workspace.</li>
+          <li>Click <strong>Connect</strong>. Once is enough for all clients.</li>
+          <li>Click <strong>Send past meetings</strong> to send what you already have. The card
+            shows how far it is, what did not arrive and why, and when it has finished. Keep the
+            app open until then.</li>
+        </ol>
+        <ul className="list-disc pl-5 space-y-1">
+          <li><strong>Sent:</strong> summary, decisions, open questions, open action items and
+            the names of who was there. Never the transcript, audio or email addresses. The end
+            of a very long summary may be left out there; it stays whole in the app.</li>
+          <li><strong>Each client gets its own hub project.</strong> A meeting without a client
+            is not sent.</li>
+          <li><strong>Changes follow.</strong> Name a speaker or process a meeting again, and
+            its record is corrected. A record you edited or deleted on the hub is left as it
+            is.</li>
+          <li><strong>It is read back.</strong> Prep Brief and the Live Co-Pilot use what the
+            client&apos;s hub project says.</li>
+        </ul>
       </>
     ),
   },
@@ -1239,9 +1277,9 @@ const SECTIONS: Section[] = [
             <div className="font-medium">Anthropic — Claude (paid, best quality)</div>
             <p className="text-muted-foreground pl-3">
               Uses the native Anthropic SDK and your <code>sk-ant-api03-...</code> key. Model
-              presets: Haiku 4.5 (default, ~$0.05/meeting), Sonnet 4.6 (~4× cost), Opus 4.7
-              (~15× cost), Haiku 3.5 (legacy). Pick Haiku unless you have a specific quality
-              need.
+              presets: Haiku 5.5 (default, usually a cent or less per meeting), Sonnet 5.5 (~20×
+              the cost) and Opus 5.5 (~40×). With a key, the list shows every model it can use.
+              Pick Haiku unless you have a specific quality need.
             </p>
           </div>
           <div>
@@ -1300,8 +1338,8 @@ const SECTIONS: Section[] = [
         <ul className="list-disc pl-5 space-y-1">
           <li><strong>Auto-record from calendar</strong> — see the toggle in the Upcoming Meetings card on the Record view. Starts recording automatically at each meeting&apos;s scheduled start (filters: skip all-day events, require a Teams/Zoom/Meet/Webex/GoToMeeting/BlueJeans/Whereby link). Auto-stop is handled by the existing silence + overrun watchdog with the meeting&apos;s scheduled end pre-filled. Manual recordings always win.</li>
           <li><strong>Auto-process after stop</strong> — transcribe → speaker-diarize → summary → action items → decisions → requirements all run automatically when you stop recording. Each stage is independent; a failure on one (rate-limit on Claude, etc.) doesn&apos;t stop the others.</li>
-          <li><strong>Auto-draft follow-up email</strong> — after processing, Claude generates a per-attendee follow-up email with their specific action items and meeting context, then creates Outlook drafts (one per person) in your Drafts folder. You review and hit Send. Requires Classic Outlook.</li>
-          <li><strong>Launch on Windows startup</strong> — adds a shortcut to the Startup folder via in-process COM (no subprocess at all since v2.0.14 — eliminates the occasional CMD flash and the AV-kill risk on locked-down laptops).</li>
+          <li><strong>Auto-draft follow-up email</strong> — after processing, the AI writes an email to each person who has something to do, with their action items and the meeting context, and saves it as a draft. You review and hit Send. Uses Classic Outlook on Windows, and Mail or Outlook on a Mac.</li>
+          <li><strong>Launch on Windows startup</strong> (on a Mac: Launch on login) — on Windows, adds a shortcut to the Startup folder via in-process COM (no subprocess at all since v2.0.14 — eliminates the occasional CMD flash and the AV-kill risk on locked-down laptops).</li>
         </ul>
         <Tip>
           You can also trigger follow-up drafts manually from the Session Overview tab — click
@@ -1317,57 +1355,37 @@ const SECTIONS: Section[] = [
     content: (
       <>
         <p>
-          Point the recordings folder at a cloud-synced directory (OneDrive, iCloud Drive,
-          Dropbox, Google Drive) and your sessions, clients, and summary templates will roam
-          across every device that has the same folder mounted. No login, no backend, no
-          subscription — file sync via whatever cloud client you already have.
+          Every computer records to a folder on its own disk, and a{" "}
+          <strong>Session Archive</strong> keeps the libraries the same. It is a folder your
+          cloud client (iCloud Drive, OneDrive, Google Drive, Dropbox) already syncs. After
+          each processed meeting the app copies the transcript, summary, action items,
+          decisions and requirements there, and reads back what the other computer put in.
+          Your client names and summary templates travel too. Audio is never copied.
         </p>
-        <p className="font-medium mt-3">Setup on the primary device (where your sessions live today)</p>
+        <Warn>
+          <strong>Don&apos;t put the Recordings Folder itself in a cloud folder.</strong>{" "}
+          Recording writes large files in real time, and a cloud folder can stall them and
+          freeze the recording. Earlier versions of this guide suggested it. If yours is in
+          one, choose a local folder and use the Session Archive instead.
+        </Warn>
+        <p className="font-medium mt-3">On each computer</p>
         <ol className="list-decimal pl-5 space-y-2">
-          <li>Make sure your cloud client (OneDrive, iCloud for Windows, etc.) is signed in
-            and syncing.</li>
-          <li>In Meeting Recorder, open <strong>Settings &gt; Recordings Folder</strong>.
-            Click <strong>Browse…</strong> and pick a folder inside your cloud-synced root —
-            something like <code>C:\Users\YOU\OneDrive\MeetingRecorder</code> on Windows or
-            <code>~/OneDrive/MeetingRecorder</code> on Mac. Click <strong>Save</strong> at
-            the bottom of Settings, then restart the app.</li>
-          <li>On Save, the app automatically copies <code>client_configs.json</code> and
-            <code>summary_templates.json</code> from your previous recordings folder into the
-            new one — so your client list and custom templates carry over. (Copy, not move —
-            the old files stay where they are in case you want to revert.)</li>
-          <li>Existing session WAVs and JSON files are <em>not</em> moved automatically.
-            See &quot;Moving existing recordings&quot; below.</li>
-          <li>Wait for the cloud client to upload everything. With long recordings this can
-            take a while — WAVs are big (~115 MB per hour at 16 kHz mono).</li>
+          <li>Make sure your cloud client is signed in and syncing, and make an empty folder in
+            it for the archive. On the second computer, wait until that folder has arrived.</li>
+          <li>Open <strong>Settings → Setup → Session Archive</strong>, click{" "}
+            <strong>Browse…</strong> and choose that folder.</li>
+          <li>Click <strong>Save Settings</strong>. The card says what is in sync, and{" "}
+            <strong>Sync now</strong> does it at once.</li>
         </ol>
-        <p className="font-medium mt-3">Setup on the secondary device</p>
-        <ol className="list-decimal pl-5 space-y-2">
-          <li>Install Meeting Recorder. Install / sign in to the same cloud client as the
-            primary device.</li>
-          <li>Wait for the cloud client to finish syncing down everything the primary device
-            uploaded. Verify in File Explorer / Finder that the
-            <code>MeetingRecorder/</code> folder is present locally with the session files
-            inside.</li>
-          <li>Open Settings &gt; Recordings Folder, point at the same synced folder, Save,
-            restart.</li>
-          <li>Your PC&apos;s clients, templates, and sessions all appear.</li>
-        </ol>
-        <p className="font-medium mt-3">Moving existing recordings</p>
         <p>
-          The folder picker only changes <em>future</em> recording targets. To bring your
-          existing library along, copy or move the contents of the old recordings folder into
-          the new one — everything in there (<code>session_*.json</code>,
-          <code>session_*.wav</code>, <code>*.commitments.json</code>,
-          <code>*.item_status.json</code>, <code>*.embeddings.pkl</code>) is portable. The
-          sessions list will pick them up on next launch.
+          Each client&apos;s Designated Folder and Knowledge Folder are set per computer,
+          because the same folder has a different path on each.
         </p>
-        <p className="text-sm text-muted-foreground">
-          Windows PowerShell (with the app fully quit):
-        </p>
-        <pre className="text-xs bg-muted/40 rounded p-2 overflow-x-auto"><code>{`# Confirm source — wherever your old recordings_dir was
-$source = "C:\\meeting_recorder\\recordings"   # or %LOCALAPPDATA%\\MeetingRecorder\\recordings
-$target = "$env:OneDrive\\MeetingRecorder"
-Copy-Item -Path "$source\\*" -Destination $target -Recurse -Force`}</code></pre>
+        <Tip>
+          <strong>Only want the finished text in a shared folder?</strong> Use{" "}
+          <strong>Cloud Mirror</strong> under Settings → Setup → Recordings Folder. It copies
+          the results into a folder per client and reads nothing back.
+        </Tip>
         <Tip>
           <strong>Speaker profiles stay per-machine.</strong> Voice fingerprints
           (<code>speaker_profiles.json</code>) live outside the recordings folder and don&apos;t
@@ -1377,11 +1395,9 @@ Copy-Item -Path "$source\\*" -Destination $target -Recurse -Force`}</code></pre>
           device as you record there.
         </Tip>
         <Warn>
-          <strong>No conflict resolution.</strong> If two devices record at the same instant
-          and both write to the same cloud folder, OneDrive / iCloud will produce a conflict
-          file (something like <code>session_ABC123-PC.json</code>) rather than merging.
-          Session JSONs are tiny so this is rare in practice, but be aware. Sync is not
-          real-time — expect minutes of lag.
+          <strong>The newer copy wins.</strong> If you change the same meeting on two computers
+          before they have synced, the later change replaces the other one. Syncing takes
+          minutes, not seconds.
         </Warn>
       </>
     ),
@@ -1541,10 +1557,10 @@ Copy-Item -Path "$source\\*" -Destination $target -Recurse -Force`}</code></pre>
           Cost depends on the AI Provider you pick (Settings → AI Provider).
         </p>
         <ul className="list-disc pl-5 space-y-1">
-          <li><strong>Anthropic / Claude Haiku 4.5</strong> (default) — ~$1/M input, $5/M output.
-            A full extraction pipeline for a typical meeting costs under $0.05. Hundreds of
-            meetings per year for a few dollars.</li>
-          <li><strong>Anthropic / Claude Sonnet 4.6</strong> — ~4× Haiku cost, higher quality.
+          <li><strong>Anthropic / Claude Haiku 5.5</strong> (default) — ~$0.10/M input, $0.50/M
+            output, and more for very long prompts. A full extraction pipeline for a typical
+            meeting usually costs a cent or less.</li>
+          <li><strong>Anthropic / Claude Sonnet 5.5</strong> — ~20× Haiku cost, higher quality.
             Worth it for dense design reviews where nuance matters.</li>
           <li><strong>OpenRouter free-tier</strong> (Llama 3.3 70B, Gemini 2.0 Flash, Qwen 2.5
             72B, DeepSeek R1, Mistral Small) — $0. Rate-limited to ~50 requests/day across
@@ -1569,8 +1585,10 @@ Copy-Item -Path "$source\\*" -Destination $target -Recurse -Force`}</code></pre>
           <div>
             <dt className="font-medium text-sm">Only my voice was recorded</dt>
             <dd className="text-sm text-muted-foreground mt-1">
-              System Audio wasn&apos;t a loopback device. Enable Stereo Mix in Windows Sound settings,
-              or install VB-Cable. Then pick it as System Audio in the Record view.
+              Windows: in the Record view, set System Audio to the speakers or headset you listen
+              on. Mac: choose &quot;System audio — all apps&quot;, and allow Meeting Recorder under
+              System Settings → Privacy &amp; Security → Screen &amp; System Audio Recording. Then
+              stop and restart the recording.
             </dd>
           </div>
           <div>
@@ -1579,7 +1597,8 @@ Copy-Item -Path "$source\\*" -Destination $target -Recurse -Force`}</code></pre>
               The Upcoming Meetings panel shows the next 7 days. If you genuinely have nothing
               scheduled in that window (common late Friday through Sunday), that&apos;s the
               expected empty state. Otherwise: requires Classic Outlook — New Outlook doesn&apos;t
-              support the COM API we use. Switch in Outlook settings → File → Info → Toggle off
+              support the COM API we use — or the Chrome extension with Outlook on the web. To go
+              back to Classic, switch in Outlook settings → File → Info → Toggle off
               &quot;Try the new Outlook&quot;, then restart.
             </dd>
           </div>
@@ -1622,7 +1641,7 @@ open "/Applications/Meeting Recorder.app"
               The backend starts in ~2 seconds; AI models load lazily on first use (Whisper +
               Pyannote each take a few seconds). Calendar + audio device enumeration is pre-warmed
               in background threads at launch and cached for 5 min — first UI render should be
-              near-instant after the first visit. Check <code>%APPDATA%\MeetingRecorder\backend.log</code>
+              near-instant after the first visit. Check <code>%LOCALAPPDATA%\MeetingRecorder\backend.log</code>
               if it still feels slow.
             </dd>
           </div>

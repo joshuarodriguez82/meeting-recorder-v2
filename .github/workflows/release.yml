@@ -21,10 +21,11 @@
 #
 # Platforms:
 #   - windows-latest   → NSIS .exe + MSI, native x64 only.
-#   - macos-15         → universal-apple-darwin .dmg. ONE artifact runs
-#                        on both Apple Silicon and Intel Macs because
-#                        Tauri compiles + lipos both Rust targets into
-#                        a fat binary inside the .app.
+#   - macos-15         → universal-apple-darwin .app, zipped with ditto.
+#                        Tauri compiles + lipos both Rust targets into a
+#                        fat binary. The app opens on Intel Macs too, but
+#                        its backend needs torch 2.6, which has no wheel
+#                        for them.
 #
 # We previously had a separate macos-13 (Intel) entry. That stopped
 # working when GitHub deprecated free-tier `macos-13` runners — the
@@ -257,7 +258,7 @@ jobs:
         # which is `npm run tauri-prebuild` (next build + zip-bundle.py).
         # On Mac we pass `--target universal-apple-darwin`; Tauri builds
         # both arm64 and x86_64 binaries, lipos them into one fat binary,
-        # and produces a single .dmg. ~2 min slower than a native build.
+        # and produces a single .app. ~2 min slower than a native build.
         run: npx tauri build ${{ matrix.tauri-args }}
 
       - name: Patch Info.plist (macOS)

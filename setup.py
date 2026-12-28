@@ -9,11 +9,8 @@ and writes a fresh .env if none exists. Run once after cloning.
     python3.12 setup.py     # macOS / Linux
 
 IMPORTANT: invoke this with Python 3.12 specifically (`python3.12` /
-`py -3.12`, not `python3`). 3.12 — not 3.13 — because the pinned ML
-stack (tokenizers 0.19, dragged in by the deliberate huggingface_hub
-pin) has no cp313 wheels, so on 3.13 pip tries to compile it from Rust
-source and fails on machines without a toolchain. On 3.12 every wheel
-is prebuilt. The default `python3` on macOS is Apple's stock 3.9, which
+`py -3.12`, not `python3`): it is what CI tests and what the app looks
+for first. The default `python3` on macOS is Apple's stock 3.9, which
 can't install numpy 2.x or torch 2.6. We bail with an explanatory error
 if the running interpreter is older than 3.10.
 
@@ -96,8 +93,8 @@ def detect_pytorch_index():
     """Pick the right PyTorch wheel index for this OS + hardware.
 
     macOS: official wheels include MPS (Apple Silicon GPU acceleration)
-    out of the box; no special index needed. Apple Silicon vs Intel is
-    autodetected by pip (universal2 wheels).
+    out of the box; no special index needed. There is no build of this
+    version for Intel Macs, so setup stops there.
 
     Linux: same fallback as Windows-CPU until/unless we add CUDA support.
     """
@@ -108,12 +105,22 @@ def detect_pytorch_index():
         if arch == "arm64":
             print(f"  macOS Apple Silicon ({arch}) — torch with MPS support")
         else:
-            print(f"  macOS Intel ({arch}) — CPU torch")
-        # Default PyPI index ships universal2 wheels for macOS.
+            sys.exit(
+                "\n[ERROR] PyTorch 2.6 has no build for Intel Macs "
+                f"({arch}), so the backend can't be installed here.")
         return ("2.6.0", None)
     # Linux fallback — CPU build.
     print("  Linux — using CPU-only torch")
     return ("2.6.0", "https://download.pytorch.org/whl/cpu")
+
+
+def backend_requirements(windows=IS_WINDOWS):
+    """What the installed app installs, from the same file. PyTorch is left
+    out: its version and index depend on the GPU (detect_pytorch_index)."""
+    name = "requirements-cpu.txt" if windows else "requirements-mac.txt"
+    lines = (BACKEND / name).read_text(encoding="utf-8").splitlines()
+    wanted = [line.split("#")[0].strip() for line in lines]
+    return [r for r in wanted if r and not re.match(r"torch(audio)?(?![\w-])", r)]
 
 
 def main():
@@ -148,37 +155,7 @@ def main():
 
     # 4. All other backend deps
     print("\n[4/5] Installing backend dependencies...")
-    pkgs = [
-        "fastapi>=0.115.0",
-        "uvicorn[standard]>=0.30.0",
-        "numpy==2.1.3",
-        "anthropic",
-        "openai",
-        "python-dotenv",
-        "openpyxl>=3.1",  # engagement-register .xlsx export
-        "sounddevice",
-        "soundfile",
-        "scipy",
-        "matplotlib",
-        "faster-whisper",
-        "huggingface_hub==0.23.0",
-        "pyannote.audio==3.3.2",
-        "speechbrain==1.0.3",
-        "pytorch-lightning==2.6.1",
-        "lightning==2.6.1",
-        "sentence-transformers>=2.7.0",
-    ]
-    if IS_WINDOWS:
-        pkgs += ["pywin32", "pyaudiowpatch"]
-    if IS_MACOS:
-        # EventKit bridges for the macOS calendar backend. AppleScript
-        # email drafting needs no Python binding (uses /usr/bin/osascript).
-        pkgs += [
-            "pyobjc-core>=10.0",
-            "pyobjc-framework-Cocoa>=10.0",
-            "pyobjc-framework-EventKit>=10.0",
-        ]
-    run([str(PYEXE), "-m", "pip", "install", *pkgs])
+    run([str(PYEXE), "-m", "pip", "install", *backend_requirements()])
 
     # 5. .env
     env_path = BACKEND / ".env"
@@ -191,9 +168,9 @@ def main():
             "MAX_SPEAKERS=10\n"
             f"RECORDINGS_DIR={(ROOT / 'recordings').as_posix()}\n"
             "EMAIL_TO=\n"
-            "CLAUDE_MODEL=claude-haiku-4-5\n"
+            "CLAUDE_MODEL=claude-haiku-5-5\n"
             "NOTIFY_MINUTES_BEFORE=2\n"
-            "AUTO_PROCESS_AFTER_STOP=false\n"
+            "AUTO_PROCESS_AFTER_STOP=true\n"
             "LAUNCH_ON_STARTUP=false\n"
             "AUTO_FOLLOW_UP_EMAIL=false\n"
             "RETENTION_ENABLED=false\n"
@@ -208,17 +185,15 @@ def main():
     print("=" * 60)
     print("\nNext steps:")
     if IS_MACOS:
-        print("  1. Install BlackHole for system-audio loopback:")
-        print("       brew install blackhole-2ch")
-        print("     (See MAC_SETUP.md for the full audio routing walkthrough.)")
-        print("  2. Build the app:        npm install && npm run tauri build")
-        print("  3. Patch Info.plist:     ./scripts/macos-postbuild.sh")
-        print("  4. Open the .app once    so macOS prompts for Mic/Calendar perms")
-        print("  5. Open Settings inside  the app to paste your API keys")
+        print("  1. Build the app:        npm install && npx tauri build --bundles app")
+        print("  2. Check Info.plist:     ./scripts/macos-postbuild.sh")
+        print("  3. Open the .app once    so macOS prompts for its permissions")
+        print("  4. Open Settings inside  the app to paste your API keys")
+        print("     (On macOS 12, system audio also needs BlackHole: MAC_SETUP.md)")
     else:
         print("  1. Build the app:       npm install && npm run tauri build")
         print("  2. Create shortcut:     python make_shortcut.py")
-        print("  3. Open File > Settings inside the app to paste your API keys")
+        print("  3. Open Settings inside the app to paste your API keys")
     print()
 
 

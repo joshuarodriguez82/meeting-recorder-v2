@@ -1502,7 +1502,7 @@ export function RecordView({
               user can flip the panel on mid-call. */}
           <div
             className="flex items-center gap-2"
-            title="Live Co-Pilot — surfaces clarifying questions / risks / follow-ups every ~45s. Costs an LLM call per tick (~$0.10–$0.20 per hour on Haiku, or $0 with the override set to Ollama)."
+            title="Live Co-Pilot — surfaces clarifying questions / risks / follow-ups every ~45s. Costs an LLM call per tick (~3 cents per hour on Haiku, or $0 with the override set to Ollama)."
           >
             <Sparkles className="h-3.5 w-3.5 text-red-700/80 dark:text-red-300/80" />
             <Label

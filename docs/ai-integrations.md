@@ -1,8 +1,9 @@
 # Connecting an AI assistant to Meeting Recorder
 
 Meeting Recorder exposes your meeting archive to AI assistants through
-**two doors**. Both are read-only, both are local, and both authenticate
-with the same token.
+**two doors**. Both are local and both authenticate with the same token.
+The MCP server only reads. The HTTP door is the app's own API: it can also
+change and delete.
 
 | Door | Use it when | Works with |
 | --- | --- | --- |
@@ -14,8 +15,11 @@ across every client in the first row — the only thing that differs is
 where you paste the config.
 
 Both doors require the **desktop app to be running**: it owns the
-backend process, the semantic index and the token. Nothing here reaches
-a cloud service, and nothing here can modify your data.
+backend process, the semantic index and the token.
+
+**What leaves your computer:** the server is local, but what a tool
+returns goes to the model your assistant uses, as anything you paste into
+it does. `ask_knowledge_base` also uses the AI provider set in the app.
 
 ---
 
@@ -47,8 +51,8 @@ and reuses afterwards. It lives in a file named `extension-token`:
 | macOS | `~/Library/Application Support/MeetingRecorder/extension-token` |
 | Linux | `$XDG_DATA_HOME/MeetingRecorder/extension-token` |
 
-> **Treat it as a password.** Anything holding this token can read every
-> transcript, summary and document in your archive. Don't paste it into
+> **Treat it as a password.** Anything holding this token can read, change
+> and delete everything in your archive. Don't paste it into
 > a ticket, a shared doc, or a cloud tool's config field that other
 > people can read. If it leaks: quit the app, delete that file, relaunch
 > — a fresh token is generated and the Chrome extension will ask to be
@@ -80,9 +84,9 @@ And one more that catches everyone: **a Claude session running in the
 cloud can never see this.** claude.ai in a browser, Claude on your
 phone, and a remote Claude Code session all run on Anthropic's machines,
 and this server is a program on your disk talking to `127.0.0.1`. It
-works in tools running **on the same computer as the app** — that is not
-a bug to work around, it is why your transcripts never leave your
-machine. Check which kind you are in by asking the session to run `pwd`:
+works in tools running **on the same computer as the app**. For tools in
+the cloud, connect the app to the AI Context Hub instead (see the
+[README](../README.md#send-meetings-to-the-ai-context-hub)). Check which kind you are in by asking the session to run `pwd`:
 a path on your own disk means local.
 
 ### The one-click path (installed builds)
@@ -130,9 +134,8 @@ directory, which differs by OS and by user. That is exactly why the card
 resolves them from the running backend instead of printing a
 placeholder.
 
-> **"This build doesn't carry the MCP server files."** You are running
-> from a source checkout that was never packaged with `zip-bundle.py`.
-> Use the manual path below.
+> **"This build doesn't carry the MCP server files."** The files are
+> missing or incomplete. Use the manual path below.
 
 ### The manual path (source checkouts)
 
@@ -166,9 +169,10 @@ On Windows, quote both paths:
 claude mcp add meeting-recorder --scope user -- "C:\path\to\mcp-server\.venv\Scripts\python.exe" -m meeting_recorder_mcp
 ```
 
-#### Claude Desktop, Cursor, Windsurf, Zed, Cline, Continue
+#### Claude Desktop, Cursor, Windsurf, Cline, Continue, Zed
 
-All of these use the same JSON shape; only the file differs.
+These use the same JSON shape; only the file differs. Zed is the
+exception: its key is `context_servers`, not `mcpServers`.
 
 ```json
 {
@@ -241,7 +245,7 @@ start a reindex.
 ## Door 2 — HTTP + OpenAPI
 
 For anything that doesn't speak MCP. The backend is a normal REST API
-with a machine-readable spec: **120 documented endpoints**.
+with a machine-readable spec: **about 160 endpoints**.
 
 ```sh
 BASE=http://127.0.0.1:17645
@@ -276,7 +280,7 @@ things to get right:
   a hosted agent) cannot reach `127.0.0.1` on your laptop. Those need a
   local agent or a tunnel, and a tunnel exposes your archive to whoever
   finds the URL — think before you open one.
-- **120 endpoints is more than most tools want.** Trim the spec to the
+- **160 endpoints is more than most tools want.** Trim the spec to the
   handful above before uploading; it reduces both confusion and how much
   of your surface a third party sees.
 
