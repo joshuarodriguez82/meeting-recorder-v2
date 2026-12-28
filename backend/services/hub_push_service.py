@@ -697,29 +697,28 @@ def _record_bytes(args: Dict[str, Any]) -> int:
                .encode("utf-8", "replace"))
 
 
-def _fit_record(args: Dict[str, Any]) -> Dict[str, Any]:
+def _fit_record(args: Dict[str, Any], tasks: bool) -> Dict[str, Any]:
     """``args`` as they are, or cut to what the hub takes in one record: it
-    refuses a longer one whole. First what is also elsewhere is shortened
-    (an action item is a task too, with its whole text), then the end of
-    the summary goes, and only then everything alike."""
-    def fits() -> bool:
-        return _record_bytes(args) <= _MAX_RECORD_BYTES
-
-    if fits():
+    refuses a longer one whole. With ``tasks`` the action items are hub
+    tasks too, with their whole text, so they are shortened first. Then
+    the end of the summary goes, and where that is not enough, every entry
+    is shortened, no more than it takes."""
+    if _record_bytes(args) <= _MAX_RECORD_BYTES:
         return args
-    args = {**args, "next_steps": [
-        _short_title(s, 160) for s in args["next_steps"]]}
-    lines = args["done"]
-    while not fits() and len(lines) > _MIN_DONE:
-        lines = lines[:-1]
-        args["done"] = lines + [_REST]
-    for width in (300, 200, 120, 60, 20):
-        if fits():
-            break
-        for key in ("done", "next_steps", "decisions", "open_questions"):
-            if key in args:
-                args[key] = [_short_title(s, width) for s in args[key]]
-    return args
+    if tasks:
+        args = {**args, "next_steps": [
+            _short_title(s, 160) for s in args["next_steps"]]}
+    for width in (_MAX_ENTRY, 300, 200, 120, 60, 20):
+        cut = {**args, **{
+            key: [_short_title(s, width) for s in args[key]]
+            for key in ("done", "next_steps", "decisions", "open_questions")
+            if key in args}}
+        lines = cut["done"]
+        for kept in range(len(lines), min(_MIN_DONE, len(lines)) - 1, -1):
+            cut["done"] = lines[:kept] + [_REST] * (kept < len(lines))
+            if _record_bytes(cut) <= _MAX_RECORD_BYTES:
+                return cut
+    return cut
 
 
 def _task_args(item: Any, record: str, recorder_project: str) -> Dict[str, Any]:
@@ -2018,7 +2017,8 @@ class HubPushService:
             # Fitted here and not before: the fingerprint is of all the
             # meeting says, so a change in what was cut counts too.
             held_back = self._put_record(
-                hub_url, token, target, sid, _fit_record(session_args), sent)
+                hub_url, token, target, sid,
+                _fit_record(session_args, bool(open_items)), sent)
             if held_back:
                 send_session = False
             else:

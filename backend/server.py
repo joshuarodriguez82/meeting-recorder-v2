@@ -952,9 +952,11 @@ class Services:
         kept part of it from the hub, or ""."""
         hub = self.hub_push_svc
         if not (self.session_svc and hub):
-            return ""
+            return "the app was not ready"
         session = self.session_svc.load_full(session_id)
-        if session is None or not (
+        if session is None:
+            return "the meeting could not be read on this computer"
+        if not (
                 session.summary or session.action_items_struct
                 or session.decisions_struct):
             return ""

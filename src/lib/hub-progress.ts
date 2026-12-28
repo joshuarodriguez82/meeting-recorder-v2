@@ -32,12 +32,9 @@ export function describeHubProgress(
   return {
     title: hubSending(p)
       ? `Sending: ${through} of ${meetings(p.total)} done.${waiting} Keep the app open.`
-      : p.failed.length
-        ? `Finished ${new Date(p.finished_at ?? "").toLocaleString()}: ${p.sent} of `
-          + `${meetings(p.total)} are up to date on the hub.`
-        : `Finished ${new Date(p.finished_at ?? "").toLocaleString()}: `
-          + `${p.total === 1 ? "the meeting is" : `all ${p.total} meetings are`}`
-          + " up to date on the hub.",
+      : `Finished ${new Date(p.finished_at ?? "").toLocaleString()}: ${p.sent} of `
+        + `${meetings(p.total)} done. A record edited or deleted on the hub is `
+        + "left as it is.",
     percent: Math.round((100 * through) / p.total),
     problems: [...byReason].map(([reason, of]) => ({ reason, meetings: of })),
   };

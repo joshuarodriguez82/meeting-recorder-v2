@@ -172,7 +172,9 @@ export function HubConnectionCard({
       const skipped = res.skipped_no_client
         ? ` ${res.skipped_no_client} without a client were left out.`
         : "";
-      setProgress(await api.hubProgress());
+      // As the run begins. From here on it is read every two seconds.
+      setProgress({
+        total: res.queued, sent: 0, failed: [], waiting: 0, finished_at: null });
       toast.success(
         res.queued
           ? `Sending ${res.queued} meeting${res.queued === 1 ? "" : "s"} in the background.${skipped}`

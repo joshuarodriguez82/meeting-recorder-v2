@@ -618,7 +618,12 @@ def test_a_long_meeting_is_cut_to_what_the_hub_takes(svc, hub, char):  # noqa: F
     assert result["session_pushed"] and not result["problem"]
     record = hub.records[0]
     assert record["done"][0].startswith("Point 0")
-    assert record["done"][-1] == "The rest of the summary is in Meeting Recorder"
+    # That something is missing can be seen: a line says so, or each does.
+    if len(record["done"]) == 30:
+        assert all(line.endswith("…") for line in record["done"])
+    else:
+        assert record["done"][-1] == (
+            "The rest of the summary is in Meeting Recorder")
     assert len(record["nextSteps"]) == 20, "each is there, shortened"
     if char == "x":
         assert decided in record["decisions"][0], "decisions stay whole"
@@ -659,6 +664,26 @@ def test_a_short_record_is_not_cut(svc, hub):  # noqa: F811
     session.action_items_struct = [ActionItem(text="word " * 90)]
     svc.push_session(session)
     assert hub.records[0]["nextSteps"] == [("word " * 90).strip()]
+
+
+def test_the_summary_is_not_cut_where_that_does_not_help(svc, hub):  # noqa: F811
+    session = _sample_session()
+    session.summary = "\n".join(f"- Point {n}" for n in range(30))
+    session.decisions_struct = [
+        Decision(title=f"D{n} " + "word " * 95) for n in range(20)]
+    assert svc.push_session(session)["session_pushed"]
+    assert hub.records[0]["done"] == [f"Point {n}" for n in range(30)]
+
+
+def test_action_items_that_are_no_tasks_are_not_the_first_to_be_cut(svc, hub):  # noqa: F811
+    """An older meeting has its action items as text only, so the record is
+    the one place on the hub that has them."""
+    session = _long_session()
+    session.action_items_struct = []
+    text = "Send the plan " + "word " * 50
+    session.action_items = f"- {text}"
+    assert svc.push_session(session)["session_pushed"]
+    assert hub.records[0]["nextSteps"] == [text.strip()] and not hub.tasks
 
 
 # ── What a push could not do is said ────────────────────────────────
@@ -706,12 +731,18 @@ def test_a_run_counts_what_arrived_and_says_what_did_not():
     assert p["finished_at"]
 
 
-def test_a_run_goes_on_while_a_meeting_waits_to_be_tried_again(monkeypatch):
+@pytest.fixture
+def timers(monkeypatch):
+    """The retries that are waiting, each to be called when it is due."""
     from services import export_worker
-    timers = []
+    waiting = []
     monkeypatch.setattr(export_worker.threading, "Timer", lambda delay, fn, args: (
-        timers.append(lambda: fn(*args)),
+        waiting.append(lambda: fn(*args)),
         type("T", (), {"daemon": False, "start": lambda self: None})())[1])
+    return waiting
+
+
+def test_a_run_goes_on_while_a_meeting_waits_to_be_tried_again(timers):
     answers = {"A": [HubTransient("busy"), ""]}
 
     def push(sid):
@@ -763,3 +794,51 @@ def test_other_meetings_do_not_count_in_a_run():
     worker._q.join()
     p = worker.progress()
     assert (p["total"], p["sent"]) == (1, 1)
+
+
+def test_a_retry_from_before_the_run_does_not_end_it(timers, monkeypatch):
+    """The meeting is queued anew by the run, which has its own retries."""
+    from services import export_worker
+    monkeypatch.setattr(export_worker, "_RETRY_DELAYS_S", (1,))
+    pushes = []
+
+    def push(sid):
+        pushes.append(sid)
+        if len(pushes) < 3:
+            raise HubTransient("busy")
+    worker = HubPushWorker(push)
+    worker.enqueue("A")
+    worker._q.join()
+    before, = timers
+    _ran(None, "A", worker=worker)
+    before()
+    worker._q.join()
+    p = worker.progress()
+    assert (p["waiting"], p["failed"], p["finished_at"]) == (1, [], None)
+    assert len(pushes) == 2, "the retry of the run is enough"
+    timers[1]()
+    worker._q.join()
+    p = worker.progress()
+    assert (p["sent"], p["failed"]) == (1, []) and p["finished_at"]
+
+
+def test_a_push_under_way_does_not_end_a_run_that_starts():
+    begun, go_on = threading.Event(), threading.Event()
+    pushes, meanwhile = [], []
+
+    def push(sid):
+        pushes.append(sid)
+        if len(pushes) == 1:
+            begun.set()
+            assert go_on.wait(10)
+            raise hps.HubPermanent("the old token")
+        meanwhile.append(worker.progress())
+    worker = HubPushWorker(push)
+    worker.enqueue("A")
+    assert begun.wait(10)
+    worker.start_run(["A"])
+    go_on.set()
+    worker._q.join()
+    assert (meanwhile[0]["failed"], meanwhile[0]["finished_at"]) == ([], None)
+    p = worker.progress()
+    assert (len(pushes), p["sent"], p["failed"]) == (2, 1, [])

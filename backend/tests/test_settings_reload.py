@@ -180,7 +180,7 @@ def test_the_worker_sends_only_what_can_be_sent(app, queued, monkeypatch):
     assert pushed == [], "no hub is connected"
     monkeypatch.setattr(hub, "should_push", lambda c, p="": c == "Acme")
     app.svc._push_to_hub("S1")
-    app.svc._push_to_hub("no such meeting")
+    assert "could not be read" in app.svc._push_to_hub("no such meeting")
     raw = Session("S2")
     raw.client = "Acme"
     app.svc.session_svc.save(raw)

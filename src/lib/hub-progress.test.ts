@@ -29,10 +29,11 @@ describe("describeHubProgress", () => {
   it("says when it is finished, and whether all arrived", () => {
     const all = describeHubProgress(run({ sent: 4, finished_at: at }), [])!;
     expect(all.title).toContain("Finished");
-    expect(all.title).toContain("all 4 meetings are up to date");
+    expect(all.title).toContain("4 of 4 meetings done");
+    expect(all.title).toContain("edited or deleted on the hub is left as it is");
     const some = describeHubProgress(run({
       sent: 3, failed: [{ session_id: "a", reason: "no" }], finished_at: at }), [])!;
-    expect(some.title).toContain("3 of 4 meetings are up to date");
+    expect(some.title).toContain("3 of 4 meetings done");
     expect(some.percent).toBe(100);
   });
   it("puts meetings with the same reason together, by name", () => {

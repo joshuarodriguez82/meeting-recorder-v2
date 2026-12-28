@@ -230,7 +230,8 @@ class HubPushWorker:
 
     Built like ExportWorker: never blocks record -> finalize -> process,
     coalesces pending pushes per session_id, retries only on HubTransient,
-    and drops on HubBindingBroken / HubPermanent.
+    and drops on HubBindingBroken / HubPermanent. A meeting queued again
+    while a retry of it waits starts over, and that retry is dropped.
 
     ``do_push`` returns what kept part of the meeting from the hub, or
     nothing. Sending all past meetings is a run (``start_run``), and
@@ -244,8 +245,10 @@ class HubPushWorker:
         self._failed: dict[str, str] = {}   # session_id -> why
         self._total = 0
         self._finished_at: Optional[str] = None
-        self._q: "queue.Queue[tuple[str, int]]" = queue.Queue()
+        # (session_id, attempt, which queueing of that meeting this is)
+        self._q: "queue.Queue[tuple[str, int, int]]" = queue.Queue()
         self._pending: set[str] = set()
+        self._queued: dict[str, int] = {}   # session_id -> its latest one
         self._lock = threading.Lock()
         self._thread = threading.Thread(
             target=self._run, name="hub-push-worker", daemon=True
@@ -258,12 +261,18 @@ class HubPushWorker:
             if not (session_id or "").strip():
                 return
             with self._lock:
-                if session_id in self._pending:
-                    return
-                self._pending.add(session_id)
-            self._q.put((session_id, 0))
+                self._queue(session_id)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"context hub push enqueue failed: {e}")
+
+    def _queue(self, session_id: str) -> None:
+        """With the lock held."""
+        if session_id in self._pending:
+            return
+        self._pending.add(session_id)
+        nth = self._queued.get(session_id, 0) + 1
+        self._queued[session_id] = nth
+        self._q.put((session_id, 0, nth))
 
     def start_run(self, session_ids: Iterable[str]) -> None:
         """Queue these meetings and count them. Takes the place of a run
@@ -273,8 +282,9 @@ class HubPushWorker:
             self._open, self._waiting, self._failed = set(ids), set(), {}
             self._total = len(ids)
             self._finished_at = None
-        for session_id in ids:
-            self.enqueue(session_id)
+            # At once: a push under way would otherwise count for the run.
+            for session_id in ids:
+                self._queue(session_id)
 
     def progress(self) -> dict:
         with self._lock:
@@ -287,9 +297,11 @@ class HubPushWorker:
                 "finished_at": self._finished_at,
             }
 
-    def _settle(self, session_id: str, problem: str) -> None:
+    def _settle(self, session_id: str, nth: int, problem: str) -> None:
         """A meeting of the run is through, with ``problem`` or without."""
         with self._lock:
+            if self._queued[session_id] != nth:
+                return   # queued again meanwhile: that push says how it went
             self._waiting.discard(session_id)
             if session_id in self._open:
                 self._open.discard(session_id)
@@ -309,18 +321,21 @@ class HubPushWorker:
         )
 
         while True:
-            session_id, attempt = self._q.get()
+            session_id, attempt, nth = self._q.get()
             try:
-                if attempt == 0:
-                    with self._lock:
+                with self._lock:
+                    if attempt == 0:
                         self._pending.discard(session_id)
+                    elif self._queued[session_id] != nth:
+                        continue
                 problem: Optional[str] = None
                 try:
                     problem = str(self._do_push(session_id) or "")
                 except HubTransient as e:
                     if attempt < len(_RETRY_DELAYS_S):
                         with self._lock:
-                            if session_id in self._open:
+                            if (session_id in self._open
+                                    and self._queued[session_id] == nth):
                                 self._waiting.add(session_id)
                         delay = _RETRY_DELAYS_S[attempt]
                         logger.warning(
@@ -328,7 +343,8 @@ class HubPushWorker:
                             f"(attempt {attempt + 1}): {e} — retrying in {delay:.0f}s"
                         )
                         t = threading.Timer(
-                            delay, self._q.put, args=((session_id, attempt + 1),)
+                            delay, self._q.put,
+                            args=((session_id, attempt + 1, nth),),
                         )
                         t.daemon = True
                         t.start()
@@ -355,6 +371,6 @@ class HubPushWorker:
                         f"context hub push {session_id}: unexpected error: {e} — not retrying"
                     )
                 if problem is not None:
-                    self._settle(session_id, problem)
+                    self._settle(session_id, nth, problem)
             finally:
                 self._q.task_done()
