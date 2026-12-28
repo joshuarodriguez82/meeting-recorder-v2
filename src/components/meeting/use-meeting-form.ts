@@ -55,10 +55,11 @@ export function useMeetingForm(m: ReturnType<typeof useMeeting>, clients: string
           .catch((e) => console.warn("Could not add the new client", e));
       }
       toast.success("Saved");
-      await m.refresh();
+      m.apply(sent);
       // What was typed while it was being saved stays an edit.
       setEdits((now) => Object.fromEntries(
         Object.entries(now).filter(([k, v]) => v !== sent[k as keyof MeetingForm])));
+      await m.refresh();
     } catch (e) {
       toast.error(`The changes were not saved: ${e instanceof Error ? e.message : e}`);
     } finally {

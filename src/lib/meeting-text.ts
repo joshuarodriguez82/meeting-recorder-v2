@@ -2,14 +2,14 @@
  * The markdown the app's own prompts produce (summary, action items,
  * decisions, requirements, recap), as blocks to draw.
  *
- * Headings, bullets with their depth, check boxes, tables and bold. What
+ * Headings, bullets with their depth, numbers, check boxes, tables and bold. What
  * it does not know it leaves as the text it was: a meeting's words must
  * never go missing because of how they were marked up.
  */
 
 export type TextBlock =
   | { kind: "heading"; text: string }
-  | { kind: "bullet"; text: string; depth: number; done?: boolean }
+  | { kind: "bullet"; text: string; depth: number; done?: boolean; number?: number }
   | { kind: "text"; text: string }
   | { kind: "table"; header: string[]; rows: string[][] };
 
@@ -38,14 +38,15 @@ export function parseMeetingText(markdown: string | null | undefined): TextBlock
       blocks.push({ kind: "heading", text: heading[1].replace(/\*\*/g, "") });
       continue;
     }
-    const bullet = lines[i].match(/^(\s*)(?:[-*•]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/);
+    const bullet = lines[i].match(/^(\s*)(?:[-*•]|(\d{1,3})[.)])\s+(?:\[([ xX])\]\s+)?(.*)$/);
     if (bullet) {
       const indent = bullet[1].replace(/\t/g, "  ").length;
       blocks.push({
         kind: "bullet",
-        text: bullet[3],
+        text: bullet[4],
         depth: Math.min(3, Math.floor(indent / 2)),
-        ...(bullet[2] === undefined ? {} : { done: bullet[2] !== " " }),
+        ...(bullet[2] === undefined ? {} : { number: Number(bullet[2]) }),
+        ...(bullet[3] === undefined ? {} : { done: bullet[3] !== " " }),
       });
       continue;
     }

@@ -765,6 +765,7 @@ export default function Home() {
             {details && (
               <MeetingPanel
                 request={details}
+                row={sessions.find((s) => s.session_id === details.id)}
                 onClose={() => void closeDetails()}
                 onChanged={reloadSessions}
                 onUnsaved={noteUnsaved}

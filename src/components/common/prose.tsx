@@ -16,10 +16,17 @@ function Bullets({ items }: { items: Extract<TextBlock, { kind: "bullet" }>[] })
     else if (groups.length) groups[groups.length - 1].under.push(item);
     else groups.push({ own: null, under: [item] });
   }
+  // The text can speak of "item 3", so a number is always the one it had.
+  const List = groups.some((g) => g.own?.number !== undefined) ? "ol" : "ul";
   return (
-    <ul>
+    <List>
       {groups.map(({ own, under }, i) => (
-        <li key={i} className={own?.done === undefined ? undefined : "check"}>
+        <li
+          key={i}
+          value={own?.number}
+          className={own?.number !== undefined ? undefined
+            : own?.done !== undefined ? "check" : "bullet"}
+        >
           {own?.done !== undefined && (
             <span role="img" aria-label={own.done ? "Done" : "Open"}>{MARK[`${own.done}`]}</span>
           )}
@@ -27,7 +34,7 @@ function Bullets({ items }: { items: Extract<TextBlock, { kind: "bullet" }>[] })
           {under.length > 0 && <Bullets items={under} />}
         </li>
       ))}
-    </ul>
+    </List>
   );
 }
 

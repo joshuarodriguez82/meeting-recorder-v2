@@ -31,7 +31,7 @@ def _tabs() -> set:
 
 def _sources():
     return [(p.relative_to(SRC).as_posix(), p.read_text(encoding="utf-8"))
-            for p in sorted(SRC.rglob("*.tsx"))]
+            for p in sorted(SRC.rglob("*.ts*"))]
 
 
 def test_every_deep_link_names_a_tab_that_exists():
@@ -48,3 +48,6 @@ def test_no_view_loosens_the_type_of_a_deep_link():
                 for kind in re.findall(r"onOpenSession\??: ([^;}]+)", text)]
     assert declared
     assert not [d for d in declared if d[1].strip() != "OpenMeeting"], declared
+    # The other way to write one: onOpenSession(id: string, tab?: string): void
+    assert not [f for f, text in _sources()
+                if re.search(r"onOpenSession\??\([^()]*\w\??:[^()]*\)\s*:", text)]

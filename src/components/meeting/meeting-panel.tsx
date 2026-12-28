@@ -6,7 +6,7 @@ import Button from "@cloudscape-design/components/button";
 import Link from "@cloudscape-design/components/link";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Tabs, { type TabsProps } from "@cloudscape-design/components/tabs";
-import { formatDuration, type SessionFull } from "@/lib/api";
+import { formatDuration, type SessionFull, type SessionSummary } from "@/lib/api";
 import { countUnnamed } from "@/lib/hub-meetings";
 import { MEETING_TABS, type MeetingTab } from "@/lib/meeting-tabs";
 import { countPeople } from "@/lib/speakers";
@@ -14,7 +14,7 @@ import { Status } from "@/components/common/status";
 import { SidePanel } from "@/components/shell/side-panel";
 import { CoPilotTab } from "./copilot-tab";
 import { NotesTab } from "./notes-tab";
-import { OverviewTab, type PreparedEmails } from "./overview-tab";
+import { OverviewTab } from "./overview-tab";
 import { ScreenshotsTab } from "./screenshots-tab";
 import { SpeakersTab } from "./speakers-tab";
 import { TextTab } from "./text-tab";
@@ -30,6 +30,8 @@ export interface MeetingRequest {
 
 interface Props {
   request: MeetingRequest;
+  /** Its row in the list, when it has one. */
+  row: SessionSummary | undefined;
   onClose: () => void;
   onChanged: () => void;
   /** Whether there are edits that closing would lose. */
@@ -57,15 +59,13 @@ export function MeetingPanel(props: Props) {
 }
 
 function OneMeeting({
-  request, onClose, onChanged, onUnsaved, clients, projectsByClient,
+  request, row, onClose, onChanged, onUnsaved, clients, projectsByClient,
 }: Props) {
-  const m = useMeeting(request.id, onChanged);
+  const m = useMeeting(request.id, JSON.stringify(row ?? null), onChanged);
   const { meeting } = m;
   const form = useMeetingForm(m, clients);
   const { unsaved } = form;
 
-  // Kept while the tabs change: they exist nowhere else until opened.
-  const [emails, setEmails] = useState<PreparedEmails | null>(null);
   const [asked, setAsked] = useState(request);
   const [tab, setTab] = useState<MeetingTab>(request.tab);
   if (asked !== request) {
@@ -79,7 +79,7 @@ function OneMeeting({
 
   if (!meeting) {
     return (
-      <SidePanel title="Meeting" onClose={onClose}>
+      <SidePanel title="Meeting" request={request} onClose={onClose}>
         {m.failed ? (
           <SpaceBetween size="s">
             <Status type="error">
@@ -103,8 +103,6 @@ function OneMeeting({
           form={form}
           clients={clients}
           projectsByClient={projectsByClient}
-          emails={emails}
-          onEmails={setEmails}
           onTab={setTab}
         />
       ),
@@ -164,7 +162,7 @@ function OneMeeting({
   };
 
   return (
-    <SidePanel title={meeting.display_name || "Meeting"} onClose={onClose}>
+    <SidePanel title={meeting.display_name || "Meeting"} request={request} onClose={onClose}>
       <SpaceBetween size="s">
         <Box color="text-body-secondary">{when(meeting)}</Box>
         {unnamed > 0 && tab !== "speakers" && (

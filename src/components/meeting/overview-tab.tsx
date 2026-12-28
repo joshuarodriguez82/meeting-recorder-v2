@@ -8,7 +8,7 @@ import Header from "@cloudscape-design/components/header";
 import Input from "@cloudscape-design/components/input";
 import Select from "@cloudscape-design/components/select";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import { api, openExternal, type ComposeLink, type SessionFull } from "@/lib/api";
+import { api, openExternal, type SessionFull } from "@/lib/api";
 import { followUpNotice } from "@/lib/follow-up-result";
 import { finalizeNote, isFinalizing, meetingProblems, type StateNote } from "@/lib/meeting-state";
 import type { MeetingTab } from "@/lib/meeting-tabs";
@@ -21,16 +21,10 @@ import { CopyButton } from "@/components/common/copy-button";
 import { Prose } from "@/components/common/prose";
 import { Status } from "@/components/common/status";
 import { Suggest } from "@/components/common/suggest";
-import type { useMeeting } from "./use-meeting";
+import type { PreparedEmails, useMeeting } from "./use-meeting";
 import type { MeetingFormState } from "./use-meeting-form";
 
 type Meeting = ReturnType<typeof useMeeting>;
-
-/** Emails that are web addresses only: in no mailbox until opened. */
-export interface PreparedEmails {
-  links: ComposeLink[];
-  message: string;
-}
 
 /** How the client got filled in, or why it was left empty. */
 function clientHint(s: SessionFull): string {
@@ -177,25 +171,20 @@ function useTemplates(): string[] {
 }
 
 export function OverviewTab({
-  m, meeting, form, clients, projectsByClient, emails, onEmails, onTab,
+  m, meeting, form, clients, projectsByClient, onTab,
 }: {
   m: Meeting;
   meeting: SessionFull;
   form: MeetingFormState;
   clients: string[];
   projectsByClient: Record<string, string[]>;
-  emails: PreparedEmails | null;
-  onEmails: (emails: PreparedEmails | null) => void;
   onTab: (tab: MeetingTab) => void;
 }) {
   const id = meeting.session_id;
   const templates = useTemplates();
   const mediaUrl = useMediaUrl();
   const { status: recorder, reachable } = useRecordingStatus();
-  // The meeting's own fields cannot tell "still recording" from "its
-  // audio is gone": only the recorder knows. Not claimed when it cannot
-  // be asked.
-  const recording = reachable && !!recorder?.is_recording && recorder.session_id === id;
+  const { recording, emails } = m;
   const saving = isFinalizing(meeting);
   const hasTranscript = meeting.segments.length > 0;
   const { values } = form;
@@ -244,13 +233,7 @@ export function OverviewTab({
     const r = await api.followUpDrafts(id);
     const links = r.compose_links ?? [];
     if (r.artifact === "compose_link" && links.length) {
-      if (!m.isOpen()) {
-        toast.info("Follow-up emails were not kept", {
-          description: "The meeting was closed while they were prepared. Open it again to prepare them.",
-        });
-        return;
-      }
-      onEmails({ links, message: r.message || "" });
+      m.setEmails({ links, message: r.message || "" });
     }
     const n = followUpNotice(r);
     toast[n.kind](n.title, { description: n.description });
@@ -265,26 +248,26 @@ export function OverviewTab({
       )}
 
       {meeting.audio_path && mediaUrl && !recording && !finalize && (
-        <SpaceBetween size="xxs">
-          <audio
-            controls
-            preload="metadata"
-            className="player"
-            aria-label="Recording"
-            src={mediaUrl(`/sessions/${id}/audio`)}
-          />
-          {(took != null || aec?.requested) && (
-            <Box variant="small">
-              {[
-                took != null && `Saved in ${took < 60 ? `${took.toFixed(1)}s` : `${(took / 60).toFixed(1)}m`}`,
-                aec?.requested && `Echo cancellation ${aec.accepted === true ? "applied"
-                  : aec.accepted === false
-                    ? `not applied${aec.reason ? ` (${aec.reason})` : ""}` : "gave no result"}`,
-                aec?.requested && aec.erle_db != null && `echo cut by ${aec.erle_db.toFixed(1)} dB`,
-              ].filter(Boolean).join(" · ")}
-            </Box>
-          )}
-        </SpaceBetween>
+        <audio
+          controls
+          preload="metadata"
+          className="player"
+          aria-label="Recording"
+          src={mediaUrl(`/sessions/${id}/audio`)}
+        />
+      )}
+      {(took != null || aec?.requested) && (
+        <Box variant="small">
+          {[
+            took != null && `Saved in ${took < 60 ? `${took.toFixed(1)}s` : `${(took / 60).toFixed(1)}m`}`,
+            aec?.requested && `Echo cancellation ${aec.accepted === true ? "applied"
+              : aec.accepted === false
+                ? `not applied${aec.reason ? ` (${aec.reason})` : ""}` : "gave no result"}`,
+            aec?.requested && aec.erle_db != null && `echo cut by ${aec.erle_db.toFixed(1)} dB`,
+            aec?.requested && aec.residual_delay_ms != null
+              && `remaining delay ${aec.residual_delay_ms.toFixed(0)} ms`,
+          ].filter(Boolean).join(" · ")}
+        </Box>
       )}
 
       <Container header={<Header variant="h3">AI actions</Header>}>
@@ -317,7 +300,7 @@ export function OverviewTab({
           )}
         </SpaceBetween>
       </Container>
-      {emails && <Emails emails={emails} onDismiss={() => onEmails(null)} />}
+      {emails && <Emails emails={emails} onDismiss={() => m.setEmails(null)} />}
 
       <CatchUp m={m} meeting={meeting} />
       <CallRecap recap={meeting.live_recap} />

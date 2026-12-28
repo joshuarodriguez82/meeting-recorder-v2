@@ -222,14 +222,17 @@ a:has(> * > .nav-count) {
 .keep-words * { word-break: normal !important; overflow-wrap: anywhere; }
 
 /* A meeting's details. */
+.panel-body:focus { outline: none; }
 .prose-text { overflow-wrap: anywhere; }
 .prose-text > * + * { margin-block-start: 8px; }
-.prose-text ul, .plain-list {
+.prose-text :is(ul, ol), .plain-list {
   margin: 0;
   padding-inline-start: 20px;
   list-style: disc;
 }
+.prose-text ol { list-style: decimal; padding-inline-start: 26px; }
 .prose-text li, .plain-list li { margin-block: 4px; }
+.prose-text li.bullet { list-style: disc; }
 .prose-text li.check { list-style: none; margin-inline-start: -20px; }
 .prose-table { overflow-x: auto; }
 .prose-table table { border-collapse: collapse; }

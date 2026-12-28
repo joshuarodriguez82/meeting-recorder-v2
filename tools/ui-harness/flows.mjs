@@ -292,6 +292,12 @@ const CHECKS = {
     await page.getByRole('tab', { name: 'Summary' }).click();
     await page.getByRole('tab', { name: 'Overview' }).click();
     await visible(page, 'Nothing is in a mailbox yet.');
+    await page.getByRole('link', { name: 'Globex weekly status' }).click();
+    await page.getByRole('heading', { name: 'Globex weekly status' }).waitFor({ state: 'visible' });
+    const emails = page.getByRole('heading', { name: 'Follow-up emails to open' });
+    assert(!await emails.count(), 'one meeting shows the emails of another');
+    await page.getByRole('link', { name: 'Acme design workshop' }).click();
+    await emails.waitFor({ state: 'visible' });
   },
 
   async 'meeting: opened from a decision it shows that tab, and closing goes back to the decision'(page) {
@@ -302,6 +308,116 @@ const CHECKS = {
     await page.getByRole('tab', { name: 'Decisions', selected: true }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: /close/i }).last().click();
     await visible(page, 'Alternatives considered');
+  },
+
+  async 'panel: what was asked for last is on top, also when it was open already'(page) {
+    await open(page);
+    await goTo(page, 'Decisions');
+    const links = page.locator('table tbody a');
+    await links.nth(0).click();
+    await page.getByRole('button', { name: 'Open meeting' }).click();
+    await page.getByRole('tab', { name: 'Decisions', selected: true }).waitFor({ state: 'visible' });
+    await links.nth(0).click();
+    await visible(page, 'Alternatives considered');
+    await page.getByRole('button', { name: 'Open meeting' }).click();
+    await page.getByRole('tab', { name: 'Decisions', selected: true }).waitFor({ state: 'visible' });
+  },
+
+  async 'panel: the keyboard goes in, Escape closes it, and goes back to the row'(page) {
+    await open(page);
+    await goTo(page, 'Sessions');
+    const row = page.getByRole('link', { name: 'Acme design workshop' });
+    await row.focus();
+    await page.keyboard.press('Enter');
+    const overview = page.getByRole('tab', { name: 'Overview' });
+    await overview.waitFor({ state: 'visible' });
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Escape');
+    await overview.waitFor({ state: 'detached' });
+    await page.waitForTimeout(200);
+    assert(await row.evaluate((el) => el === document.activeElement), 'the keyboard is not back on the row');
+  },
+
+  async 'panel: Escape in an open list closes only the list'(page) {
+    await openMeeting(page, 'Acme design workshop');
+    await page.getByRole('combobox', { name: 'Client' }).last().click();
+    await page.getByRole('listbox').waitFor({ state: 'visible' });
+    await page.keyboard.press('Escape');
+    await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'meeting: a result that comes after it was closed shows when it is opened again'(page) {
+    let finish;
+    let done = false;
+    await page.route(`${API}/sessions/*/process`, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await new Promise((resolve) => { finish = resolve; });
+      done = true;
+      return route.fulfill({
+        status: 200, json: { ok: true },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await page.route(`${API}/sessions/*`, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const reply = await route.fetch();
+      const json = await reply.json();
+      if (done && json.display_name === 'Umbrella migration planning') {
+        json.segments = [{ speaker_id: 'SPEAKER_00', start: 0, end: 4, text: 'It came through.' }];
+      }
+      return route.fulfill({ response: reply, json });
+    });
+    await openMeeting(page, 'Umbrella migration planning');
+    await page.getByRole('button', { name: 'Process', exact: true }).click();
+    await page.getByRole('link', { name: 'Acme design workshop' }).click();
+    await page.getByRole('heading', { name: 'Acme design workshop' }).waitFor({ state: 'visible' });
+    await page.getByRole('link', { name: 'Umbrella migration planning' }).click();
+    await visible(page, 'Working');
+    finish();
+    await page.getByRole('tab', { name: 'Transcript (1)' }).click();
+    await visible(page, 'It came through.');
+  },
+
+  async 'meeting: one that is being recorded is saved and refreshed when it stops'(page) {
+    let id = '';
+    let live = true;
+    await page.route(`${API}/sessions/*`, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const reply = await route.fetch();
+      const json = await reply.json();
+      if (json.display_name === 'Acme design workshop') id = json.session_id;
+      return route.fulfill({
+        response: reply, json: live ? json : { ...json, finalize_status: 'finalizing' },
+      });
+    });
+    await changeReply(page, '/recording/status', (s) =>
+      (live && id ? recording({ session_id: id })(s) : { ...s, is_recording: false }));
+    await openMeeting(page, 'Acme design workshop');
+    await visible(page, /still being recorded/);
+    live = false;
+    await visible(page, /Saving the audio/, 6000);
+  },
+
+  async 'meeting: a new name given in the list shows in its panel'(page) {
+    let name = 'Acme design workshop';
+    const rename = (m) => (m.display_name === 'Acme design workshop' ? { ...m, display_name: name } : m);
+    await changeReply(page, '/sessions', (all) => all.map(rename));
+    await changeReply(page, '/sessions/*', rename);
+    await page.route(`${API}/sessions/*`, (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      name = route.request().postDataJSON().display_name;
+      return route.fulfill({
+        status: 200, json: { ok: true },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await openMeeting(page, 'Acme design workshop');
+    await page.getByRole('button', { name: 'Actions for Acme design workshop' }).click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    await page.getByRole('dialog').getByLabel('Meeting name').fill('Acme design review');
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading', { name: 'Acme design review' }).waitFor({ state: 'visible' });
   },
 
   async 'sessions: a meeting is renamed and deleted from its row'(page) {
@@ -346,6 +462,8 @@ const CHECKS = {
     await open(page);
     await goTo(page, 'Sessions');
     await visible(page, /74 files in 1 folder, 64 shown/);
+    const box = await seen(page, /74 files in 1 folder, 64 shown/).boundingBox();
+    assert(box.y + box.height <= page.viewportSize().height, 'the explanation is off the screen');
   },
 
   async 'sessions: importing sends each file and keeps what failed'(page) {

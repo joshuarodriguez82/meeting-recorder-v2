@@ -16,8 +16,17 @@ describe("a meeting's text", () => {
       { kind: "bullet", text: "**[Jane Doe]**: Send the export", depth: 0, done: false },
       { kind: "bullet", text: "by Friday", depth: 1 },
       { kind: "bullet", text: "Book the room", depth: 0, done: true },
-      { kind: "bullet", text: "First", depth: 0 },
+      { kind: "bullet", text: "First", depth: 0, number: 1 },
       { kind: "text", text: "Closing words." },
+    ]);
+  });
+
+  it("keeps the numbers of a list, also when something stands between", () => {
+    expect(parseMeetingText("2. Second\n\nA note.\n3) Third\n2026. A year")).toEqual([
+      { kind: "bullet", text: "Second", depth: 0, number: 2 },
+      { kind: "text", text: "A note." },
+      { kind: "bullet", text: "Third", depth: 0, number: 3 },
+      { kind: "text", text: "2026. A year" },
     ]);
   });
 

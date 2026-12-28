@@ -158,131 +158,132 @@ export function SessionsView({
 
   return (
     <>
-      <DataTable<SessionSummary>
-        id="sessions"
-        title="Sessions"
-        description={navView("sessions")?.description}
-        noun={["meeting", "meetings"]}
-        items={rows}
-        total={sessions.length}
-        rowId={(s) => s.session_id}
-        empty="No meetings yet. Record one, or import a recording."
-        activeId={openId}
-        searchPlaceholder="Find by name, client or project"
-        searchText={(s) => [s.display_name, s.client, s.project].join(" ")}
-        filterKey={[show.value, client.value].filter(Boolean).join("|")}
-        onClearFilters={() => { setShow(ALL); setClient(ALL_CLIENTS); }}
-        filters={(
-          <SpaceBetween direction="horizontal" size="xs">
-            <Select
-              ariaLabel="Show"
-              selectedOption={show}
-              options={SHOW}
-              onChange={({ detail }) => setShow(detail.selectedOption)}
-            />
-            <Select
-              ariaLabel="Client"
-              selectedOption={client}
-              options={[ALL_CLIENTS, ...clients
-                .filter((c) => used.has(c.toLowerCase()))
-                .map((c) => ({ value: c.toLowerCase(), label: c }))]}
-              filteringType={clients.length > 10 ? "auto" : "none"}
-              onChange={({ detail }) => setClient(detail.selectedOption)}
-            />
-          </SpaceBetween>
-        )}
-        actions={(
-          <SpaceBetween direction="horizontal" size="xs">
-            <Button
-              iconName="folder"
-              onClick={() => void api.openFolder({ kind: "recordings" })
-                .catch((e) => toast.error(`The folder could not be opened: ${message(e)}`))}
-            >
-              Open folder
-            </Button>
-            <Button iconName="upload" onClick={() => setImportOpen(true)}>Import</Button>
-            {(waiting.length > 0 || bulk) && (
-              <Button
-                variant="primary"
-                loading={!!bulk}
-                loadingText={bulk ?? undefined}
-                onClick={() => void processAll()}
-              >
-                {bulk ?? `Process ${waiting.length} waiting`}
-              </Button>
-            )}
-          </SpaceBetween>
-        )}
-        defaultSort={{ columnId: "date", descending: true }}
-        columns={[
-          {
-            id: "name",
-            header: "Meeting",
-            isRowHeader: true,
-            sortingField: "display_name",
-            minWidth: 210,
-            cell: (s) => (
-              <SpaceBetween size="xxs">
-                <Link
-                  href="#"
-                  onFollow={(e) => { e.preventDefault(); onOpenSession(s.session_id); }}
-                >
-                  {s.display_name}
-                </Link>
-                {justImported(s, now) && <Badge color="blue">Just imported</Badge>}
-                {notesOf(s).map((n) => (
-                  <Status key={n.text} type={n.type}>{n.text}</Status>
-                ))}
-              </SpaceBetween>
-            ),
-          },
-          {
-            id: "date",
-            header: "Date",
-            sortingComparator: byDate,
-            minWidth: 160,
-            cell: (s) => shortDate(s.started_at),
-          },
-          {
-            id: "duration",
-            header: "Length",
-            sortingField: "duration_s",
-            cell: (s) => formatDuration(s.duration_s),
-          },
-          { id: "client", header: "Client", sortingField: "client", cell: (s) => s.client || "-" },
-          { id: "project", header: "Project", sortingField: "project", cell: (s) => s.project || "-" },
-          {
-            id: "progress",
-            header: "Progress",
-            minWidth: 160,
-            sortingComparator: (a, b) =>
-              meetingProgress(a).text.localeCompare(meetingProgress(b).text),
-            cell: (s) => {
-              const p = meetingProgress(s);
-              return <Status type={p.type}>{p.text}</Status>;
-            },
-          },
-          {
-            id: "actions",
-            header: "Actions",
-            width: 80,
-            cell: (s) => (
-              <ButtonDropdown
-                variant="inline-icon"
-                expandToViewport
-                ariaLabel={`Actions for ${s.display_name}`}
-                items={[
-                  { id: "rename", text: "Rename", iconName: "edit" },
-                  { id: "delete", text: "Delete", iconName: "remove" },
-                ]}
-                onItemClick={({ detail }) =>
-                  (detail.id === "rename" ? setRenaming(s) : void remove(s))}
+      <FolderCheck>
+        <DataTable<SessionSummary>
+          id="sessions"
+          title="Sessions"
+          description={navView("sessions")?.description}
+          noun={["meeting", "meetings"]}
+          items={rows}
+          total={sessions.length}
+          rowId={(s) => s.session_id}
+          empty="No meetings yet. Record one, or import a recording."
+          activeId={openId}
+          searchPlaceholder="Find by name, client or project"
+          searchText={(s) => [s.display_name, s.client, s.project].join(" ")}
+          filterKey={[show.value, client.value].filter(Boolean).join("|")}
+          onClearFilters={() => { setShow(ALL); setClient(ALL_CLIENTS); }}
+          filters={(
+            <SpaceBetween direction="horizontal" size="xs">
+              <Select
+                ariaLabel="Show"
+                selectedOption={show}
+                options={SHOW}
+                onChange={({ detail }) => setShow(detail.selectedOption)}
               />
-            ),
-          },
-        ]}
-      />
-      <FolderCheck />
+              <Select
+                ariaLabel="Client"
+                selectedOption={client}
+                options={[ALL_CLIENTS, ...clients
+                  .filter((c) => used.has(c.toLowerCase()))
+                  .map((c) => ({ value: c.toLowerCase(), label: c }))]}
+                filteringType={clients.length > 10 ? "auto" : "none"}
+                onChange={({ detail }) => setClient(detail.selectedOption)}
+              />
+            </SpaceBetween>
+          )}
+          actions={(
+            <SpaceBetween direction="horizontal" size="xs">
+              <Button
+                iconName="folder"
+                onClick={() => void api.openFolder({ kind: "recordings" })
+                  .catch((e) => toast.error(`The folder could not be opened: ${message(e)}`))}
+              >
+                Open folder
+              </Button>
+              <Button iconName="upload" onClick={() => setImportOpen(true)}>Import</Button>
+              {(waiting.length > 0 || bulk) && (
+                <Button
+                  variant="primary"
+                  loading={!!bulk}
+                  loadingText={bulk ?? undefined}
+                  onClick={() => void processAll()}
+                >
+                  {bulk ?? `Process ${waiting.length} waiting`}
+                </Button>
+              )}
+            </SpaceBetween>
+          )}
+          defaultSort={{ columnId: "date", descending: true }}
+          columns={[
+            {
+              id: "name",
+              header: "Meeting",
+              isRowHeader: true,
+              sortingField: "display_name",
+              minWidth: 210,
+              cell: (s) => (
+                <SpaceBetween size="xxs">
+                  <Link
+                    href="#"
+                    onFollow={(e) => { e.preventDefault(); onOpenSession(s.session_id); }}
+                  >
+                    {s.display_name}
+                  </Link>
+                  {justImported(s, now) && <Badge color="blue">Just imported</Badge>}
+                  {notesOf(s).map((n) => (
+                    <Status key={n.text} type={n.type}>{n.text}</Status>
+                  ))}
+                </SpaceBetween>
+              ),
+            },
+            {
+              id: "date",
+              header: "Date",
+              sortingComparator: byDate,
+              minWidth: 160,
+              cell: (s) => shortDate(s.started_at),
+            },
+            {
+              id: "duration",
+              header: "Length",
+              sortingField: "duration_s",
+              cell: (s) => formatDuration(s.duration_s),
+            },
+            { id: "client", header: "Client", sortingField: "client", cell: (s) => s.client || "-" },
+            { id: "project", header: "Project", sortingField: "project", cell: (s) => s.project || "-" },
+            {
+              id: "progress",
+              header: "Progress",
+              minWidth: 160,
+              sortingComparator: (a, b) =>
+                meetingProgress(a).text.localeCompare(meetingProgress(b).text),
+              cell: (s) => {
+                const p = meetingProgress(s);
+                return <Status type={p.type}>{p.text}</Status>;
+              },
+            },
+            {
+              id: "actions",
+              header: "Actions",
+              width: 80,
+              cell: (s) => (
+                <ButtonDropdown
+                  variant="inline-icon"
+                  expandToViewport
+                  ariaLabel={`Actions for ${s.display_name}`}
+                  items={[
+                    { id: "rename", text: "Rename", iconName: "edit" },
+                    { id: "delete", text: "Delete", iconName: "remove" },
+                  ]}
+                  onItemClick={({ detail }) =>
+                    (detail.id === "rename" ? setRenaming(s) : void remove(s))}
+                />
+              ),
+            },
+          ]}
+        />
+      </FolderCheck>
 
       {renaming && (
         <RenameDialog

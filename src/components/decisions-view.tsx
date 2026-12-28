@@ -64,7 +64,8 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
   const [saved, setSaved] = useState<Record<string, ItemStatusDoc>>({});
   const [status, setStatusFilter] = useState<SelectProps.Option>(ALL);
   const [client, setClientFilter] = useState<SelectProps.Option>(ALL_CLIENTS);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // A new object asks again, for the same decision too.
+  const [asked, setAsked] = useState<{ id: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,7 +92,7 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
   const rows = decisions.filter((d) =>
     (!status.value || d.status === status.value)
     && (!client.value || d.client === client.value));
-  const open = decisions.find((d) => rowId(d) === openId) ?? null;
+  const open = decisions.find((d) => rowId(d) === asked?.id) ?? null;
 
   const setStatus = async (d: Decision, next: DecisionStatus) => {
     const before = saved[d.sessionId]?.decisions?.[d.itemHash];
@@ -127,7 +128,7 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
         rowId={rowId}
         loading={found === null}
         empty="No decisions yet. They are read from each meeting when it is processed."
-        activeId={openId}
+        activeId={asked?.id}
         searchPlaceholder="Find a decision"
         searchText={(d) => [
           d.title, d.decided, d.rationale, d.alternatives, d.owner, d.impact,
@@ -165,7 +166,7 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
             cell: (d) => (
               <Link
                 href="#"
-                onFollow={(e) => { e.preventDefault(); setOpenId(rowId(d)); }}
+                onFollow={(e) => { e.preventDefault(); setAsked({ id: rowId(d) }); }}
               >
                 {d.title}
               </Link>
@@ -184,7 +185,7 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
         ]}
       />
       {open && (
-        <SidePanel title={open.title} onClose={() => setOpenId(null)}>
+        <SidePanel title={open.title} request={asked} onClose={() => setAsked(null)}>
           <SpaceBetween size="l">
             <FormField label="Status">
               <Select
