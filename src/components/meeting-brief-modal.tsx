@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import {
   api, type Meeting, type ReferencedDocument, type SessionSummary,
 } from "@/lib/api";
@@ -57,7 +58,7 @@ interface Props {
   allSessions: SessionSummary[];
   // Click-through to the source session for any inline `[id]` citation
   // Claude includes in the brief.
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
   // "Pin to record" hands off the resolved meeting + scope to the
   // recording form. Same effect as clicking Use on the tile.
   onUseForRecording: (meeting: Meeting, client: string, project: string) => void;
@@ -379,7 +380,7 @@ function BriefBody({
 }: {
   markdown: string;
   referenced: Array<{ session_id: string; display_name: string; started_at: string | null }>;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   // Build a quick lookup so the citation button can show the actual
   // meeting title in its tooltip.

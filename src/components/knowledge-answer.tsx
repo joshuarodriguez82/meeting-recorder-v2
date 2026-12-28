@@ -1,6 +1,7 @@
 "use client";
 
 import { Loader2, Sparkles, Square, Trash2 } from "lucide-react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { type QASource } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,7 +30,7 @@ export function AnswerThread({
   turns, onOpenSession, onStop, onClear,
 }: {
   turns: Turn[];
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
   onStop: () => void;
   onClear: () => void;
 }) {
@@ -86,7 +87,7 @@ function TurnView({
   turn, onOpenSession,
 }: {
   turn: Turn;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   return (
     <div className="space-y-3">
@@ -146,7 +147,7 @@ function AnswerWithCitations({
 }: {
   text: string;
   streaming: boolean;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   if (!text) {
     return (

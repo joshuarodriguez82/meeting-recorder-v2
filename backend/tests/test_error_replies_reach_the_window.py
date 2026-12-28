@@ -145,10 +145,16 @@ def test_the_window_puts_the_token_in_no_other_url():
     src = Path(__file__).resolve().parents[2] / "src"
     used = set()
     for file in [*src.rglob("*.tsx"), *src.rglob("*.ts")]:
-        for url in re.findall(
-                r"`\$\{\w+\}(/[^`]*?)\$\{(?:authQ|mediaAuthQuery)\}`",
-                file.read_text(encoding="utf-8")):
-            used.add(re.sub(r"\$\{[^}]+\}", "0", url))
+        text = file.read_text(encoding="utf-8")
+        built_here = re.findall(
+            r"`\$\{\w+\}(/[^`]*?)\$\{(?:authQ|mediaAuthQuery)\}`", text)
+        # The function from src/lib/use-media-url.ts adds the token.
+        built_there = re.findall(r"\bmediaUrl\(`(/[^`]*)`\)", text)
+        # Each call to it is one of those, so none goes unread.
+        assert len(built_there) == len(re.findall(r"\bmediaUrl\(", text)), file
+        used.update(re.sub(r"\$\{[^}]+\}", "0", url)
+                    for url in built_here + built_there)
+    assert {"/sessions/0/audio", "/sessions/0/screenshots/0"} <= used, used
     assert len(used) >= 4, used
     for url in used:
         assert server._TOKEN_IN_URL.fullmatch(url), url

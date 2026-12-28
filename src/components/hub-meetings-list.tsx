@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { api, type SessionSummary } from "@/lib/api";
 import { reasonOf } from "@/lib/hub-form";
 import type { HubMeetings } from "@/lib/hub-meetings";
@@ -20,7 +21,7 @@ const count = (n: number) => `${n} meeting${n === 1 ? "" : "s"}`;
 export function HubMeetingsList({ meetings, clients, onOpenSession, onChanged }: {
   meetings: HubMeetings;
   clients: string[];
-  onOpenSession?: (id: string, tab?: string) => void;
+  onOpenSession?: OpenMeeting;
   onChanged?: () => void;
 }) {
   const { noClient, unnamed } = meetings;

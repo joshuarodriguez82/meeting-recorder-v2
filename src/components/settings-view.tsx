@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { api, formatBytes, type ArchiveStatus, type McpClientState, type McpStatus, type SessionSummary, type Settings, type TemplateEntry, type CoPilotPromptEntry } from "@/lib/api";
 import { MCP_CLIENTS, mcpClient, mcpConfigSnippet } from "@/lib/mcp-config";
 import {
@@ -188,7 +189,7 @@ export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
   onSaved?: () => void;
   sessions?: SessionSummary[];
   clients?: string[];
-  onOpenSession?: (id: string, tab?: string) => void;
+  onOpenSession?: OpenMeeting;
 } = {}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [storage, setStorage] = useState<{

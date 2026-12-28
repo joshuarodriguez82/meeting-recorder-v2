@@ -218,3 +218,76 @@ a:has(> * > .nav-count) {
   line-height: 16px;
   text-align: center;
 }
+
+.keep-words * { word-break: normal !important; overflow-wrap: anywhere; }
+
+/* A meeting's details. */
+.prose-text { overflow-wrap: anywhere; }
+.prose-text > * + * { margin-block-start: 8px; }
+.prose-text ul, .plain-list {
+  margin: 0;
+  padding-inline-start: 20px;
+  list-style: disc;
+}
+.prose-text li, .plain-list li { margin-block: 4px; }
+.prose-text li.check { list-style: none; margin-inline-start: -20px; }
+.prose-table { overflow-x: auto; }
+.prose-table table { border-collapse: collapse; }
+.prose-table :is(th, td) {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: start;
+  vertical-align: top;
+}
+.transcript > div {
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  /* An hour is a thousand lines: only what is on screen is drawn. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 52px;
+}
+.paths code { overflow-wrap: anywhere; }
+.player { inline-size: 100%; }
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows > li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--border);
+}
+.rows > li > div { flex: 1; min-inline-size: 0; }
+.inline-edit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.thumbs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+.thumb {
+  display: block;
+  inline-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.thumb img { inline-size: 100%; }
+.zoomed { display: flex; justify-content: center; }
+.zoomed img { max-block-size: 70vh; object-fit: contain; }
+
+/* While files are dragged over the window. */
+.drop-here {
+  position: fixed;
+  inset: 0;
+  z-index: 6000;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--background) 80%, transparent);
+}
+.drop-here > div {
+  padding: 32px 48px;
+  border: 2px dashed var(--primary);
+  border-radius: 16px;
+  text-align: center;
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { api, type HubConnection, type HubProgress, type SessionSummary } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import { hubFormChanged, reasonOf } from "@/lib/hub-form";
@@ -44,7 +45,7 @@ export function HubConnectionCard({
   // Every meeting, to say which are not on the hub or not complete.
   sessions?: SessionSummary[];
   clients?: string[];
-  onOpenSession?: (id: string, tab?: string) => void;
+  onOpenSession?: OpenMeeting;
   onSessionsChanged?: () => void;
 } = {}) {
   const [conn, setConn] = useState<HubConnection | null>(null);

@@ -40,7 +40,6 @@ export interface DataTableProps<T> {
   empty: string;
   /** The row whose details are open. */
   activeId?: string | null;
-  onOpen?: (item: T) => void;
 }
 
 /**
@@ -50,7 +49,7 @@ export interface DataTableProps<T> {
 export function DataTable<T>({
   id, title, description, noun, items, total = items.length, rowId, columns,
   defaultSort, searchText, searchPlaceholder, filters, filterKey = "",
-  onClearFilters, actions, loading = false, empty, activeId, onOpen,
+  onClearFilters, actions, loading = false, empty, activeId,
 }: DataTableProps<T>) {
   // Views mount after start-up, never at build time, so storage is there.
   const [pageSize, setPageSize] = useState(() => loadPageSize(id));
@@ -90,7 +89,6 @@ export function DataTable<T>({
       loading={loading}
       loadingText={`Loading ${noun[1]}`}
       selectedItems={page.filter((i) => rowId(i) === activeId)}
-      onRowClick={onOpen ? ({ detail }) => onOpen(detail.item) : undefined}
       header={(
         <Header
           variant="h1"

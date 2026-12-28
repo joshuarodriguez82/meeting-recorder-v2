@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import {
   api, computeItemHash, type ItemStatusDoc, type OwnerAlias,
   type SessionSummary,
@@ -107,7 +108,7 @@ function parseRaw(text: string): ParsedRaw[] {
 
 interface Props {
   sessions: SessionSummary[];
-  onOpenSession: (id: string, tab?: string) => void;
+  onOpenSession: OpenMeeting;
 }
 
 export function FollowUpsView({ sessions, onOpenSession }: Props) {
@@ -500,7 +501,7 @@ function FollowUpGroups({
   items, onOpenSession, onToggle,
 }: {
   items: ActionItem[];
-  onOpenSession: (id: string, tab?: string) => void;
+  onOpenSession: OpenMeeting;
   onToggle: (item: ActionItem) => void;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});

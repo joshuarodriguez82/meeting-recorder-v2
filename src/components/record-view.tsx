@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { api, openExternal, openSystemSettings, type AudioDevice, type AudioSyncRisk, type Meeting, type MicProbe, type RecordingStatus, type SessionFull, type SessionSummary } from "@/lib/api";
 import { captureWarningTitle } from "@/lib/capture-warning";
 import { reselectByName } from "@/lib/audio-devices";
@@ -65,7 +66,7 @@ import { LiveNotesDrawer } from "./live-notes-drawer";
 
 interface Props {
   onSessionsChanged: () => void;
-  onOpenSession: (id: string, tab?: string) => void;
+  onOpenSession: OpenMeeting;
   meetings: Meeting[];
   meetingsLoading: boolean;
   // Pass `silent=true` for background refreshes (focus-triggered, etc.)
@@ -189,7 +190,7 @@ export function RecordView({
   const [screenshotDirCopied, setScreenshotDirCopied] = useState(false);
   // Resolved backend origin + auth suffix for the thumbnail/zoom <img>
   // src — same mechanism the audio player and session Screenshots tab
-  // use (session-detail-dialog.tsx): getBaseUrl() for the dynamic port,
+  // use (meeting-panel.tsx): getBaseUrl() for the dynamic port,
   // authQuery() because an <img> src can't carry an Authorization header.
   const [mediaBaseUrl, setMediaBaseUrl] = useState("");
   const [mediaAuthQuery, setMediaAuthQuery] = useState("");
@@ -752,7 +753,7 @@ export function RecordView({
   };
 
   // Same copy-to-clipboard fallback used elsewhere in the app
-  // (session-detail-dialog.tsx's CopyButton) — navigator.clipboard
+  // (meeting-panel.tsx's CopyButton) — navigator.clipboard
   // requires a secure context, which an older WebView may not have.
   const copyScreenshotDir = async () => {
     if (!screenshotDirPath) return;
@@ -2618,7 +2619,8 @@ export function RecordView({
         onOpenChange={(open) => { if (!open) setBriefMeeting(null); }}
         meeting={briefMeeting}
         allSessions={allSessions}
-        onOpenSession={(id) => onOpenSession(id)}
+        // Its details open beside the page, which this window covers.
+        onOpenSession={(id) => { setBriefMeeting(null); onOpenSession(id); }}
         recording={recording}
         onUseForRecording={(m, c, p) => {
           // Mirror the behaviour of pickMeeting() but skip the auto-tag

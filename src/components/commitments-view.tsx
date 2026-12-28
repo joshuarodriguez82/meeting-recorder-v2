@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { api, type Commitment, type SessionSummary } from "@/lib/api";
 import { toast } from "@/lib/notify";
 import { Card, CardContent } from "@/components/ui/card";
@@ -35,7 +36,7 @@ import {
 interface Props {
   // Open the source session in the detail dialog so the user can
   // verify the verbatim quote against the audio + full transcript.
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }
 
 type StatusFilter = "active" | "all" | "delivered" | "dismissed";
@@ -318,7 +319,7 @@ function CommitmentDetail({
   onMarkDelivered: () => void;
   onDismiss: () => void;
   onReopen: () => void;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   const c = commitment;
   const due = c.due_date_iso ? new Date(c.due_date_iso) : null;

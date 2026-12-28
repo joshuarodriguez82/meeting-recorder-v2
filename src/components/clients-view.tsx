@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, useEffect, useCallback } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import {
   api, formatDuration,
   type SessionSummary, type ClientExportStatus, type ClientKnowledgeStatus,
@@ -24,7 +25,7 @@ import {
 interface Props {
   sessions: SessionSummary[];
   onReload: () => void;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }
 
 export function ClientsView({ sessions, onReload, onOpenSession }: Props) {
@@ -791,7 +792,7 @@ function DrillDownCard({
   kind: "actions" | "decisions";
   sessions: SessionSummary[];
   onClose: () => void;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   // Group by meeting, skipping any meeting that contributes zero items —
   // scoped to the sessions already filtered by the active project chip.

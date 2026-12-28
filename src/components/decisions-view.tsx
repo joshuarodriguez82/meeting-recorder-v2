@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import Badge, { type BadgeProps } from "@cloudscape-design/components/badge";
 import Button from "@cloudscape-design/components/button";
 import FormField from "@cloudscape-design/components/form-field";
@@ -55,7 +56,7 @@ async function readDecisions(sessions: SessionSummary[]): Promise<Decision[]> {
 
 interface Props {
   sessions: SessionSummary[];
-  onOpenSession: (id: string, tab?: string) => void;
+  onOpenSession: OpenMeeting;
 }
 
 export function DecisionsView({ sessions, onOpenSession }: Props) {
@@ -127,7 +128,6 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
         loading={found === null}
         empty="No decisions yet. They are read from each meeting when it is processed."
         activeId={openId}
-        onOpen={(d) => setOpenId(rowId(d))}
         searchPlaceholder="Find a decision"
         searchText={(d) => [
           d.title, d.decided, d.rationale, d.alternatives, d.owner, d.impact,

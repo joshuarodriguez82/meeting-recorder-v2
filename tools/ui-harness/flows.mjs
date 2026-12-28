@@ -105,6 +105,13 @@ async function open(page) {
 }
 const goTo = (page, view) => navigation(page).getByText(view, { exact: true }).first().click();
 
+async function openMeeting(page, name) {
+  await open(page);
+  await goTo(page, 'Sessions');
+  await page.getByRole('link', { name }).click();
+  await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+}
+
 function assert(ok, message) { if (!ok) throw new Error(message); }
 
 const CHECKS = {
@@ -164,6 +171,213 @@ const CHECKS = {
     await visible(page, /The team agreed the pilot scope/);
     await page.getByRole('tab', { name: /transcript/i }).click();
     await visible(page, /Who owns the call flow export/);
+  },
+
+  async 'meeting: edits are kept while something else is shown, asked about, and saved alone'(page) {
+    const saves = await catchCalls(page, 'PATCH', '/sessions/*', { ok: true });
+    await openMeeting(page, 'Acme design workshop');
+    await page.getByRole('tab', { name: 'Notes' }).click();
+    await page.getByLabel('Your notes').fill('Legal needs it by Friday');
+    await page.getByRole('tab', { name: 'Summary' }).click();
+    await visible(page, /changes that are not saved/);
+    let asked = 0;
+    let answer = false;
+    page.on('dialog', (d) => { asked += 1; return answer ? d.accept() : d.dismiss(); });
+    await page.getByRole('link', { name: 'Globex weekly status' }).click();
+    await goTo(page, 'Clients');
+    assert(asked === 2, `asked ${asked} times before leaving`);
+    await visible(page, /changes that are not saved/);
+    await page.getByRole('tab', { name: 'Notes' }).click();
+    assert(await page.getByLabel('Your notes').inputValue() === 'Legal needs it by Friday', 'the note was lost');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await visible(page, 'Saved');
+    assert(JSON.stringify(saves) === '[{"notes":"Legal needs it by Friday"}]', `sent ${JSON.stringify(saves)}`);
+    await page.getByLabel('Your notes').fill('Something else');
+    answer = true;
+    await page.getByRole('link', { name: 'Globex weekly status' }).click();
+    await page.getByRole('heading', { name: 'Globex weekly status' }).waitFor({ state: 'visible' });
+    await page.getByRole('tab', { name: 'Notes' }).click();
+    assert(await page.getByLabel('Your notes').inputValue() === '', 'one meeting shows the note of another');
+  },
+
+  async 'meeting: processing one that waits shows its transcript, and is not started twice'(page) {
+    let finish;
+    const runs = [];
+    await page.route(`${API}/sessions/*/process`, async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      runs.push(route.request().url());
+      await new Promise((resolve) => { finish = resolve; });
+      return route.fulfill({
+        status: 200, json: { ok: true },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await openMeeting(page, 'Umbrella migration planning');
+    assert(await page.getByRole('tab', { name: 'Summary' }).getAttribute('aria-disabled') === 'true',
+      'a summary that is not there can be opened');
+    await page.getByRole('button', { name: 'Process', exact: true }).click();
+    await page.getByRole('link', { name: 'Acme design workshop' }).click();
+    await page.getByRole('heading', { name: 'Acme design workshop' }).waitFor({ state: 'visible' });
+    await page.getByRole('link', { name: 'Umbrella migration planning' }).click();
+    await page.getByRole('heading', { name: 'Umbrella migration planning' }).waitFor({ state: 'visible' });
+    await visible(page, 'Working');
+    await page.getByRole('button', { name: 'Process', exact: true }).click({ force: true });
+    finish();
+    await visible(page, 'Transcript and speakers are ready');
+    assert(runs.length === 1, `processing was started ${runs.length} times`);
+  },
+
+  async 'meeting: why the audio is not there is said, and nothing can be started'(page) {
+    let over = {};
+    await page.route(`${API}/sessions/*`, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const reply = await route.fetch();
+      return route.fulfill({ response: reply, json: { ...await reply.json(), ...over } });
+    });
+    over = {
+      finalize_status: 'finalizing', finalize_aec_requested: false,
+      finalize_started_at: new Date(Date.now() - 5000).toISOString(),
+    };
+    await openMeeting(page, 'Acme design workshop');
+    await visible(page, /Saving the audio.*few seconds/);
+    assert(!await page.locator('audio').count(), 'a player is shown for audio that is not saved yet');
+    assert(await page.getByRole('button', { name: 'Process again' }).getAttribute('aria-disabled') === 'true',
+      'processing can be started before the audio is saved');
+    over = { finalize_status: null, capture_warning: 'Only your microphone was captured.' };
+    await visible(page, 'The recording is saved and ready to process', 9000);
+    await visible(page, 'Only your microphone was captured.');
+    await page.locator('audio').waitFor({ state: 'visible' });
+  },
+
+  async 'meeting: a speaker is renamed, and two are merged into one'(page) {
+    const names = await catchCalls(page, 'PATCH', '/sessions/*/speakers/*', {
+      ok: true, speaker: {}, profile_action: 'skipped', profile_skip_reason: 'Too little speech.',
+    });
+    const merges = await catchCalls(page, 'POST', '/sessions/*/speakers/merge', {
+      ok: true, speaker: {}, speakers: {},
+      merge: { into: 'SPEAKER_00', absorbed: ['SPEAKER_01'], segments_moved: 1, display_name: 'Jane Doe' },
+    });
+    await openMeeting(page, 'Acme design workshop');
+    await page.getByText('Name them').click();
+    await page.getByRole('button', { name: 'Rename SPEAKER_02' }).click();
+    await page.getByLabel('New name for SPEAKER_02').fill('Sam Poe');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Rename SPEAKER_02' }).click();
+    await page.getByLabel('New name for SPEAKER_02').fill('Sam Poe');
+    await page.keyboard.press('Enter');
+    await visible(page, 'Too little speech.');
+    assert(names.length === 1 && names[0].display_name === 'Sam Poe', `sent ${JSON.stringify(names)}`);
+    await page.getByLabel('Select Jane Doe for merging').check();
+    assert(await page.getByRole('button', { name: 'Merge into one person' }).isDisabled(), 'one can be merged alone');
+    await page.getByLabel('Select John Roe for merging').check();
+    await page.getByRole('button', { name: 'Merge into one person' }).click();
+    await visible(page, 'Merged into Jane Doe');
+    await page.getByLabel('Select John Roe for merging').waitFor({ state: 'detached' });
+    assert(merges[0].speaker_ids.join() === 'SPEAKER_00,SPEAKER_01', `sent ${JSON.stringify(merges)}`);
+  },
+
+  async 'meeting: follow-up emails that are only links stay until opened, and are never called drafts'(page) {
+    await catchCalls(page, 'POST', '/sessions/*/follow_up_drafts*', {
+      ok: true, drafts_created: 0, state: 'ok', source: 'commitments', message: 'Nothing is in a mailbox yet.',
+      owners: 1, addressed: 0, unaddressed: 1, unverified: 0, location: '', account: '', artifact: 'compose_link',
+      compose_links: [{
+        owner: 'Jane', display_name: 'Jane Doe', address: '', subject: 'Follow-up', body: 'Hello',
+        url: 'https://example.com/compose', truncated: false, addressed: false,
+      }],
+    });
+    await openMeeting(page, 'Acme design workshop');
+    await page.getByRole('button', { name: 'Draft follow-up emails' }).click();
+    await visible(page, '1 follow-up email ready to open, 1 needs a recipient');
+    await visible(page, /opens with an empty To/);
+    await page.getByRole('tab', { name: 'Summary' }).click();
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    await visible(page, 'Nothing is in a mailbox yet.');
+  },
+
+  async 'meeting: opened from a decision it shows that tab, and closing goes back to the decision'(page) {
+    await open(page);
+    await goTo(page, 'Decisions');
+    await page.locator('table tbody a').first().click();
+    await page.getByRole('button', { name: 'Open meeting' }).click();
+    await page.getByRole('tab', { name: 'Decisions', selected: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /close/i }).last().click();
+    await visible(page, 'Alternatives considered');
+  },
+
+  async 'sessions: a meeting is renamed and deleted from its row'(page) {
+    const names = await catchCalls(page, 'PATCH', '/sessions/*', { ok: true });
+    const gone = await catchCalls(page, 'DELETE', '/sessions/*', { ok: true });
+    let asked = '';
+    page.on('dialog', (d) => { asked = d.message(); return d.accept(); });
+    await openMeeting(page, 'Acme design workshop');
+    const menu = page.getByRole('button', { name: 'Actions for Acme design workshop' });
+    await menu.click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const box = page.getByRole('dialog').getByLabel('Meeting name');
+    await box.fill('Acme design review');
+    await page.keyboard.press('Enter');
+    await visible(page, 'Renamed');
+    assert(names[0]?.display_name === 'Acme design review', `sent ${JSON.stringify(names)}`);
+    await menu.click();
+    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await visible(page, 'Meeting deleted');
+    assert(/Acme design workshop/.test(asked) && gone.length === 1, 'deleted without asking');
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'detached' });
+  },
+
+  async 'sessions: a meeting with a problem says so, and can be found'(page) {
+    await changeReply(page, '/sessions', (all) => all.map((s) => ({
+      ...s,
+      ...(s.display_name === 'Hooli executive readout'
+        ? { capture_warning: 'Only your microphone was captured.' } : {}),
+      ...(s.display_name === 'Initech discovery call' ? { has_summary: false } : {}),
+    })));
+    await open(page);
+    await goTo(page, 'Sessions');
+    await visible(page, 'Only your microphone was captured.');
+    await visible(page, 'No summary');
+    await page.getByRole('button', { name: /every meeting/i }).click();
+    await page.getByRole('option', { name: 'With a problem' }).click();
+    await visible(page, '(2/64)');
+  },
+
+  async 'sessions: the folders are explained when the list is short'(page) {
+    await changeReply(page, '/sessions/diagnostics', (d) => ({ ...d, total: d.total + 10, skipped: 10 }));
+    await open(page);
+    await goTo(page, 'Sessions');
+    await visible(page, /74 files in 1 folder, 64 shown/);
+  },
+
+  async 'sessions: importing sends each file and keeps what failed'(page) {
+    const sent = [];
+    await page.route(`${API}/sessions/import`, (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const body = route.request().postDataJSON();
+      sent.push(body);
+      const headers = { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' };
+      return body.file_path
+        ? route.fulfill({ status: 200, headers, json: { ok: true, session_id: 'new1', notes: [] } })
+        : route.fulfill({ status: 400, headers, json: { detail: 'That transcript is empty.' } });
+    });
+    await catchCalls(page, 'POST', '/clients/**', { ok: true });
+    await catchCalls(page, 'PUT', '/clients/**', { ok: true });
+    await open(page);
+    await goTo(page, 'Sessions');
+    await page.getByRole('button', { name: 'Import', exact: true }).click();
+    const path = page.getByLabel('File path');
+    for (const file of ['/tmp/Weekly sync.mp4', '/tmp/Weekly sync.vtt', '/tmp/Alone.vtt', '/tmp/notes.exe']) {
+      await path.fill(file);
+      await path.press('Enter');
+    }
+    await visible(page, "Can't import notes.exe");
+    await page.getByRole('dialog').getByLabel('Client').fill('Zorg');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Import 2 meetings' }).click();
+    await visible(page, /That transcript is empty/);
+    assert(sent.length === 2 && sent[0].transcript_path === '/tmp/Weekly sync.vtt' && sent[0].client === 'Zorg',
+      `sent ${JSON.stringify(sent)}`);
+    await page.getByRole('button', { name: 'Import', exact: true }).last().waitFor({ state: 'visible' });
+    assert(await page.getByRole('dialog').getByLabel('Meeting name').count() === 1, 'what failed was not kept');
   },
 
   async 'recording: stop is in reach on every view and stops once'(page) {
@@ -260,7 +474,7 @@ const CHECKS = {
     await changeReply(page, '/recording/status', (s) => status(s));
     await open(page);
     await goTo(page, 'Sessions');
-    await page.getByRole('button', { name: 'Import Recording' }).click();
+    await page.getByRole('button', { name: 'Import', exact: true }).click();
     await page.getByRole('dialog').waitFor({ state: 'visible' });
     status = recording({
       capture_warning: 'System audio is not being captured.',

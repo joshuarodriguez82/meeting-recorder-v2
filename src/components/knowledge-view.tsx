@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { api, type SessionFull, type SessionSummary } from "@/lib/api";
 import { toast } from "@/lib/notify";
 import { Loader2, Sparkles, Square } from "lucide-react";
@@ -58,7 +59,7 @@ function looksLikeQuestion(q: string): boolean {
 export function KnowledgeView({
   onOpenSession,
 }: {
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<Mode>("keyword");

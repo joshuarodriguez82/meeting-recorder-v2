@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle, FileText, Loader2, ScrollText } from "lucide-react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { Card, CardContent } from "@/components/ui/card";
 
 // Result rendering for the Knowledge Base view. Split out of
@@ -71,7 +72,7 @@ export function ResultList({
   mode: "keyword" | "semantic";
   query: string;
   deepScan: boolean;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
   onRetry: () => void;
   onDeepScan: () => void;
 }) {

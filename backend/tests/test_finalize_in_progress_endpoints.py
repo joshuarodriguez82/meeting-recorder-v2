@@ -403,34 +403,5 @@ def test_a_session_written_before_the_field_existed_falls_back(monkeypatch):
     assert "echo cancellation" in detail.lower()
 
 
-def test_the_sessions_banner_gates_its_aec_claim():
-    """The UI banner — the thing the user actually saw — must not name
-    echo cancellation unconditionally.
-
-    This is a SOURCE-LEVEL guard, and it exists because the project has
-    no frontend test harness. The reported bug lived entirely in
-    sessions-view.tsx: the backend message was already conditional, so
-    every Python test above passes against the broken build. Without
-    this, the one defect that was actually reported would be the one
-    thing left uncovered.
-
-    Crude on purpose — it asserts the claim sits inside a branch on
-    `finalize_aec_requested` rather than trying to render React. Same
-    pattern as the extension suite's check that a registered content
-    script file exists: a cheap guard beats an untested behaviour that
-    a future edit can silently revert.
-    """
-    from pathlib import Path
-    repo = Path(__file__).resolve().parents[2]
-    src = (repo / "src" / "components" / "sessions-view.tsx").read_text(
-        encoding="utf-8")
-
-    idx = src.find("echo cancellation can take several minutes")
-    assert idx != -1, "banner text moved — update this guard"
-    # The claim must be the true arm of a finalize_aec_requested check,
-    # not free-standing text.
-    window = src[max(0, idx - 400):idx]
-    assert "finalize_aec_requested" in window, (
-        "the Sessions finalize banner names echo cancellation without "
-        "checking whether it is actually running — the 2026-08-20 "
-        "field report")
+# That the window names echo cancellation only when it runs is tested
+# where the words are: src/lib/meeting-state.test.ts.

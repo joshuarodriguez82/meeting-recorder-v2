@@ -9,6 +9,8 @@ import Header from "@cloudscape-design/components/header";
 import { I18nProvider } from "@cloudscape-design/components/i18n";
 import messages from "@cloudscape-design/components/i18n/messages/all.en";
 import { api, openExternal, type Meeting, type SessionSummary } from "@/lib/api";
+import { confirmDialog } from "@/lib/confirm";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { nativeNotify } from "@/lib/native-notify";
 import { navView, resolveNav } from "@/lib/nav";
 import { toast } from "@/lib/notify";
@@ -38,7 +40,7 @@ import { PrepBriefView } from "@/components/prep-brief-view";
 import { CommitmentsView } from "@/components/commitments-view";
 import { UsageGuideView } from "@/components/usage-guide-view";
 import { CalendarMonitor } from "@/components/calendar-monitor";
-import { SessionDetailDialog } from "@/components/session-detail-dialog";
+import { MeetingPanel, type MeetingRequest } from "@/components/meeting/meeting-panel";
 import { useUnprocessedSessions } from "@/lib/useUnprocessedSessions";
 import { ViewErrorBoundary } from "@/components/view-error-boundary";
 
@@ -46,7 +48,7 @@ import { ViewErrorBoundary } from "@/components/view-error-boundary";
 const NAV_COLLAPSED_KEY = "navCollapsed";
 
 /** Views that draw their own page title, as their screen needs it. */
-const OWN_HEADER = new Set<string>(["decisions"]);
+const OWN_HEADER = new Set<string>(["decisions", "sessions"]);
 
 export default function Home() {
   const [backendReady, setBackendReady] = useState(false);
@@ -103,9 +105,10 @@ export default function Home() {
   const [clientConfigs, setClientConfigs] = useState<Record<string, { export_folder: string; display_name?: string }>>({});
   const [storage, setStorage] = useState<StorageUse | null>(null);
   const [notifyMinutes, setNotifyMinutes] = useState(0);
-  const [detailSessionId, setDetailSessionId] = useState<string | null>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
-  const [detailInitialTab, setDetailInitialTab] = useState("overview");
+  // The meeting whose details are open beside the page.
+  const [details, setDetails] = useState<MeetingRequest | null>(null);
+  const unsaved = useRef(false);
+  const noteUnsaved = useCallback((is: boolean) => { unsaved.current = is; }, []);
 
   // Calendar state lives here (not in RecordView) so switching nav and
   // coming back doesn't drop the already-loaded meetings. RecordView
@@ -114,10 +117,21 @@ export default function Home() {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [meetingsLoading, setMeetingsLoading] = useState(false);
 
-  const openSession = (id: string, tab: string = "overview") => {
-    setDetailSessionId(id);
-    setDetailInitialTab(tab);
-    setDetailOpen(true);
+  /** Whether the open meeting may go: what was typed there goes too. */
+  const mayLeave = async () => !unsaved.current || confirmDialog(
+    "This meeting has changes that are not saved. Leave without saving them?",
+    { title: "Changes not saved" });
+  const openSession: OpenMeeting = async (id, tab = "overview") => {
+    if (id === details?.id || await mayLeave()) setDetails({ id, tab });
+  };
+  const closeDetails = async () => { if (await mayLeave()) setDetails(null); };
+  /** Go to another view from the menu. A meeting's details stay behind. */
+  const navigate = async (id: string) => {
+    if (id !== nav && details) {
+      if (!(await mayLeave())) return;
+      setDetails(null);
+    }
+    setNav(id);
   };
 
   const existingClients = (() => {
@@ -604,7 +618,15 @@ export default function Home() {
       )}
       {nav === "sessions" && (
         <ViewErrorBoundary viewName="Sessions">
-          <SessionsView sessions={sessions} onReload={reloadSessions} onOpenSession={openSession} />
+          <SessionsView
+            sessions={sessions}
+            clients={existingClients}
+            projectsByClient={projectsByClient}
+            openId={details?.id ?? null}
+            onReload={reloadSessions}
+            onOpenSession={openSession}
+            onDeleted={(id) => { if (details?.id === id) setDetails(null); }}
+          />
         </ViewErrorBoundary>
       )}
       {nav === "follow-ups" && (
@@ -701,7 +723,7 @@ export default function Home() {
               ? <ActivityStatus activity={activity} compact={navCollapsed} /> : null}
             storage={storage}
             version={appVersion}
-            onNavigate={setNav}
+            onNavigate={(id) => void navigate(id)}
           />
         )}
         drawers={[{
@@ -727,27 +749,31 @@ export default function Home() {
           drawers: "Panels",
         }}
         contentType={OWN_HEADER.has(nav) ? "table" : "default"}
-        content={sidePanel.connect(OWN_HEADER.has(nav) ? content : (
-          <ContentLayout
-            header={(
-              <Header variant="h1" description={current?.description}>
-                {current?.label}
-              </Header>
+        content={sidePanel.connect(
+          <>
+            {OWN_HEADER.has(nav) ? content : (
+              <ContentLayout
+                header={(
+                  <Header variant="h1" description={current?.description}>
+                    {current?.label}
+                  </Header>
+                )}
+              >
+                {content}
+              </ContentLayout>
             )}
-          >
-            {content}
-          </ContentLayout>
-        ))}
-      />
-
-      <SessionDetailDialog
-        sessionId={detailSessionId}
-        open={detailOpen}
-        onOpenChange={(o) => { setDetailOpen(o); if (!o) setDetailSessionId(null); }}
-        onChanged={reloadSessions}
-        initialTab={detailInitialTab}
-        existingClients={existingClients}
-        projectsByClient={projectsByClient}
+            {details && (
+              <MeetingPanel
+                request={details}
+                onClose={() => void closeDetails()}
+                onChanged={reloadSessions}
+                onUnsaved={noteUnsaved}
+                clients={existingClients}
+                projectsByClient={projectsByClient}
+              />
+            )}
+          </>,
+        )}
       />
 
       <OnboardingTour

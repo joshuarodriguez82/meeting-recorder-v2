@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import {
   api, formatDuration, type InsightsSummary, type InsightsRow,
   type StaleCommitment, type OpenDecision, type OpenActionItem,
@@ -21,7 +22,7 @@ import {
 } from "lucide-react";
 
 interface Props {
-  onOpenSession: (id: string, tab?: string) => void;
+  onOpenSession: OpenMeeting;
   existingClients: string[];
 }
 
@@ -218,7 +219,7 @@ function TopicDrillDownDialog({
   open: boolean;
   topic: { client: string; phrase: string } | null;
   onOpenChange: (v: boolean) => void;
-  onOpenSession: (id: string) => void;
+  onOpenSession: OpenMeeting;
 }) {
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -443,7 +444,7 @@ function SectionHeader({ label, count }: { label: string; count: number }) {
 
 function StaleCommitmentsBlock({
   rows, onOpenSession,
-}: { rows: StaleCommitment[]; onOpenSession: (id: string, tab?: string) => void }) {
+}: { rows: StaleCommitment[]; onOpenSession: OpenMeeting }) {
   return (
     <div>
       <SectionHeader label="Stale commitments (overdue or >30 days)" count={rows.length} />
@@ -490,7 +491,7 @@ function StaleCommitmentsBlock({
 
 function OpenDecisionsBlock({
   rows, onOpenSession,
-}: { rows: OpenDecision[]; onOpenSession: (id: string, tab?: string) => void }) {
+}: { rows: OpenDecision[]; onOpenSession: OpenMeeting }) {
   return (
     <div>
       <SectionHeader label="Decisions un-implemented (>30 days)" count={rows.length} />
@@ -530,7 +531,7 @@ function OpenDecisionsBlock({
 
 function UncheckedActionsBlock({
   rows, onOpenSession,
-}: { rows: OpenActionItem[]; onOpenSession: (id: string, tab?: string) => void }) {
+}: { rows: OpenActionItem[]; onOpenSession: OpenMeeting }) {
   return (
     <div>
       <SectionHeader label="Unchecked follow-ups (>30 days)" count={rows.length} />
