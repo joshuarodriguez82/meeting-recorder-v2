@@ -702,7 +702,8 @@ def _fit_record(args: Dict[str, Any], tasks: bool) -> Dict[str, Any]:
     refuses a longer one whole. With ``tasks`` the action items are hub
     tasks too, with their whole text, so they are shortened first. Then
     the end of the summary goes, and where that is not enough, every entry
-    is shortened, no more than it takes."""
+    is shortened, in coarse steps: finer ones would drop summary lines to
+    save a few characters of a decision."""
     if _record_bytes(args) <= _MAX_RECORD_BYTES:
         return args
     if tasks:

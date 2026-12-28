@@ -226,6 +226,9 @@ that step:
    the app and zip it again:
    ```sh
    APP="src-tauri/target/release/bundle/macos/Meeting Recorder.app"
+   npx tauri build --bundles app
+   ./scripts/macos-postbuild.sh     # changes Info.plist, so before signing
+   ./scripts/macos-sign.sh "$APP"
    ditto -c -k --keepParent "$APP" MeetingRecorder.zip
    xcrun notarytool submit MeetingRecorder.zip \
      --apple-id YOUR_APPLE_ID --team-id TEAMID --password APP_SPECIFIC_PASSWORD \

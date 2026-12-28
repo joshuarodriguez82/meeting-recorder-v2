@@ -45,9 +45,10 @@ const SECTIONS: Section[] = [
           Meeting Recorder captures meetings, transcribes them with Whisper (on your machine),
           identifies speakers with Pyannote (on your machine), and sends the transcript to an
           LLM (Claude by default, but also OpenRouter / Ollama / any OpenAI-compatible endpoint)
-          to extract summaries, action items, requirements, and decisions. All audio and
-          transcripts stay local — only the LLM call leaves your machine, and with Ollama even
-          that stays local.
+          to extract summaries, action items, requirements, and decisions. Audio is sent to no
+          online service. Transcript text goes to the AI provider you choose, or nowhere with a
+          local one such as Ollama. Results also go to the Context Hub, Session Archive, Cloud
+          Mirror or a client&apos;s folder if you set one up.
         </p>
 
         <p className="font-medium mt-4">First-run setup:</p>
@@ -560,11 +561,9 @@ const SECTIONS: Section[] = [
           </div>
         </div>
         <Tip>
-          <strong>State survives sync.</strong> All three state sidecars
-          (<code>*.item_status.json</code> and <code>*.commitments.json</code>) live in the
-          recordings folder, so when you point the recordings folder at OneDrive / iCloud,
-          your &quot;Mike still owes me the SOW&quot; tracking and your &quot;item X done&quot;
-          checkboxes follow you across devices automatically. See Sync Across Devices.
+          <strong>State survives sync.</strong> With a <strong>Session Archive</strong> set,
+          what you marked as done and who still owes what travel with each meeting to your other
+          computers. See Sync Across Devices.
         </Tip>
         <Tip>
           <strong>Status updates don&apos;t trigger re-processing.</strong> Marking a follow-up
@@ -1089,10 +1088,9 @@ const SECTIONS: Section[] = [
         <p className="mt-4 font-medium">Designated Folder (per client auto-export):</p>
         <p>
           Each client has a <strong>Designated Folder</strong> card. Click <strong>Browse…</strong>
-          to pick a folder (opens a native Windows folder picker), or paste a path. Once set,
-          every session tagged to that client auto-copies its artifacts there after processing:
-          WAV (on stop or import), transcript, summary, action items, decisions, and requirements.
-          No more manually shuffling files into client folders.
+          to pick a folder, or paste a path. Once set, every session tagged to that client
+          auto-copies its results there after processing: transcript, summary, action items,
+          decisions, and requirements. The audio is not copied.
         </p>
         <Tip>
           The copy happens in the background — failures are logged but never block the main
@@ -1181,9 +1179,10 @@ const SECTIONS: Section[] = [
             app open until then.</li>
         </ol>
         <ul className="list-disc pl-5 space-y-1">
-          <li><strong>Sent:</strong> summary, decisions, open questions, open action items and
-            the names of who was there. Never the transcript, audio or email addresses. The end
-            of a very long summary may be left out there; it stays whole in the app.</li>
+          <li><strong>Sent:</strong> title, times, summary, decisions, open questions, open
+            action items and the names of who was there. Never the transcript, the audio or an
+            attendee&apos;s email address, unless one is written in the summary. The end of a very
+            long summary may be left out there; it stays whole in the app.</li>
           <li><strong>Each client gets its own hub project.</strong> A meeting without a client
             is not sent.</li>
           <li><strong>Changes follow.</strong> Name a speaker or process a meeting again, and
@@ -1358,9 +1357,10 @@ const SECTIONS: Section[] = [
           Every computer records to a folder on its own disk, and a{" "}
           <strong>Session Archive</strong> keeps the libraries the same. It is a folder your
           cloud client (iCloud Drive, OneDrive, Google Drive, Dropbox) already syncs. After
-          each processed meeting the app copies the transcript, summary, action items,
-          decisions and requirements there, and reads back what the other computer put in.
-          Your client names and summary templates travel too. Audio is never copied.
+          each processed meeting the app copies all it has of the meeting there except the
+          audio: transcript, notes, attendees, results, the search index and what you marked as
+          done. It reads back what the other computer put in. Your client names and summary
+          templates travel too.
         </p>
         <Warn>
           <strong>Don&apos;t put the Recordings Folder itself in a cloud folder.</strong>{" "}
@@ -1462,10 +1462,9 @@ const SECTIONS: Section[] = [
           Transcripts / summaries / action items / decisions / requirements are <strong>never</strong> deleted.
         </Tip>
         <Tip>
-          <strong>Retention also sweeps the WAV copies in client Designated Folders.</strong>
-          When a recording is processed and exported to <code>C:\Users\...\Clients\Acme</code>,
-          both the original under <code>recordings\</code> and the copy in the client folder age
-          out on the same schedule. Text exports (transcript, summary, action items) stay behind
+          <strong>Retention also sweeps old audio copies in client Designated Folders.</strong>
+          Earlier versions copied the audio there; those copies age out on the same schedule as
+          the originals. Text exports (transcript, summary, action items) stay behind
           in the client folder so you keep a permanent archive — only the bulky audio goes.
         </Tip>
       </>

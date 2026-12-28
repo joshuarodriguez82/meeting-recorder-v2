@@ -70,9 +70,9 @@ export function OnboardingTour({ open, onClose, onNavigate }: Props) {
             pull out a summary, action items, decisions, and requirements.
           </p>
           <p className="mt-2">
-            Your audio and transcripts never leave your computer — only the
-            short summarization call goes to your chosen AI provider (and with
-            local Ollama, even that stays on-device).
+            Your audio is sent to no online service. For the summary, the
+            transcript text goes to the AI provider you choose; with a local
+            one such as Ollama, it stays on this computer.
           </p>
           <p className="mt-2 text-muted-foreground">
             This quick tour points you at the few things to set up first.
@@ -275,8 +275,8 @@ export function OnboardingTour({ open, onClose, onNavigate }: Props) {
           </p>
           <p className="mt-2 text-muted-foreground">
             Only works in tools running on this computer. claude.ai in a
-            browser and Claude on your phone cannot reach it — your
-            meetings never leave this machine.
+            browser and Claude on your phone cannot reach it. For those,
+            connect the AI Context Hub, on the same Settings page.
           </p>
         </>
       ),

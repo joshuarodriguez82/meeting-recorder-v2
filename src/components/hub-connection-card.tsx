@@ -219,7 +219,7 @@ export function HubConnectionCard({
           meeting&apos;s record, not saved as hub memories. Every client gets
           its own hub project, named after the client and created the first time one
           of its meetings is sent. Prep Brief and Live Co-Pilot read that
-          project back. Transcripts and audio never leave this computer, and
+          project back. Transcripts and audio are never sent to the hub, and
           meetings without a client are not sent.
         </p>
 

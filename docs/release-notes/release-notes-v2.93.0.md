@@ -77,6 +77,9 @@ app. The corrections that may matter to you:
   recording. Use **Session Archive** for it (Settings, Setup).
 - **API keys** are in a settings file that only your account can read, with a
   copy in the keychain. The guide said they were in the keychain only.
+- **What leaves the computer.** The app said that transcripts never do. Their
+  text goes to the AI provider you choose, for summaries and answers, unless
+  that provider is a local one. `SECURITY.md` has the whole list.
 - **System audio** needs no extra driver on Windows or on macOS 13 and later.
 
 ## Known limits

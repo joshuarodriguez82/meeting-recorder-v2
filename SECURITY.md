@@ -51,11 +51,12 @@ defends against:
 
 | What | Where to | When |
 | --- | --- | --- |
-| Transcript text, notes, screenshots, and the meeting's name, attendees and agenda | the AI provider you chose | summaries, extraction, Q&A, prep briefs, Live Co-Pilot. Nothing leaves with a local provider |
-| Summary, decisions, open questions, open action items, names of attendees | the AI Context Hub | only if you connect one. No transcripts, audio or email addresses |
+| Transcript text, notes, screenshots, the meeting's name, attendees and agenda, excerpts of Knowledge Folder documents, and the Outlook and Teams text captured for Today | the AI provider you chose | summaries, extraction, Q&A, prep briefs, Live Co-Pilot, Today. Nothing leaves with a local provider |
+| Meeting title, client and project names, times, summary, decisions, open questions, open action items, names of attendees | the AI Context Hub | only if you connect one. No transcripts or audio, and no attendee's email address; an address written in a summary or action item goes with it |
 | What an MCP tool returns | the model your AI assistant uses | when the assistant calls the tool |
-| Finished text, or session files | the Cloud Mirror, Designated Folder or Session Archive you set | after processing |
-| Nothing about you | GitHub, HuggingFace, PyPI | update checks, model and package downloads |
+| Finished text | the Cloud Mirror or a client's Designated Folder, if you set one | after processing |
+| The whole session file (transcript, notes, attendees, results), its search index and done-marks | the Session Archive, if you set one | after processing |
+| No meeting content. HuggingFace gets your token | GitHub, HuggingFace, PyPI | update checks, model and package downloads |
 
 The app sends audio to no online service, and has no telemetry of its own.
 

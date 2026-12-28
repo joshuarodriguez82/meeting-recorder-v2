@@ -335,7 +335,7 @@ action_items_<Meeting Name>.txt
 decisions_<Meeting Name>.txt
 requirements_<Meeting Name>.txt
 copilot_followups_<Meeting Name>.md   (and what_i_missed_…, slide_notes_…)
-<Meeting Name>.wav                    (audio copy, if one was asked for)
+<Meeting Name>.wav                    (only from older versions)
 ```
 
 Knowledge Folder indexing (`backend/services/document_service.py`)

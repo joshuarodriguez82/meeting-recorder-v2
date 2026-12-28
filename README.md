@@ -187,9 +187,10 @@ Context Hub**: the hub's address, a personal access token from the hub
 (Connect AIs → Advanced: access tokens), and a workspace ID if you don't
 want your personal workspace. Then **Connect**.
 
-- **What is sent:** the summary, decisions, open questions, open action
-  items and the names of who was there. **Never** the transcript, the
-  audio or email addresses. A summary that is too long for one hub record
+- **What is sent:** the meeting's title and times, the summary, decisions,
+  open questions, open action items and the names of who was there.
+  **Never** the transcript, the audio or an attendee's email address (one
+  written in a summary or action item goes with it). A summary that is too long for one hub record
   is shortened there and stays whole in the app.
 - **Where it goes:** each client gets its own hub project, created the
   first time one of its meetings is sent. Meetings without a client are
@@ -239,7 +240,7 @@ this computer's keychain.
 - **Insights** — analytics and open loops across all meetings
 - **Today** (optional tab) — a daily briefing from your calendar and what is still open
 - **Knowledge Base** — one tab for both halves of retrieval (it replaced the separate Search and Ask tabs). Results render as you type, free and with no AI call, in either Keyword or Semantic mode; session hits open the session, Knowledge Folder document hits show their name, client and path.
-  - **Semantic search** — type a phrase and get hits where the wording differs but the meaning matches. Powered by a local 22 MB sentence-transformer (MiniLM-L6); embeddings never leave the machine.
+  - **Semantic search** — type a phrase and get hits where the wording differs but the meaning matches. Powered by a local 22 MB sentence-transformer (MiniLM-L6); the index is computed on this machine.
   - **Cross-meeting answers** — press **Answer** and the same query and scope go to the LLM, which streams back a synthesized response with inline citations like `[ABC123 @ 12:34]` that jump to the source session. Explicit by design: it is the only action here that costs money, so it never fires automatically. Follow-ups continue in the same thread; a stream can be cancelled mid-flight.
 - **Clients + nested Projects** — Projects live inside Clients (one-to-many). Client dashboard shows a chip row of its projects; click a chip to drill into just that project's meetings. AI-assisted tagging suggests which meetings belong to a given client.
 - **Engagements** — per-client (optionally per-project) register that rolls every meeting's requirements, decisions, action items, and open questions into one deduped, provenance-tagged view, and exports it to a hand-editable Excel workbook. Re-export after each meeting regenerates the same file in place, carrying your Status/Notes columns forward and adding a "Changes since last export" sheet.
@@ -373,7 +374,7 @@ npm run tauri dev
 
 Starts Next.js dev server + launches Tauri window with hot reload. Python backend starts automatically. First-time Rust compile: 3-5 minutes. Subsequent runs: seconds.
 
-The backend runs at `http://127.0.0.1:17645`, or at another free port if that one is taken. Every request but `/health` needs the token from the `extension-token` file next to `config.env`:
+The backend runs at `http://127.0.0.1:17645`, or at another free port if that one is taken. Every request but `/health` needs the token from the `extension-token` file next to `config.env`. On a Mac:
 
 ```sh
 curl -H "Authorization: Bearer $(cat ~/Library/Application\ Support/MeetingRecorder/extension-token)" http://127.0.0.1:17645/sessions
