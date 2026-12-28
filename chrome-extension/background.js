@@ -254,11 +254,9 @@ const NEXT_WEEK_SELECTORS = [
 ];
 
 const CALENDAR_ALARM_NAME = "calendar-refresh";
-// FIELD REPORT 2026-08-24: "that extension is constantly bringing up
-// the calendar, almost feels like one an hour, even though my
-// schedule is not setup for that." It was: this alarm is independent
-// of the auto-capture schedule and fired every 30 minutes, opening an
-// Outlook tab each time. Four hours is enough to keep a 7-day panel
+// This alarm is independent of the auto-capture schedule, and each run
+// opens an Outlook tab. At every 30 minutes (until 2026-08-24) those tabs
+// kept appearing with auto-capture off. Four hours is enough to keep a 7-day panel
 // fresh; the manual button covers "I need it now". Configurable, and
 // 0 turns it off entirely.
 const CALENDAR_REFRESH_MINUTES_DEFAULT = 240;

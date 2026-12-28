@@ -338,6 +338,7 @@ a.path { color: var(--link); text-decoration: underline; }
   display: grid;
   place-items: center;
   pointer-events: none;
+  background: var(--surface);
   background: color-mix(in srgb, var(--surface) 80%, transparent);
 }
 .drop-here > div {

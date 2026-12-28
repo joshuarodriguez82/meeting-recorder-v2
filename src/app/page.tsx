@@ -723,7 +723,7 @@ export default function Home() {
         stopping={stopping}
         mode={mode}
         onStop={stopRecording}
-        onNavigate={setNav}
+        onNavigate={(id) => void navigate(id)}
         onMode={(m) => saveTheme({ mode: m })}
       />
       <AppLayoutToolbar

@@ -252,7 +252,7 @@ function ByMeaning({ of: { query, client, project }, onOpenSession }: {
       loading={!got.answer}
       pageKey={[query, client, project].join("|")}
       plainWhenShort
-      empty="Nothing found. Try other words, or see in Settings, under Semantic Index, whether your meetings are indexed."
+      empty="Nothing found. Try other words, or see in Settings, under Search index, whether your meetings are indexed."
       columns={[
         {
           id: "from",

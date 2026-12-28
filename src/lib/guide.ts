@@ -44,7 +44,7 @@ Click **Save settings** and restart the app. The first meeting you process then 
     id: "ai",
     title: "Choose an AI service",
     text: `
-Choose it in [Settings](page:settings), under **Setup**. **Test connection** says at once whether it works.
+Choose it in [Settings](page:settings), under **Setup**. Click **Save settings**, then **Test connection** to see whether it works.
 
 | Service | Cost | Good to know |
 |---|---|---|
@@ -71,7 +71,7 @@ Ollama runs a model on your own machine. It costs nothing and no text leaves the
 2. In a terminal, run \`ollama pull llama3.1\`. It is about 5 GB. For an older computer, \`ollama pull llama3.2:3b\` is about 2 GB.
 3. Open \`http://localhost:11434\` in a browser. It should say that Ollama is running.
 4. **For everything:** in [Settings](page:settings), under **Setup**, choose Ollama as the AI provider and pick the model.
-5. **Only for the Co-Pilot:** in [Settings](page:settings/recording), under **Recording & Co-Pilot**, turn on **Use a different model for the Co-Pilot** and choose Ollama there. Summaries stay with your main service.
+5. **Only for the Co-Pilot:** in [Settings](page:settings/recording), under **Recording & Co-Pilot**, turn on the Co-Pilot, then **Use a different model for the Co-Pilot** and choose Ollama there. Summaries stay with your main service.
 
 If the Co-Pilot says its model is too slow, use a smaller model or a cloud one.
 `,
@@ -83,7 +83,7 @@ const RECORD: GuideTopic[] = [
     id: "record",
     title: "Record a meeting",
     text: `
-1. On [Record](page:record), choose **Use for recording** on an upcoming meeting, or type a name.
+1. On [Record](page:record), click **Use** on an upcoming meeting, or type a name. Click a meeting's title to see who is invited and what for, and to join it.
 2. Set the **client**, and the project if there is one. That is what brings its meetings together later. A client is filled in by itself when you have met those people before.
 3. Pick a **template**. It decides what the summary keeps. See [Summary templates](guide:templates).
 4. Check that it says **Ready to record**, and click **Start recording**.
@@ -113,8 +113,8 @@ Your choices are kept, also when a device was unplugged in between.
     text: `
 Turn on **Auto-record** at the top of the upcoming meetings on [Record](page:record). The app then starts recording when a meeting begins.
 
-- **Which meetings:** those with a join link for Teams, Zoom, Google Meet, Webex, GoToMeeting, BlueJeans or Whereby. Never one that lasts all day.
-- **Leave one out:** open its actions and choose **Never auto-record**, for that meeting or the whole series.
+- **Which meetings:** every one with a start and an end time, with or without a join link. That includes meetings in a room and time you blocked for yourself. Never one that lasts all day.
+- **Leave one out:** open its actions and choose **Never auto-record**. That is for the whole series.
 - **Leave out by title:** add words to skip in [Settings](page:settings/integrations).
 - **Your own recording goes first.** While one runs, no other is started.
 
@@ -128,7 +128,7 @@ Turn on **Auto-record** at the top of the upcoming meetings on [Record](page:rec
     text: `
 While you record, the Co-Pilot reads the live transcript and keeps one list of what is worth acting on: **questions to ask**, **risks and assumptions**, and **follow-ups**. It knows the meeting from its invite.
 
-- **Turn it on** in [Settings](page:settings/recording), or with **Co-Pilot on** during a recording. It needs the live transcript.
+- **Turn it on** in [Settings](page:settings/recording), or with the **Co-Pilot** switch during a recording. It needs the live transcript.
 - **For each suggestion** choose done or dismiss, or save it as a follow-up, a decision or a note. It is not raised again.
 - **Its role and the kind of meeting** can be changed during the call. You can add your own in Settings.
 - **Ask about this call** answers from what was said so far.
@@ -146,7 +146,7 @@ On [Sessions](page:sessions), click **Import**, or drop the files anywhere on th
 - **Video or audio** from Teams, Zoom or any other source. Only the sound of a video is kept. Slides and shared screens in it are saved as pictures.
 - **Teams and Zoom transcripts** (\`.vtt\`, \`.srt\`, \`.docx\`). Add the transcript to a recording to get the real names of who spoke.
 
-Give each a name and a client. They are then processed like any other meeting.
+Give each a name and a client. They are then processed like any other meeting. If some are left waiting, the **Process** button at the top of Sessions does them one after another.
 `,
   },
 ];
@@ -159,7 +159,7 @@ const AFTER: GuideTopic[] = [
 Click a meeting anywhere in the app. It opens beside the page you are on.
 
 - **Overview:** play the recording, change the name, client, project or template, and run the AI actions.
-- **What I missed** gives you a short brief: what was asked of you, what was decided, and what is still open.
+- **Catch me up** gives you a short brief: what was asked of you, what was decided, and what is still open.
 - **Speakers:** name the voices. The name goes into the transcript, and the app knows that voice in new meetings. People who introduce themselves are often named already. **Known speakers** in [Settings](page:settings/data) lists them all.
 - **Notes:** what the transcript doesn't have, such as what was said after the call. The AI trusts notes more than the transcript, so this is also where to correct it.
 - **Screenshots:** pictures you took, and slides found in an imported video.
@@ -188,9 +188,8 @@ A template tells the AI what a summary is for. **Pick the one that fits the meet
 - **Delivery:** Delivery Kickoff, Technical Working Session, UAT & Defect Triage, Go-Live Readiness, Hypercare Review, Change Request Scoping
 - **Account management:** Qualification Call, Executive Briefing, Solution Demo, Pricing & Commercial, Account Review / QBR, Competitive Displacement, Sales-to-Delivery Handoff
 
-Three that are easy to miss:
+Two that are easy to miss:
 - **Qualification Call** is about whether there is a deal. **Requirements Gathering** is about what the system must do.
-- **UAT & Defect Triage** is the one that fills the list of defects in Engagements.
 - **Sales-to-Delivery Handoff** shows what was promised aloud but is not in the scope.
 
 **Picked the wrong one?** Change it on the meeting's Overview and click **Summarize**.
@@ -211,7 +210,7 @@ Change a template or add your own in [Settings](page:settings/integrations), und
 - Click an item to open it beside the list, with the meeting it came from.
 - **A commitment** has the words that were said, the date it is due, and whether you or the customer made it. Pick **Overdue** to see only those that are late.
 - **Superseded** is for a decision that a later one replaced.
-- What you set is kept when a meeting is processed again. If the wording of an item changes a lot, set it once more.
+- What you set is kept when a meeting is processed again, as long as the item is still worded the same. A commitment also keeps it when the same words from the call are quoted.
 - With a session archive, it is the same on your other computers.
 `,
   },
@@ -231,7 +230,7 @@ const CLIENTS: GuideTopic[] = [
 **Renaming** changes the name on every meeting. A name that exists already makes the two one, which can't be undone. **Deleting** a client keeps its meetings.
 
 ## Folders
-- **Designated folder:** the transcript, summary, action items, decisions and requirements of each processed meeting are copied here. Audio is not.
+- **Designated folder:** what was written of each processed meeting is copied here: transcript, summary, action items, decisions, requirements, Co-Pilot suggestions, slide notes and the catch-up brief. Audio is not. Whoever can open the folder can read it.
 - **Knowledge folder:** statements of work, notes and other documents. Search, answers and briefs use them.
 
 Both are set for each computer, as the same folder can be in another place there.
@@ -241,7 +240,7 @@ Both are set for each computer, as the same folder can be in another place there
     id: "engagements",
     title: "Engagements and the Excel register",
     text: `
-[Engagements](page:engagements) brings together what all meetings of a client said: requirements, decisions, action items, open questions, defects and open commitments. Something said three times is listed once, with the meetings it came from.
+[Engagements](page:engagements) brings together what all meetings of a client said: requirements, decisions, action items, open questions, defects and what the Co-Pilot suggested. Something said three times is listed once, with the meetings it came from.
 
 **Export to Excel** writes the same as a workbook, into the client's designated folder, or the recordings folder if there is none.
 - **Status** and **Notes** in it are yours. The next export keeps what you wrote there.
@@ -255,11 +254,11 @@ Both are set for each computer, as the same folder can be in another place there
     text: `
 [Knowledge Base](page:knowledge-base) looks through all your meetings and your clients' documents.
 
-- **Keyword** finds the exact words. Turn on **Search inside transcripts** to look at every word that was said.
-- **Meaning** finds the same thing said in other words. "Billing concerns" also finds "worried about when the invoices come".
+- **Keyword** finds the exact words in meetings, not in documents. Turn on **Search inside transcripts** to look at every word that was said.
+- **Meaning** finds the same thing said in other words, in documents too. "Billing concerns" also finds "worried about when the invoices come".
 - **Answer** has the AI read what was found and write an answer, with links to the meetings it is from. This is the only part that costs an AI request.
 
-Pick a client or project to look only there. A meeting must be indexed before Meaning can find it. That happens by itself, and **Semantic Index** in [Settings](page:settings/data) shows how far it is.
+Pick a client or project to look only there. A meeting must be indexed before Meaning can find it. That happens by itself, and **Search index** in [Settings](page:settings/data) shows how far it is.
 `,
   },
   {
@@ -309,7 +308,7 @@ The hub is a shared memory for AI tools. Once connected, each processed meeting 
     id: "assistant",
     title: "AI assistants on this computer",
     text: `
-Claude Desktop, Claude Code, Cursor and VS Code can search your meetings and answer from them. They can read, and change nothing.
+Claude Desktop, Claude Code, Cursor and VS Code can search your meetings and answer from them. They can read, and change nothing. Meeting Recorder must be running.
 
 1. In [Settings](page:settings/integrations), under **AI assistant access**, click **Turn on**. This is once.
 2. Choose your tool and set it up. Each tool is set up on its own.
@@ -329,7 +328,7 @@ It works only on this computer. For Claude in a browser or on your phone, use th
     id: "extension",
     title: "Chrome extension and the Today page",
     text: `
-The extension reads your Outlook calendar and Teams from Chrome, where you are signed in already. Use it when the app can't read your calendar itself.
+The extension reads your Outlook calendar, your focused inbox, and your Teams activity and chats from Chrome, where you are signed in already. The calendar fills the upcoming meetings. The rest is for the Today page, which your AI service writes from it. Use it when the app can't read your calendar itself.
 
 1. In [Settings](page:settings/integrations), under **Chrome extension**, click the button that installs its files.
 2. In Chrome, open \`chrome://extensions\` and turn on **Developer mode**.
@@ -340,6 +339,7 @@ After an update of the app, install the files again and click **Reload** on the 
 
 - **Capture & Send** sends your day at once. It opens a few tabs in the background and closes them again.
 - **Capture automatically** in the extension's settings does it at set times, as long as Chrome is running.
+- **The calendar alone** is read every 4 hours, also with that off. A tab opens in the background for it. Set **Background calendar refresh** to 0 to stop it.
 
 ## Today
 Turn on **Today page** in [Settings](page:settings/recording). The app then opens on your day: top priority, agenda, who waits for an answer, and what to know. What you tick off stays ticked.
@@ -355,7 +355,8 @@ const KEEP: GuideTopic[] = [
     title: "Where your data goes",
     text: `
 - **Audio** stays on this computer. No online service gets it.
-- **The text of a meeting** goes to the AI service you chose. With Ollama, it goes nowhere.
+- **The text of a meeting** goes to the AI service you chose. With Claude, so do its screenshots and the slides from an imported video. With Ollama, nothing leaves the computer.
+- **What the Chrome extension reads** in your calendar, inbox and Teams goes to the same AI service, for the Today page.
 - **The hub, the session archive, the cloud mirror and a client's folder** get what this guide says of each, and only if you set them up.
 - **Voices** you named are kept on this computer.
 - **Keys and settings** are in one file that only your account can read, with a copy of the keys in Windows Credential Manager or the macOS Keychain. The file is plain text, so don't share it:
@@ -372,7 +373,7 @@ A **session archive** keeps your meetings the same on all your computers. It is 
 1. Make an empty folder in your cloud drive. On the second computer, wait until it is there.
 2. On each computer, choose it as **Session archive** in [Settings](page:settings), under **Setup**, and save.
 
-Everything goes there except the audio: transcripts, notes, summaries, and what you marked as done. Client names and templates go too. Not the voices you named, and not each client's folders.
+These go there: transcripts, notes, summaries and what you marked as done, and also clients, templates and the names you joined. These stay on each computer: audio, screenshots, the voices you named, each client's folders, and your other settings.
 
 - **Keep the recordings folder on this computer's own disk.** A synced folder can hold up a recording and freeze it.
 - **The later change wins** when you change the same meeting in two places. Syncing takes some minutes.
@@ -405,7 +406,7 @@ Choose the **Whisper model** in [Settings](page:settings), under **Setup**. It i
 
 - **Names and shorthand come out wrong?** Add them under **Domain terminology** in [Settings](page:settings/data). That often helps more than a larger model.
 - **Set the spoken language** if you know it. A wrong one gives fluent nonsense.
-- **A graphics card** makes it about 10 times faster. See **Transcription speed** in [Settings](page:settings/recording).
+- **An NVIDIA graphics card** makes it about 10 times faster. See **Transcription speed** in [Settings](page:settings/recording).
 `,
   },
   {

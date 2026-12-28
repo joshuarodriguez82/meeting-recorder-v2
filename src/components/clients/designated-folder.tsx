@@ -86,7 +86,7 @@ export function DesignatedFolder({ client, folder, onSaved }: {
       header={(
         <Header
           variant="h2"
-          description={`Recordings, transcripts and notes of ${client} are copied here once they are processed.`}
+          description={`What is written of each processed meeting of ${client} is copied here. Audio is not.`}
           actions={folder && (
             <SpaceBetween direction="horizontal" size="xs">
               <Button onClick={() => void openFolder()}>Open folder</Button>

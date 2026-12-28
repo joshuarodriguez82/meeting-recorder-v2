@@ -15,7 +15,7 @@ export const TOUR: TourStep[] = [
 It records your meetings, writes them down and tells the voices apart, all on this computer. An AI service you choose then writes the summary, action items, decisions and requirements.
 
 - **Your audio goes to no online service.**
-- **The text** goes to the AI service you choose. With a local one such as Ollama, it stays here too.
+- **The text** goes to the AI service you choose. With Claude, your screenshots do too. With a local one such as Ollama, all of it stays here.
 
 The next steps show what to set up. You can leave now and come back to this from the Usage Guide.
 `,
@@ -29,7 +29,7 @@ It writes everything made from the transcript. In Settings, choose one of these 
 - **Groq, Gemini or OpenRouter:** free, with daily limits.
 - **Ollama:** free, runs on this computer, and needs no key.
 
-Click **Test connection** to see that it works.
+Save, then click **Test connection** to see that it works.
 `,
     go: { label: "Open Settings", page: "settings", tab: "setup" },
   },
@@ -85,7 +85,7 @@ These are off until you turn them on in Settings:
 
 - **Live Co-Pilot:** questions, risks and follow-ups during the call
 - **A brief before each meeting,** from your earlier ones
-- **Today page:** your day, from your calendar and Teams
+- **Today page:** your day, from your calendar, inbox and Teams
 - **Session archive:** the same meetings on all your computers
 
 The Usage Guide explains each of them.
