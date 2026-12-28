@@ -248,7 +248,7 @@ async def rename_project(client_name: str, req: ProjectRenameRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     moved = await asyncio.to_thread(
-        _retag_sessions, ids, None, req.new_name.strip())
+        _retag_sessions, ids, project=req.new_name.strip())
     return {"ok": True, "sessions_retagged": moved}
 
 
@@ -264,7 +264,7 @@ async def delete_project(client_name: str, project_name: str):
         raise HTTPException(status_code=503, detail="Sessions unavailable")
     ids = client_admin.plan_project_delete(
         client_name, project_name, sessions=_all_session_tags())
-    cleared = await asyncio.to_thread(_retag_sessions, ids, None, "")
+    cleared = await asyncio.to_thread(_retag_sessions, ids, project="")
     return {"ok": True, "sessions_retagged": cleared, "recordings_deleted": 0}
 
 

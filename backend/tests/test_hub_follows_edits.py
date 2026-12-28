@@ -54,9 +54,21 @@ def test_editing_a_meeting(server, change, sent):
     assert server.queued == (["S1"] if sent else [])
 
 
-def test_renaming_a_project(server):
-    server._retag_sessions(["S1"], project="Phase 3")
-    assert server.queued == ["S1"]
+def test_renaming_and_deleting_a_project(server):
+    from routers import clients
+    asyncio.run(server.patch_session("S1", server.SessionPatchRequest(project="Phase 2")))
+    server.queued.clear()
+    done = asyncio.run(clients.rename_project("Acme", clients.ProjectRenameRequest(
+        old_name="Phase 2", new_name=" Phase 3 ")))
+    assert done == {"ok": True, "sessions_retagged": 1}
+    meeting = server.svc.session_svc.load_full("S1")
+    assert (meeting.client, meeting.project) == ("Acme", "Phase 3")
+
+    done = asyncio.run(clients.delete_project("Acme", "Phase 3"))
+    assert done == {"ok": True, "sessions_retagged": 1, "recordings_deleted": 0}
+    meeting = server.svc.session_svc.load_full("S1")
+    assert (meeting.client, meeting.project) == ("Acme", "")
+    assert server.queued == ["S1"] * 2
 
 
 def test_tagging_many_with_a_project(server):
