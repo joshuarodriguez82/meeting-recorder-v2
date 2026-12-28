@@ -142,7 +142,7 @@ const SECTIONS: Section[] = [
         <Tip>
           <strong>Off by default — turn it on in Settings.</strong> To enable:
           <strong> Settings → Today / Daily Briefing tab</strong>. Once on, a Today tab appears
-          at the top of the sidebar and becomes the default landing view. The toggle persists
+          at the top of the menu and becomes the default landing view. The toggle persists
           across restarts.
         </Tip>
         <p className="mt-2">
@@ -396,7 +396,7 @@ const SECTIONS: Section[] = [
           actions → decisions → requirements → commitments) runs
           automatically — no need to open each session and click Process.
           This now fires no matter HOW the recording stopped: the Record
-          view Stop button, the sidebar recording-pill Stop, or an
+          view Stop button, the Stop button in the top bar, or an
           automatic stop (silence / overrun / hard cap on an auto-recorded
           meeting). Processing runs in the background; the session fills in
           its AI tabs on its own when it finishes. Toggle it under
@@ -492,7 +492,7 @@ const SECTIONS: Section[] = [
     content: (
       <>
         <p>
-          Three sidebar sections give you cross-meeting views over the items Claude extracts
+          Three menu items give you cross-meeting views over the items Claude extracts
           when you process a recording. They&apos;re related but distinct — pick the right
           tool for the job:
         </p>
@@ -545,7 +545,7 @@ const SECTIONS: Section[] = [
             <p className="text-sm text-muted-foreground">
               ADR-style decision log. Each entry has Decided / Rationale / Alternatives /
               Owner / Impact, extracted by Claude during processing. Cross-meeting view in
-              the sidebar; per-session view in the Decisions tab of the session dialog.
+              the menu; per-session view in the Decisions tab of the session dialog.
             </p>
             <p className="text-sm text-muted-foreground">
               <strong>Per-item state:</strong> active (default), implemented, superseded.
@@ -1409,7 +1409,7 @@ const SECTIONS: Section[] = [
       <>
         <p className="font-medium">Unprocessed session alerts</p>
         <p>
-          If you record a meeting but don&apos;t process it (or auto-process is off), the sidebar
+          If you record a meeting but don&apos;t process it (or auto-process is off), the menu
           shows a badge with the unprocessed count. On the first time a new unprocessed session
           appears, Windows fires a toast notification so you don&apos;t forget — click it to jump
           straight to the Sessions list.

@@ -109,9 +109,8 @@ export default function Home() {
 
   // Calendar state lives here (not in RecordView) so switching nav and
   // coming back doesn't drop the already-loaded meetings. RecordView
-  // unmounts on nav change; anything local to it is lost. The user
-  // noticed the list "flashing away" — that was the empty-initial render
-  // on remount before the re-fetch completed.
+  // unmounts on nav change and would come back with an empty list until
+  // the next fetch.
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [meetingsLoading, setMeetingsLoading] = useState(false);
 
@@ -671,6 +670,7 @@ export default function Home() {
 
   return (
     <I18nProvider locale="en" messages={[messages]}>
+      <Notices />
       <CalendarMonitor
         enabled={notifyMinutes > 0}
         minutesBefore={notifyMinutes}
@@ -698,14 +698,12 @@ export default function Home() {
             todayEnabled={todayEnabled}
             unprocessed={unprocessedCount}
             status={activity.headline || activity.error
-              ? <ActivityStatus activity={activity} /> : null}
+              ? <ActivityStatus activity={activity} compact={navCollapsed} /> : null}
             storage={storage}
             version={appVersion}
             onNavigate={setNav}
           />
         )}
-        stickyNotifications
-        notifications={<Notices />}
         drawers={[{
           id: "activity",
           trigger: { iconName: "notification" },
@@ -726,7 +724,6 @@ export default function Home() {
           navigation: "Main menu",
           navigationToggle: "Open the menu",
           navigationClose: "Close the menu",
-          notifications: "Messages",
           drawers: "Panels",
         }}
         contentType={OWN_HEADER.has(nav) ? "table" : "default"}

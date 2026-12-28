@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import Button from "@cloudscape-design/components/button";
 import Flashbar, { type FlashbarProps } from "@cloudscape-design/components/flashbar";
 import SpaceBetween from "@cloudscape-design/components/space-between";
@@ -15,8 +15,9 @@ function toFlash(n: Notice): FlashbarProps.MessageDefinition {
     id: n.id,
     type: n.kind === "loading" ? "in-progress" : n.kind,
     loading: n.kind === "loading",
-    // An error interrupts a screen reader; the rest wait their turn.
-    ariaRole: n.kind === "error" ? "alert" : "status",
+    // Never "alert": Flashbar moves the keyboard to one of those, out of
+    // whatever is being typed. "status" is read out without that.
+    ariaRole: "status",
     header: n.description ? n.message : undefined,
     content: n.description ?? n.message,
     action: n.action || n.cancel ? (
@@ -35,11 +36,26 @@ function toFlash(n: Notice): FlashbarProps.MessageDefinition {
   };
 }
 
-/** The messages raised through lib/notify. */
+/**
+ * The messages raised through lib/notify.
+ *
+ * A layer of its own, not the layout's message area: a message has to be
+ * readable while a dialog is open, and one that comes and goes must not
+ * push the page down and up again under someone's hand.
+ */
 export function Notices() {
   const notices = useSyncExternalStore(toast.subscribe, toast.current, () => NONE);
+  const layer = useRef<HTMLDivElement>(null);
+  // A message that goes from under the pointer, or with the keyboard on
+  // it, sends no leave or blur, and the rest would be held for good.
+  useEffect(() => {
+    const el = layer.current;
+    if (el && !el.matches(":hover") && !el.contains(document.activeElement)) toast.resume();
+  }, [notices]);
   return (
     <div
+      ref={layer}
+      className="notices"
       onMouseEnter={toast.pause}
       onMouseLeave={toast.resume}
       onFocus={toast.pause}

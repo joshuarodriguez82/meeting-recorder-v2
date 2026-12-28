@@ -216,26 +216,9 @@ export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
   // endless scroll — each tab is ~4-5 related cards.
   const [tab, setTab] = useState<string>("setup");
 
-  // Switching tabs must start at the top. The tabs share ONE scroll
-  // container (page.tsx's `overflow-y-auto` shell, which every view
-  // renders into), so scrolling deep into Setup and then clicking
-  // Data & Diagnostics left the new tab already scrolled halfway —
-  // the same stale-scroll bug fixed for the main nav in v2.23.1, just
-  // one level down. We walk up to whichever ancestor actually scrolls
-  // rather than reaching for a ref in page.tsx, so this keeps working
-  // if the shell's markup changes.
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    let el = rootRef.current?.parentElement;
-    while (el) {
-      const oy = getComputedStyle(el).overflowY;
-      if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight) {
-        el.scrollTo({ top: 0 });
-        return;
-      }
-      el = el.parentElement;
-    }
-  }, [tab]);
+  // The page scrolls as one, so a tab would open where the last one was
+  // scrolled to.
+  useEffect(() => { window.scrollTo(0, 0); }, [tab]);
 
   useEffect(() => {
     (async () => {
@@ -376,7 +359,7 @@ export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
   ];
 
   return (
-    <div ref={rootRef} className="mx-auto max-w-3xl space-y-6">
+    <div className="mx-auto max-w-3xl space-y-6">
       {/* Stays in reach under the frame's own bars, whose height this is. */}
       <div className="sticky top-[98px] z-10 border-b border-border bg-background pt-2">
         <div className="mx-auto flex max-w-3xl flex-wrap gap-1">

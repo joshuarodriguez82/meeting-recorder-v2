@@ -187,3 +187,34 @@
   margin-inline: auto;
   padding: 30vh 24px 24px;
 }
+/* Above everything, dialogs included (Cloudscape's are at 5000). */
+.notices {
+  position: fixed;
+  inset-block-start: 68px;
+  inset-inline-end: 16px;
+  z-index: 6000;
+  inline-size: min(480px, calc(100vw - 32px));
+}
+/* What is waiting, on the icon when the menu shows only icons. The
+   link is a round button there, which would cut the count off. */
+a:has(> * > .nav-count) {
+  overflow: visible !important;
+}
+.nav-count {
+  position: relative;
+  display: inline-block;
+}
+.nav-count > span:last-child {
+  position: absolute;
+  inset-block-start: -8px;
+  inset-inline-start: 9px;
+  min-inline-size: 16px;
+  padding-inline: 4px;
+  border-radius: 8px;
+  background: #006ce0;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}

@@ -34,7 +34,11 @@ export function parseTheme(raw: string | null | undefined): ThemePrefs {
   }
 }
 
+// What was chosen since the app opened, for when it cannot be stored.
+let chosen: ThemePrefs | null = null;
+
 export function loadTheme(): ThemePrefs {
+  if (chosen) return chosen;
   try {
     return parseTheme(localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
@@ -64,6 +68,7 @@ export function applyTheme(prefs: ThemePrefs): void {
 const CHANGED = "mr-theme-change";
 
 export function saveTheme(prefs: ThemePrefs): void {
+  chosen = prefs;
   try {
     localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(prefs));
   } catch {

@@ -133,7 +133,7 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
           d.title, d.decided, d.rationale, d.alternatives, d.owner, d.impact,
           d.meeting, d.client,
         ].join(" ")}
-        filtered={!!status.value || !!client.value}
+        filterKey={[status.value, client.value].filter(Boolean).join("|")}
         onClearFilters={() => { setStatusFilter(ALL); setClientFilter(ALL_CLIENTS); }}
         filters={(
           <SpaceBetween direction="horizontal" size="xs">

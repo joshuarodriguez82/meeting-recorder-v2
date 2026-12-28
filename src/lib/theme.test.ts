@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   DARK_CLASS, DEFAULT_THEME, isDark, parseTheme, THEME_STORAGE_KEY,
@@ -34,8 +35,41 @@ describe("the script that runs before first paint", () => {
     expect(init).toContain(`"${DARK_CLASS}"`);
   });
 
+  /** The classes it leaves on <html> and <body>. */
+  function run(saved: string | null, computerDark = false) {
+    const classes = () => {
+      const set = new Set<string>();
+      return { set, classList: { add: (c: string) => set.add(c) } };
+    };
+    const html = classes();
+    const body = classes();
+    const document: { documentElement: object; body: object | null } =
+      { documentElement: html, body: null };
+    runInNewContext(init, {
+      document,
+      localStorage: { getItem: () => saved },
+      window: { matchMedia: () => ({ matches: computerDark }) },
+      MutationObserver: class {
+        constructor(private changed: (_: unknown, o: unknown) => void) {}
+        disconnect() {}
+        observe() {
+          this.changed(null, this); // <head> filled: still no body
+          document.body = body;
+          this.changed(null, this);
+        }
+      },
+    });
+    return [...html.set, ...body.set];
+  }
+
   it("goes dark for dark, or for system on a dark computer, and only then", () => {
-    expect(init).toMatch(/t\.mode === "dark"/);
-    expect(init).toMatch(/t\.mode === "system"/);
+    const dark = ["dark", DARK_CLASS];
+    expect(run('{"mode":"dark"}')).toEqual(dark);
+    expect(run('{"mode":"dark","accent":"ember"}')).toEqual(dark);
+    expect(run('{"mode":"system"}', true)).toEqual(dark);
+    for (const raw of [null, "not json", '{"mode":"light"}', '{"mode":"system"}']) {
+      expect(run(raw), String(raw)).toEqual([]);
+    }
+    expect(run(null, true)).toEqual([]);
   });
 });

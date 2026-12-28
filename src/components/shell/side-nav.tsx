@@ -30,19 +30,26 @@ export function SideNav({
   version: string;
   onNavigate: (id: string) => void;
 }) {
-  const link = (v: NavView): SideNavigationProps.Link => ({
-    type: "link",
-    text: v.label,
-    href: `#${v.id}`,
-    icon: <Icon name={v.icon} />,
-    info: v.id === "sessions" && unprocessed > 0
-      ? (
-        <span title={`${unprocessed} ${unprocessed === 1 ? "meeting" : "meetings"} waiting to be processed`}>
-          <Badge color="blue">{unprocessed}</Badge>
-        </span>
-      )
-      : undefined,
-  });
+  const waiting = `${unprocessed} ${unprocessed === 1 ? "meeting" : "meetings"} waiting to be processed`;
+  const link = (v: NavView): SideNavigationProps.Link => {
+    const counted = v.id === "sessions" && unprocessed > 0;
+    return {
+      type: "link",
+      text: v.label,
+      href: `#${v.id}`,
+      // Collapsed, `info` is not drawn, so the count goes on the icon.
+      icon: counted && collapsed
+        ? (
+          <span className="nav-count" title={waiting}>
+            <Icon name={v.icon} /><span>{unprocessed}</span>
+          </span>
+        )
+        : <Icon name={v.icon} />,
+      info: counted
+        ? <span title={waiting}><Badge color="blue">{unprocessed}</Badge></span>
+        : undefined,
+    };
+  };
 
   const groups = NAV_GROUPS.map((g) => ({
     ...g, views: g.title === null && todayEnabled ? [TODAY, ...g.views] : g.views,
@@ -58,6 +65,10 @@ export function SideNav({
 
   return (
     <>
+      {/* The menu draws `itemsControl` only when it is open. */}
+      {collapsed && status && (
+        <Box padding={{ top: "xs" }} textAlign="center">{status}</Box>
+      )}
       <SideNavigation
         activeHref={`#${active}`}
         collapsed={collapsed}

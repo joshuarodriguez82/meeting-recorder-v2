@@ -128,6 +128,12 @@ const CHECKS = {
     await page.reload();
     await goTo(page, 'Decisions');
     await count(10);
+    await page.getByRole('button', { name: 'Page 3', exact: true }).click();
+    await page.getByRole('button', { name: /all clients/i }).click();
+    await page.getByRole('option', { name: 'Acme' }).click();
+    await page.locator('button[aria-label="Page 1"][aria-current]').waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /acme/i }).first().click();
+    await page.getByRole('option', { name: 'All clients' }).click();
     await page.getByPlaceholder('Find a decision').fill('hooli');
     await visible(page, /\(\d+\/\d+\)/);
     assert(!/acme/i.test(await page.locator('table tbody').innerText()), 'the find box did not narrow the rows');
@@ -210,6 +216,121 @@ const CHECKS = {
     await open(page);
     await visible(page, 'Auto-recording started');
     await visible(page, 'No microphone is configured.');
+  },
+
+  async 'messages: one that arrives while typing does not take the keyboard, and goes away'(page) {
+    let status = (s) => s;
+    await changeReply(page, '/recording/status', (s) => status(s));
+    await open(page);
+    await goTo(page, 'Sessions');
+    const box = page.getByPlaceholder(/filter|find/i).first();
+    await box.click();
+    await page.keyboard.type('glo');
+    status = (s) => ({ ...s, auto_record_skip_reason: 'No microphone is configured.' });
+    await visible(page, 'No microphone is configured.');
+    status = recording({
+      capture_warning: 'System audio is not being captured.',
+      capture_warning_code: 'system_audio_unavailable',
+    });
+    await visible(page, 'Only your mic is recording');
+    await page.waitForTimeout(600);
+    await page.keyboard.type('bex');
+    assert(await box.inputValue() === 'globex', `the box holds "${await box.inputValue()}"`);
+    await seen(page, 'No microphone is configured.').waitFor({ state: 'hidden', timeout: 14000 });
+  },
+
+  async 'messages: dismissing one with the keyboard lets later ones expire'(page) {
+    await catchCalls(page, 'POST', '/settings', { ok: true });
+    await changeReply(page, '/recording/status', (s) => ({
+      ...s, auto_record_skip_reason: 'No microphone is configured.',
+    }));
+    await open(page);
+    await visible(page, 'No microphone is configured.');
+    await page.getByRole('button', { name: 'Dismiss' }).focus();
+    await page.keyboard.press('Enter');
+    await seen(page, 'No microphone is configured.').waitFor({ state: 'hidden' });
+    await goTo(page, 'Settings');
+    await page.getByRole('button', { name: /save settings/i }).evaluate((b) => b.click());
+    await visible(page, /Settings saved/);
+    await seen(page, /Settings saved/).waitFor({ state: 'hidden', timeout: 9000 });
+  },
+
+  async 'messages: are on top of an open dialog'(page) {
+    let status = (s) => s;
+    await changeReply(page, '/recording/status', (s) => status(s));
+    await open(page);
+    await goTo(page, 'Sessions');
+    await page.getByRole('button', { name: 'Import Recording' }).click();
+    await page.getByRole('dialog').waitFor({ state: 'visible' });
+    status = recording({
+      capture_warning: 'System audio is not being captured.',
+      capture_warning_code: 'system_audio_unavailable',
+    });
+    const says = 'System audio is not being captured.';
+    await visible(page, says);
+    await page.waitForTimeout(400);
+    const box = await seen(page, says).boundingBox();
+    const onTop = await page.evaluate(([x, y]) =>
+      document.elementFromPoint(x, y)?.textContent ?? '', [box.x + box.width / 2, box.y + box.height / 2]);
+    assert(onTop.includes(says), 'the message is behind the dialog');
+  },
+
+  async 'menu: collapsed, it still shows what is waiting and what is running'(page) {
+    await page.addInitScript(() => localStorage.setItem('navCollapsed', '1'));
+    await changeReply(page, '/recording/status', (s) => ({
+      ...s, is_processing: true, current_status: 'Identifying speakers',
+      pipeline: { ...s.pipeline, label: 'Identifying speakers', percent: 45 },
+    }));
+    await page.goto(`${APP}/`);
+    await visible(page.locator('nav'), /^2$/);
+    await page.getByRole('button', { name: /Identifying speakers/ }).first().click();
+    await visible(page, 'Assigning speakers');
+  },
+
+  async 'recording: the bar names what is being recorded'(page) {
+    await changeReply(page, '/recording/status',
+      recording({ auto_record_subject: 'Globex weekly status' }));
+    await open(page);
+    await goTo(page, 'Clients');
+    await visible(page.locator('#top-bar'), /Globex weekly status/);
+  },
+
+  async 'recording: call notes leave Stop in reach'(page) {
+    await changeReply(page, '/recording/status', recording());
+    await open(page);
+    await page.getByRole('button', { name: 'Open call notes' }).click();
+    await page.getByRole('complementary', { name: 'Call notes' }).waitFor({ state: 'visible' });
+    const box = await page.locator('#top-bar').getByRole('button', { name: 'Stop recording' }).boundingBox();
+    const hit = await page.evaluate(([x, y]) =>
+      !!document.elementFromPoint(x, y)?.closest('#top-bar'), [box.x + box.width / 2, box.y + box.height / 2]);
+    assert(hit, 'the notes cover the Stop button');
+  },
+
+  async 'settings: a tab opens at its top'(page) {
+    await open(page);
+    await goTo(page, 'Settings');
+    const y = () => page.evaluate(() => window.scrollY);
+    await visible(page, 'HuggingFace Token');
+    for (const tab of ['Recording & Co-Pilot', 'Setup']) {
+      await page.evaluate(() => window.scrollTo(0, 700));
+      assert(await y() > 500, `there is not enough to scroll before ${tab}`);
+      await seen(page, tab).click();
+      await page.waitForTimeout(200);
+      assert(await y() < 20, `${tab} opened ${await y()} px down`);
+    }
+  },
+
+  async 'details: the side panel opens on a row and closes again'(page) {
+    await open(page);
+    await goTo(page, 'Decisions');
+    await page.locator('table tbody a').first().click();
+    await visible(page, 'Alternatives considered');
+    await page.getByRole('button', { name: /close/i }).last().click();
+    await seen(page, 'Alternatives considered').waitFor({ state: 'hidden' });
+    await page.locator('table tbody a').first().click();
+    await visible(page, 'Alternatives considered');
+    await goTo(page, 'Clients');
+    await seen(page, 'Alternatives considered').waitFor({ state: 'hidden' });
   },
 
   async 'processing: the step is visible from another view, with its history'(page) {

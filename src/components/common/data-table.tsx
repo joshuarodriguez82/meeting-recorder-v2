@@ -30,8 +30,9 @@ export interface DataTableProps<T> {
   searchPlaceholder: string;
   /** The view's own filters, beside the find box. */
   filters?: ReactNode;
-  /** True when one of those filters hides rows; `onClearFilters` undoes it. */
-  filtered?: boolean;
+  /** What those filters are set to, "" for nothing; `onClearFilters`
+   *  undoes it. A change goes back to the first page. */
+  filterKey?: string;
   onClearFilters?: () => void;
   actions?: ReactNode;
   loading?: boolean;
@@ -48,7 +49,7 @@ export interface DataTableProps<T> {
  */
 export function DataTable<T>({
   id, title, description, noun, items, total = items.length, rowId, columns,
-  defaultSort, searchText, searchPlaceholder, filters, filtered = false,
+  defaultSort, searchText, searchPlaceholder, filters, filterKey = "",
   onClearFilters, actions, loading = false, empty, activeId, onOpen,
 }: DataTableProps<T>) {
   // Views mount after start-up, never at build time, so storage is there.
@@ -68,8 +69,13 @@ export function DataTable<T>({
       ? { defaultState: { sortingColumn: sortColumn, isDescending: defaultSort?.descending } }
       : {},
   });
+  const [shownKey, setShownKey] = useState(filterKey);
+  if (filterKey !== shownKey) {
+    setShownKey(filterKey);
+    collection.setCurrentPage(1);
+  }
   const searching = !!filterProps.filteringText;
-  const narrowed = searching || filtered;
+  const narrowed = searching || !!filterKey;
   const shown = searching ? filteredItemsCount : items.length;
 
   return (

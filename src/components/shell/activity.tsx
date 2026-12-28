@@ -13,9 +13,11 @@ import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import Drawer from "@cloudscape-design/components/drawer";
 import Header from "@cloudscape-design/components/header";
+import Icon from "@cloudscape-design/components/icon";
 import Link from "@cloudscape-design/components/link";
 import ProgressBar from "@cloudscape-design/components/progress-bar";
 import SpaceBetween from "@cloudscape-design/components/space-between";
+import Spinner from "@cloudscape-design/components/spinner";
 import StatusIndicator, {
   type StatusIndicatorProps,
 } from "@cloudscape-design/components/status-indicator";
@@ -99,9 +101,29 @@ export function useActivity({ pipeline, statusText, busy }: {
 }
 
 /** The current state, above the menu. Nothing until something happens. */
-export function ActivityStatus({ activity }: { activity: Activity }) {
+export function ActivityStatus({ activity, compact }: {
+  activity: Activity;
+  /** An icon that says the rest when asked, for the narrow menu. */
+  compact: boolean;
+}) {
   const { headline, error, busy, percent, step, unread, setOpen } = activity;
   if (!headline && !error) return null;
+  if (compact) {
+    const says = [error || headline, busy && !error ? step : null].filter(Boolean).join(", ");
+    return (
+      <span title={says}>
+        <Link
+          variant="secondary"
+          ariaLabel={says}
+          onFollow={(e) => { e.preventDefault(); setOpen(true); }}
+        >
+          {error
+            ? <Icon name="status-negative" variant="error" />
+            : busy ? <Spinner /> : <Icon name="status-positive" variant="success" />}
+        </Link>
+      </span>
+    );
+  }
   return (
     <SpaceBetween size="xxs">
       <StatusIndicator type={error ? "error" : busy ? "in-progress" : "success"}>

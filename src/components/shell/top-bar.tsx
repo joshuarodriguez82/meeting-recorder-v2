@@ -7,6 +7,13 @@ import { captureWarningShortLabel } from "@/lib/capture-warning";
 import { clock, useElapsed } from "@/lib/elapsed";
 import type { ThemeMode } from "@/lib/theme";
 
+/** Room on the bar for what is being recorded, at the narrowest window. */
+const MAX_SUBJECT = 32;
+
+function shorten(text: string): string {
+  return text.length > MAX_SUBJECT ? `${text.slice(0, MAX_SUBJECT - 1).trimEnd()}…` : text;
+}
+
 const MODES: { id: ThemeMode; text: string }[] = [
   { id: "light", text: "Light" },
   { id: "dark", text: "Dark" },
@@ -44,6 +51,9 @@ export function TopBar({ recording, stopping, mode, onStop, onNavigate, onMode }
     const warning = recording.captureWarning
       ? captureWarningShortLabel(recording.captureWarningCode)
       : null;
+    const text = warning
+      ? `${warning} (${elapsed})`
+      : [`Recording ${elapsed}`, shorten(recording.autoSubject ?? "")].filter(Boolean).join(": ");
     utilities.push({
       type: "button",
       iconSvg: warning ? undefined : (
@@ -52,11 +62,10 @@ export function TopBar({ recording, stopping, mode, onStop, onNavigate, onMode }
         </svg>
       ),
       iconName: warning ? "status-warning" : undefined,
-      text: warning ? `${warning} (${elapsed})` : `Recording ${elapsed}`,
-      title: recording.captureWarning
-        ?? (recording.autoSubject
-          ? `Recording automatically: ${recording.autoSubject}`
-          : "Open Record"),
+      text,
+      // With the warning in full. On screen it is on Record, which this
+      // opens.
+      ariaLabel: [text, recording.captureWarning].filter(Boolean).join(". "),
       disableUtilityCollapse: true,
       disableTextCollapse: true,
       onClick: () => onNavigate("record"),
