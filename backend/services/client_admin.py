@@ -5,7 +5,7 @@ WHY THIS EXISTS
 ---------------
 There was no way to remove or correct a client. ClientConfigService
 carried ``rename()`` and ``delete()`` but nothing exposed them, and both
-touch only the CONFIG entry — folders and portal binding — never the
+touch only the CONFIG entry — folders — never the
 meetings.
 
 That gap produced a live state in a real install: both "Northwind" and

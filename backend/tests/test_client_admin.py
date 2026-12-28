@@ -5,7 +5,7 @@ WHY IT EXISTS
 -------------
 There was no way to remove or correct a client. `ClientConfigService`
 carried `rename()` and `delete()` but nothing exposed them, and both
-touch only the CONFIG entry — folders and portal binding — never the
+touch only the CONFIG entry — folders — never the
 meetings.
 
 That gap produced a real, live state: an install with both "Northwind"
@@ -26,8 +26,8 @@ it is the one mistake that cannot be undone with a button.
 
 WHAT ELSE THE TESTS PIN
 -----------------------
-Merging is the dangerous direction: the target already has folders, a
-portal binding and indexed documents, and a careless merge silently
+Merging is the dangerous direction: the target already has folders
+and indexed documents, and a careless merge silently
 replaces them with the empty ones from the entry being folded in.
 Counts are returned rather than implied, because "renamed" with no
 number is indistinguishable from "renamed nothing" — this codebase's

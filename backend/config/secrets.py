@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from typing import Optional
 
 from utils.endpoint_guard import same_origin
@@ -99,7 +100,7 @@ def get_token(name: str, address: str) -> Optional[str]:
     """The token kept under ``name``, or None when there is none for
     ``address``.
 
-    Which address a portal or hub binding uses is in a file beside the
+    Which address a hub binding uses is in a file beside the
     recordings, and that folder can be synced or shared. Someone else who
     can write to it could name their own server there and be sent the
     token. So the address is kept with the token, in one entry: with two,
@@ -122,6 +123,22 @@ def get_token(name: str, address: str) -> Optional[str]:
     log.warning("What is saved under %s was entered for another address than the "
                 "one its binding has now; not using it", name)
     return None
+
+
+def forget_portal_tokens(folder: Path) -> None:
+    """Remove the edit tokens of the SA Tools Portal, which the app no
+    longer talks to.
+
+    They are named after the entries of portal_bindings.json. The file stays:
+    no token is in it, and another computer that shares the folder finds
+    its own tokens by it."""
+    try:
+        bindings = json.loads(
+            (folder / "portal_bindings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for scope in bindings if isinstance(bindings, dict) else ():
+        forget_token(f"portal_edit_token::{scope}")
 
 
 def migrate_from_env(env_values: dict) -> dict:

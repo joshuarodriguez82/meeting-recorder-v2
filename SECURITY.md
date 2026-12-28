@@ -23,10 +23,10 @@ defends against:
    (`_ALLOWED_ORIGINS` in `backend/server.py`). Only `/health` is exempt.
 2. **Credential theft from disk.** LLM API keys live in the OS keychain
    (Windows Credential Manager / macOS Keychain / Secret Service), not in
-   config files — `backend/config/secrets.py`. Portal edit tokens are
-   also keychain-only and deliberately do **not** roam between machines
-   even though the rest of the portal binding does
-   (`backend/services/portal_push_service.py`).
+   config files — `backend/config/secrets.py`. The AI Context
+   Hub token is also keychain-only and deliberately does **not** roam
+   between machines even though the rest of the hub binding does
+   (`backend/services/hub_push_service.py`).
 3. **Leakage through shareable artifacts.** Diagnostics bundles redact
    settings through an allow-list (anything matching
    key/token/secret/password is dropped — `backend/utils/diagnostics_bundle.py`),

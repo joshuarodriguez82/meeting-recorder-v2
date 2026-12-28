@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import httpx
 import pytest
 
@@ -123,3 +125,21 @@ async def test_meetings_are_found_however_the_client_is_written():
             client="acme")
     finally:
         mcp_server.set_client_factory(mcp_server.MeetingRecorderClient)
+
+
+@pytest.mark.parametrize("client, project", [
+    ("ACME", "CCaaS Migration"),
+    ("Globex Corp!", "Genesys  Migration"),
+    ("Zorg & Co.", "Phase 1 — Discovery"),
+    ("A!", "B"),
+    ("A", "!B"),
+    ("Müller", ""),
+])
+def test_a_binding_is_found_under_the_backends_key(client, project):
+    """This package can't import the backend, so the rule for the key is in
+    both. Here it is worked out as scope_key() in
+    backend/services/hub_push_service.py does: joined first, then slugged."""
+    raw = "__".join(p.strip().lower() for p in (client, project) if p.strip())
+    key = re.sub(r"[^A-Za-z0-9._-]+", "_", raw)
+    entry = {**SAMPLE_BINDINGS["acme__contact_center"], "projectId": "P-77"}
+    assert "projectId: P-77" in render_hub_binding({key: entry}, client, project)

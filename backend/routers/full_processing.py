@@ -393,22 +393,6 @@ async def process_full(session_id: str, req: ProcessFullRequest):
                     logger.exception(f"process_full commitments failed: {e}")
             srv()._in_background(_do_commitments())
 
-        # Keep the engagement register warm: a freshly processed session
-        # has new structured records, so recompute its client's roll-up.
-        # Fire-and-forget — a stale register never blocks processing.
-        if svc.engagement_svc:
-            async def _do_register():
-                try:
-                    fresh = await asyncio.to_thread(
-                        svc.session_svc.load_full, session_id)
-                    if fresh and (fresh.client or "").strip():
-                        await asyncio.to_thread(
-                            svc.engagement_svc.build_register,
-                            fresh.client, fresh.project or "")
-                except Exception as e:
-                    logger.exception(f"process_full register refresh failed: {e}")
-            srv()._in_background(_do_register())
-
         # Clear any prior auto-process failure badge — a successful run (manual
         # or auto retry) means the session is no longer in a failed state.
         try:

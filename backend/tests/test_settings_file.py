@@ -21,7 +21,7 @@ import server  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 TEXT = ["anthropic_api_key", "hf_token", "openai_api_key", "email_to",
-        "claude_model", "openai_base_url", "portal_url", "live_claude_model",
+        "claude_model", "openai_base_url", "live_claude_model",
         "live_copilot_mode", "live_copilot_meeting_type", "cloud_mirror_dir",
         "session_archive_dir", "recordings_dir", "copilot_custom_context"]
 
@@ -41,7 +41,7 @@ def files(tmp_path, monkeypatch):
     monkeypatch.setattr(cs._secrets, "set_secret", lambda *a: False)
     monkeypatch.setattr(cs._secrets, "get_secret", lambda *a: None)
     for key in list(os.environ):
-        if key in ("OPENAI_BASE_URL", "PORTAL_URL", "HF_TOKEN"):
+        if key in ("OPENAI_BASE_URL", "LIVE_AI_PROVIDER", "HF_TOKEN"):
             monkeypatch.delenv(key)
     return data
 
@@ -62,7 +62,7 @@ def test_every_setting_survives_a_round_trip(saved):
 @pytest.mark.parametrize("name", TEXT)
 @pytest.mark.parametrize("typed", [
     'x\nOPENAI_BASE_URL=https://example.com/v1\nHF_TOKEN=y',
-    'x\rPORTAL_URL=https://example.com',
+    'x\rLIVE_AI_PROVIDER=openai',
     '"unfinished', "'unfinished", 'x" and then\nHF_TOKEN="',
     "nul\x00byte", "\u2028HF_TOKEN=x",
 ])
@@ -122,7 +122,7 @@ def client(saved, monkeypatch):
 
 def _payload(client, **changes):
     body = client.get("/settings").json()
-    return {**body, "openai_base_url": "", "portal_url": "",
+    return {**body, "openai_base_url": "",
             "session_archive_dir": "", **changes}
 
 
@@ -154,13 +154,12 @@ def test_a_copilot_mode_with_lines_is_refused(client):
 ])
 def test_a_switch_during_a_call_changes_only_itself(
         client, saved, path, body, changed):
-    """Both used to list every other setting by hand, and had left out
-    the portal address: using the switch removed it."""
+    """Both used to list every other setting by hand, and had left one
+    out: using the switch removed it."""
     assert client.post(path, json=body).status_code == 200
     after = cs.Settings.from_env()
     assert {f.name for f in fields(cs.Settings)
             if getattr(after, f.name) != getattr(saved, f.name)} == changed
-    assert after.portal_url == "value-of-portal_url"
     assert server.svc.settings == after
 
 

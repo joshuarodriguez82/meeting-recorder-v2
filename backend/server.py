@@ -401,6 +401,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from config import secrets as keychain
 from config.settings import Settings, USER_DATA_DIR
 from core.model_status import ModelStatus, describe_unavailable, wait_for_models
 from core.audio_capture import (
@@ -457,13 +458,11 @@ from services._cloud_sync import CloudFileNotReadyError
 from services.client_config_service import ClientConfig, ClientConfigService
 from services import document_service
 from services.engagement_service import EngagementService
-from services.portal_push_service import (
-    PortalBindingBroken, PortalPermanent, PortalPushService, PortalTransient)
 from services.hub_push_service import (
     HubBindingBroken, HubPermanent, HubPushService, HubTransient)
 from services.export_service import ExportService
 from services.export_worker import (
-    ExportWorker, HubPushWorker, PortalPushWorker, resolve_export_folder)
+    ExportWorker, HubPushWorker, resolve_export_folder)
 from services import export_reconcile
 from services import export_sweep
 from services.pipeline_progress import PipelineProgress
@@ -787,8 +786,6 @@ class Services:
         # built yet each built everything.
         self._settings_lock = threading.RLock()
         self._services_folder: Optional[Path] = None
-        self.portal_push_svc: Optional[PortalPushService] = None
-        self.portal_push_worker: Optional[PortalPushWorker] = None
         self.session_svc: Optional[SessionService] = None
         self.export_svc: Optional[ExportService] = None
         self.client_cfg_svc: Optional[ClientConfigService] = None
@@ -1088,28 +1085,19 @@ class Services:
             # Pure aggregator over session JSONs + client configs +
             # commitments — no state of its own, so it's safe to build
             # eagerly here.
-            # Portal push: bindings + the ingest POST. The worker is
-            # a dedicated daemon thread (see export_worker's 2026-07-09
-            # incident note) so a flaky HTTPS endpoint can never touch
-            # record → finalize → process. The URL is read per push so
-            # the dev/prod host is a live setting.
-            # Kept across a reload, like the hub's below: their locks are
-            # what keeps two pushes of one meeting apart.
             same_folder = self._services_folder == _recordings_dir
-            if self.portal_push_svc is None or not same_folder:
-                self.portal_push_svc = PortalPushService(
-                    _recordings_dir,
-                    get_portal_url=lambda: getattr(
-                        self.settings, "portal_url", "")
-                    if self.settings else "")
-            if self.portal_push_worker is None:
-                self.portal_push_worker = PortalPushWorker(
-                    lambda client, project:
-                    self.portal_push_svc.push(client, project))
+            if not same_folder:
+                # In the background: the folder can be a slow network one.
+                threading.Thread(
+                    target=keychain.forget_portal_tokens,
+                    args=(_recordings_dir,), daemon=True,
+                    name="portal-tokens").start()
 
-            # AI Context Hub push + pull (T-100): dedicated daemon thread
-            # mirroring PortalPushService so Hub I/O never touches the
-            # record -> finalize -> process hot path.
+            # AI Context Hub push + pull (T-100): a dedicated daemon thread
+            # (see export_worker's 2026-07-09 incident note) so Hub I/O
+            # never touches the record -> finalize -> process hot path.
+            # Kept across a reload: the service's locks are what keeps two
+            # pushes of one meeting apart.
             def _hub_client_label(key: str, _svc=self) -> str:
                 cfg = _svc.client_cfg_svc.get(key) if _svc.client_cfg_svc else None
                 return cfg.display_name if cfg else ""
@@ -1126,19 +1114,8 @@ class Services:
                 self.hub_push_worker = HubPushWorker(self._push_to_hub)
             self._services_folder = _recordings_dir
 
-            def _on_register_written(client_key: str, project_key: str,
-                                     _svc=self) -> None:
-                # The enqueue filter lives here, not in the worker: a
-                # project with no enabled, unbroken binding never even
-                # queues (acceptance criterion 5), and a broken binding
-                # stays silent instead of error-logging on every
-                # register regeneration.
-                if _svc.portal_push_svc.should_push(client_key, project_key):
-                    _svc.portal_push_worker.enqueue(client_key, project_key)
-
             self.engagement_svc = EngagementService(
-                self.session_svc, self.client_cfg_svc, self.commitments_svc,
-                on_register_written=_on_register_written)
+                self.session_svc, self.client_cfg_svc, self.commitments_svc)
             self.template_svc = TemplateService(_recordings_dir)
             # Co-Pilot mode + meeting-type libraries. Same shape as
             # TemplateService — seeds defaults on first launch, user
@@ -4110,15 +4087,8 @@ def _reset_shared_state_services() -> None:
     # through it on every call rather than caching), but rebuild it too
     # so it never holds a reference to the OLD ClientConfigService
     # instance — cheap, and removes any doubt.
-    def _on_register_written_rebuilt(client_key: str,
-                                     project_key: str) -> None:
-        if svc.portal_push_svc and svc.portal_push_svc.should_push(
-                client_key, project_key):
-            svc.portal_push_worker.enqueue(client_key, project_key)
-
     svc.engagement_svc = EngagementService(
-        svc.session_svc, svc.client_cfg_svc, svc.commitments_svc,
-        on_register_written=_on_register_written_rebuilt)
+        svc.session_svc, svc.client_cfg_svc, svc.commitments_svc)
 
 
 # Last outcome of shared_state_sync.sanitize_local_paths(), captured so
@@ -4300,10 +4270,7 @@ _clients_routes.register(app)
 def _client_cfg_to_dict(cfg) -> Dict[str, Any]:
     """ClientConfig -> plain dict for client_admin.merge_config.
 
-    Only the fields ClientConfig actually carries. `customer_id` is
-    deliberately absent: the portal binding is stored separately (see
-    portal_push_service), so a client merge must not pretend to move it
-    — that would silently claim work it did not do.
+    Only the fields ClientConfig actually carries.
     """
     return {
         "export_folder": getattr(cfg, "export_folder", "") or "",
@@ -4903,17 +4870,6 @@ from routers.engagements import (  # noqa: E402,F401
 # Routes from routers/engagements.py, registered where they used to be
 # so app.routes keeps its order.
 _engagements_routes.register(app)
-
-
-# ── SA Tools Portal bindings + push ──────────────────────────────────
-# Routes live in routers/portal.py. Registered here, where they used to
-# be, so app.routes keeps its order (see routers/__init__.py).
-from routers.portal import (  # noqa: E402,F401  (re-exported)
-    PortalBindRequest, PortalScopeRequest,
-    portal_bind, portal_bindings, portal_sync, portal_unbind,
-    routes as _portal_routes,
-)
-_portal_routes.register(app)
 
 
 # ── Context Hub bindings + push ──────────────────────────────────────

@@ -16,17 +16,13 @@ and merge by hand later.
 
 The register is a derived view: recomputed on demand from the session
 JSONs (cheap — an engagement is tens of sessions, not thousands) and
-written to recordings_dir/engagement_<key>.register.json as a cache
-artifact that Phase 3 export / handoff can consume without recomputing.
+written nowhere.
 """
 
 from __future__ import annotations
 
 import datetime
-import json
 import re
-import tempfile
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from models.session import Session
@@ -110,15 +106,8 @@ def _norm(text: str) -> str:
     return s
 
 
-def _scope_key(client: str, project: str = "") -> str:
-    c = (client or "").strip().lower()
-    p = (project or "").strip().lower()
-    return f"{c}__{p}" if p else c
-
-
 class EngagementService:
-    def __init__(self, session_svc, client_cfg_svc=None, commitments_svc=None,
-                 on_register_written=None):
+    def __init__(self, session_svc, client_cfg_svc=None, commitments_svc=None):
         self._sessions = session_svc
         self._client_cfg = client_cfg_svc
         # Optional — when provided, the register surfaces rolled-up
@@ -126,19 +115,11 @@ class EngagementService:
         # engagement view can show "what's still owed across every call
         # on this account." Tolerant of None for tests / older callers.
         self._commitments = commitments_svc
-        # Fires (client_key, project_key) after a register cache file
-        # is successfully (re)written — the portal-push trigger. The
-        # spec is explicit that the trigger is THIS event, not a timer
-        # and not a folder scan: registers regenerate at uneven times,
-        # so anything polling the filesystem pushes stale files and
-        # misses fresh ones. Must never raise into the register path.
-        self._on_register_written = on_register_written
 
     # ---- public API -------------------------------------------------
 
     def build_register(self, client: str, project: str = "") -> dict:
-        """Compute the register for client (+ optional project), write
-        the cache artifact, and return it."""
+        """Compute the register for client (+ optional project)."""
         client_key = (client or "").strip().lower()
         project_key = (project or "").strip().lower()
         if not client_key:
@@ -206,7 +187,7 @@ class EngagementService:
         body["counts"]["outstanding_commitments"] = commit_counts["outstanding"]
         body["counts"]["total_commitments"] = commit_counts["total"]
 
-        register = {
+        return {
             "client": self._display_client(client),
             "project": project or "",
             "generated_at": datetime.datetime.now().isoformat(),
@@ -216,8 +197,6 @@ class EngagementService:
             "commitments": commit_counts,
             **body,
         }
-        self._write_cache(client_key, project_key, register)
-        return register
 
     # ---- pure aggregation core (unit-tested without the server) -----
 
@@ -396,37 +375,3 @@ class EngagementService:
             except Exception:
                 pass
         return (client or "").strip()
-
-    def _write_cache(self, client_key: str, project_key: str,
-                     register: dict) -> None:
-        """Atomic write so a reader (Phase 3 export) never sees a
-        half-written register. Best-effort: a cache write failure must
-        not fail the request — the register is already computed."""
-        try:
-            rec_dir: Path = self._sessions.recordings_dir
-            name = f"engagement_{_scope_key(client_key, project_key)}.register.json"
-            # Keep the filename filesystem-safe (client names are free
-            # text — slashes, colons, etc.).
-            name = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
-            dest = rec_dir / name
-            with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=rec_dir, delete=False,
-                suffix=".tmp",
-            ) as tf:
-                json.dump(register, tf, ensure_ascii=False, indent=2)
-                tmp = Path(tf.name)
-            tmp.replace(dest)
-        except Exception as e:
-            logger.warning(f"engagement register cache write failed: {e}")
-            return
-        # Only after a SUCCESSFUL write — a failed write must not push
-        # a stale file — and only for per-project registers: the
-        # client-level rollup (project "") is the union of the project
-        # registers, and pushing both would file the same items twice
-        # under the same ids, then flap between the two on every run.
-        if self._on_register_written and project_key:
-            try:
-                self._on_register_written(client_key, project_key)
-            except Exception as cb_err:  # noqa: BLE001
-                logger.warning(
-                    f"register-written callback failed: {cb_err}")
