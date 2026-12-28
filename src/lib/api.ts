@@ -2165,7 +2165,7 @@ export const api = {
       } | null;
     }>("/recording/auto-status"),
 
-  // Chrome extension bundling (see settings-view.tsx's ChromeExtensionCard).
+  // Chrome extension bundling (see components/settings/chrome-extension.tsx).
   // `status` is one of "up_to_date" | "update_available" | "unknown_version"
   // | "never_posted" | "unknown" (bundled_version itself unavailable — a
   // dev build with no zip-bundle run) — see backend/services/

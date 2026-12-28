@@ -1,20 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { OpenMeeting } from "@/lib/meeting-tabs";
-import { api, type HubConnection, type HubProgress, type SessionSummary } from "@/lib/api";
+import Box from "@cloudscape-design/components/box";
+import Button from "@cloudscape-design/components/button";
+import Container from "@cloudscape-design/components/container";
+import ExpandableSection from "@cloudscape-design/components/expandable-section";
+import Header from "@cloudscape-design/components/header";
+import ProgressBar from "@cloudscape-design/components/progress-bar";
+import SpaceBetween from "@cloudscape-design/components/space-between";
+import {
+  api, type HubConnection as Connection, type HubProgress, type SessionSummary,
+} from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import { hubFormChanged, reasonOf } from "@/lib/hub-form";
 import { hubMeetingsToFix } from "@/lib/hub-meetings";
-import { hubSending } from "@/lib/hub-progress";
-import { HubMeetingsList } from "@/components/hub-meetings-list";
-import { HubSendProgress } from "@/components/hub-send-progress";
+import { describeHubProgress, hubSending } from "@/lib/hub-progress";
+import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { toast } from "@/lib/notify";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
+import { shortDate } from "@/lib/short-date";
+import { counted } from "@/lib/table-prefs";
+import { Alerted } from "@/components/common/alerted";
+import { Status } from "@/components/common/status";
+import { TextField } from "./fields";
+import { HubMeetings } from "./hub-meetings";
+
+const MEETINGS = ["meeting", "meetings"] as const;
 
 /**
  * The one AI Context Hub connection: hub address, personal access token
@@ -35,7 +45,7 @@ import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
  * left the fields looking saved when nothing was. A failure stays on
  * the card, not only in a toast that is gone in a few seconds.
  */
-export function HubConnectionCard({
+export function HubConnection({
   onRegisterSave, sessions = [], clients = [], onOpenSession, onSessionsChanged,
 }: {
   // Settings passes a setter; the card hands it a function that saves
@@ -48,7 +58,7 @@ export function HubConnectionCard({
   onOpenSession?: OpenMeeting;
   onSessionsChanged?: () => void;
 } = {}) {
-  const [conn, setConn] = useState<HubConnection | null>(null);
+  const [conn, setConn] = useState<Connection | null>(null);
   const [hubUrl, setHubUrl] = useState("");
   const [token, setToken] = useState("");
   const [workspaceId, setWorkspaceId] = useState("");
@@ -164,7 +174,7 @@ export function HubConnectionCard({
     if (n && !(await confirmDialog(
       `${n} meeting${n === 1 ? " has" : "s have"} speakers without a name. `
       + "The hub will show them as SPEAKER_03 and the like until you name "
-      + "them; the record is corrected when you do. Send now?",
+      + "them. Naming them corrects the record. Send now?",
       { title: "Speakers without a name" },
     ))) return;
     setBusy("sync");
@@ -208,147 +218,149 @@ export function HubConnectionCard({
   };
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>AI Context Hub</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <p className="text-sm text-muted-foreground">
-          Sends each processed meeting&apos;s summary, open action items,
-          decisions and the names of who was there (never their email
-          addresses) to your personal hub workspace. Decisions are kept in the
-          meeting&apos;s record, not saved as hub memories. Every client gets
-          its own hub project, named after the client and created the first time one
-          of its meetings is sent. Prep Brief and Live Co-Pilot read that
-          project back. Transcripts and audio are never sent to the hub, and
-          meetings without a client are not sent.
-        </p>
-
+    <Container
+      header={(
+        <Header
+          variant="h2"
+          description="Sends each processed meeting to your own hub workspace, under a project named after its client."
+          actions={connected && (
+            <SpaceBetween direction="horizontal" size="xs">
+              <Button loading={busy === "disconnect"} disabled={!!busy} onClick={() => void disconnect()}>
+                Disconnect
+              </Button>
+              <Button
+                loading={busy === "sync" || sending}
+                disabled={!!busy || !tokenSaved || !!conn?.broken}
+                onClick={() => void syncAll()}
+              >
+                Send past meetings
+              </Button>
+            </SpaceBetween>
+          )}
+        >
+          AI Context Hub
+        </Header>
+      )}
+    >
+      <SpaceBetween size="l">
+        {connected && conn && <ConnectionState conn={conn} />}
+        {connected && progress && <Progress progress={progress} sessions={sessions} />}
         {connected && (
-          <div className="space-y-1 rounded-md border p-3 text-sm">
-            {conn?.broken ? (
-              <p className="flex items-center gap-2 text-destructive">
-                <AlertTriangle className="h-4 w-4" />
-                The hub rejected the access token. Enter a new one and save.
-              </p>
-            ) : !conn?.token_present ? (
-              <p className="flex items-center gap-2 text-amber-600">
-                <AlertTriangle className="h-4 w-4" />
-                Connected on another computer. Enter the access token to send
-                meetings from this one.
-              </p>
-            ) : (
-              <p className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-green-600" />
-                Connected to {conn?.workspace_name || "your workspace"} ({conn?.workspace_id})
-              </p>
-            )}
-            <p className="text-muted-foreground">
-              {conn?.pushed_count ?? 0} meeting{conn?.pushed_count === 1 ? "" : "s"} sent
-              {conn?.last_push_at
-                ? `, last on ${new Date(conn.last_push_at).toLocaleString()}`
-                : ""}
-              {conn?.last_push_result && !conn.last_push_result.startsWith("ok")
-                ? `. Last result: ${conn.last_push_result}`
-                : ""}
-            </p>
-            {!!conn?.clients?.length && (
-              <ul className="text-muted-foreground">
-                {conn.clients.map((c) => (
-                  <li key={c.client}>
-                    {c.project_name || c.client}: hub project {c.project_id}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-
-        {connected && (
-          <HubMeetingsList
+          <HubMeetings
             meetings={toFix}
             clients={clients}
             onOpenSession={onOpenSession}
             onChanged={onSessionsChanged}
           />
         )}
-
-        <div className="space-y-2">
-          <Label htmlFor="hub-url">Hub address</Label>
-          <Input
-            id="hub-url"
-            value={hubUrl}
-            onChange={(e) => setHubUrl(e.target.value)}
-            placeholder="https://hub.example.com"
-            autoComplete="off"
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="hub-token">Personal access token</Label>
-          <Input
-            id="hub-token"
-            type="password"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder={tokenSaved
-              ? "Saved on this computer. Enter a new one to replace it"
-              : "From the hub: Connect AIs, Advanced: access tokens"}
-            autoComplete="off"
-          />
-        </div>
-        <div className="space-y-2">
-          <Label htmlFor="hub-workspace">Workspace ID (optional)</Label>
-          <Input
-            id="hub-workspace"
-            value={workspaceId}
-            onChange={(e) => setWorkspaceId(e.target.value)}
-            placeholder="Leave blank to use your personal workspace"
-            autoComplete="off"
-          />
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={save} disabled={!canSave || !!busy}>
-            {busy === "save" && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+        <TextField
+          label="Hub address"
+          value={hubUrl}
+          onChange={setHubUrl}
+          placeholder="https://hub.example.com"
+        />
+        <TextField
+          label="Personal access token"
+          constraint={tokenSaved
+            ? "One is saved on this computer. Type a new one to replace it."
+            : "In the hub: Connect AIs, then Advanced, then access tokens."}
+          secret
+          value={token}
+          onChange={setToken}
+          placeholder={tokenSaved ? "Saved" : undefined}
+        />
+        <TextField
+          label="Workspace ID (optional)"
+          constraint="Empty is your personal workspace."
+          value={workspaceId}
+          onChange={setWorkspaceId}
+        />
+        {error && (
+          <Alerted header={`${connected ? "Changes not saved" : "Not connected"}: ${error}`} />
+        )}
+        <div className="inline-edit">
+          <Button loading={busy === "save"} disabled={!canSave || !!busy} onClick={() => void save()}>
             {connected ? "Save" : "Connect"}
           </Button>
-          <Button
-            variant="outline"
-            onClick={syncAll}
-            disabled={!!busy || sending || !connected || !conn?.token_present || !!conn?.broken}
-            title={connected ? undefined : "Connect first to send past meetings"}
-          >
-            {(busy === "sync" || sending) && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-            Send past meetings
-          </Button>
-          {connected && (
-            <Button variant="ghost" onClick={disconnect} disabled={!!busy}>
-              Disconnect
-            </Button>
+          {!error && !connected && (
+            <Box variant="small">
+              Not connected yet. Save settings connects it too. After that you can send past meetings.
+              {!!conn?.legacy_bindings && ` ${counted(conn.legacy_bindings, ["client is", "clients are"])
+              } still connected one by one, as in version 2.90. Connecting here takes them over.`}
+            </Box>
           )}
+          {!error && connected && dirty && <Box variant="small">Not saved yet.</Box>}
         </div>
-        {connected && progress && (
-          <HubSendProgress progress={progress} sessions={sessions} />
-        )}
-        {error ? (
-          <p className="flex items-start gap-2 text-sm text-destructive" role="alert">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            {connected ? "Changes not saved" : "Not connected"}: {error}
-          </p>
-        ) : !connected ? (
-          <p className="text-xs text-muted-foreground">
-            Not connected yet. Click Connect (or Save Settings) to connect;
-            Send past meetings becomes available once it is.
-            {!!conn?.legacy_bindings && ` ${conn.legacy_bindings} client${
-              conn.legacy_bindings === 1 ? " is" : "s are"} still connected
-              one by one, as in version 2.90. Connecting here takes them over.`}
-          </p>
-        ) : dirty ? (
-          <p className="text-xs text-muted-foreground">
-            Unsaved changes. Click Save (or Save Settings) to apply them.
-          </p>
-        ) : null}
-      </CardContent>
-    </Card>
+        <ExpandableSection headerText="What is sent">
+          <SpaceBetween size="xs">
+            <Box>
+              The summary, open action items, decisions and the names of who was there, never their
+              email addresses. Decisions are part of the meeting&apos;s record, not hub memories.
+            </Box>
+            <Box>
+              A client&apos;s project is made when its first meeting is sent. Prep Brief and the Live
+              Co-Pilot read that project back.
+            </Box>
+            <Box>Transcripts and audio are never sent, nor are meetings without a client.</Box>
+          </SpaceBetween>
+        </ExpandableSection>
+      </SpaceBetween>
+    </Container>
+  );
+}
+
+function ConnectionState({ conn }: { conn: Connection }) {
+  const said = conn.last_push_result;
+  return (
+    <SpaceBetween size="xxs">
+      {conn.broken ? (
+        <Status type="error">The hub refused the access token. Enter a new one and save.</Status>
+      ) : !conn.token_present ? (
+        <Status type="warning">
+          Connected on another computer. Enter the access token to send meetings from this one.
+        </Status>
+      ) : (
+        <Status type="success">
+          Connected to {conn.workspace_name || "your workspace"} ({conn.workspace_id})
+        </Status>
+      )}
+      <Box color="text-body-secondary">
+        {counted(conn.pushed_count ?? 0, MEETINGS)} sent
+        {conn.last_push_at ? `, last on ${shortDate(conn.last_push_at)}` : ""}
+        {said && !said.startsWith("ok") ? `. The last one: ${said}` : ""}
+      </Box>
+      {!!conn.clients?.length && (
+        <ExpandableSection headerText={counted(conn.clients.length, ["client with a hub project", "clients with a hub project"])}>
+          <ul className="plain-list">
+            {conn.clients.map((c) => (
+              <li key={c.client}>{c.project_name || c.client}: {c.project_id}</li>
+            ))}
+          </ul>
+        </ExpandableSection>
+      )}
+    </SpaceBetween>
+  );
+}
+
+/** How far "Send past meetings" has got, and what did not arrive. */
+function Progress({ progress, sessions }: { progress: HubProgress; sessions: SessionSummary[] }) {
+  const view = describeHubProgress(progress, sessions);
+  if (!view) return null;
+  return (
+    <SpaceBetween size="xs">
+      <ProgressBar
+        value={view.percent}
+        ariaLabel="Meetings sent to the Context Hub"
+        additionalInfo={view.title}
+      />
+      {view.problems.map(({ reason, meetings }) => (
+        <ExpandableSection
+          key={reason}
+          headerText={`${meetings.length} not sent or not complete: ${reason}`}
+        >
+          <ul className="plain-list">{meetings.map((name, i) => <li key={i}>{name}</li>)}</ul>
+        </ExpandableSection>
+      ))}
+    </SpaceBetween>
   );
 }

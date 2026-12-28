@@ -425,14 +425,13 @@ meeting-recorder-v2/
 │   │   ├── decisions-view.tsx        # Decision log
 │   │   ├── commitments-view.tsx      # Who promised what
 │   │   ├── engagement-view.tsx       # Per-client register + Excel export
-│   │   ├── hub-connection-card.tsx   # AI Context Hub (in Settings)
 │   │   ├── knowledge-view.tsx        # Search + on-demand cited answers (one tab)
 │   │   ├── knowledge-results.tsx     # Session / document result rows
 │   │   ├── knowledge-answer.tsx      # Streamed answer thread + citations
-│   │   ├── known-speakers-section.tsx# Speaker profile management (in Settings)
 │   │   ├── clients-view.tsx          # Per-client dashboard
 │   │   ├── prep-brief-view.tsx       # Meeting prep brief generator
-│   │   ├── settings-view.tsx         # Full settings page
+│   │   ├── settings-view.tsx         # Settings: the tabs and the save button
+│   │   ├── settings/                 # A file per card: AI Context Hub, templates, known speakers…
 │   │   ├── usage-guide-view.tsx      # In-app help
 │   │   ├── calendar-monitor.tsx      # Background meeting notifications
 │   │   └── ui/                       # shadcn/ui primitives

@@ -19,6 +19,7 @@ import {
 } from "@/lib/recording-status";
 import { suggestClient } from "@/lib/suggest-client";
 import { isOver, meetingKey } from "@/lib/upcoming";
+import { Alerted } from "@/components/common/alerted";
 import { BriefPanel } from "@/components/record/brief-panel";
 import { CallNotes } from "@/components/record/call-notes";
 import { CaptureMeters } from "@/components/record/capture-meters";
@@ -221,12 +222,9 @@ export function RecordView({
         {recording ? (
           <SpaceBetween size="l">
             {status?.capture_warning && (
-              // Read out at once: Cloudscape's own is not.
-              <div role="alert">
-                <Alert type="error" header={captureWarningTitle(status.capture_warning_code)}>
-                  {status.capture_warning}
-                </Alert>
-              </div>
+              <Alerted header={captureWarningTitle(status.capture_warning_code)}>
+                {status.capture_warning}
+              </Alerted>
             )}
             {(status?.warnings ?? []).map((w) => (
               <Alert key={w.code} type="warning">{w.message}</Alert>

@@ -353,6 +353,61 @@ a.path { color: var(--primary); text-decoration: underline; }
 .strip .thumb { flex: 0 0 120px; block-size: 76px; }
 .strip .thumb img { block-size: 100%; object-fit: cover; }
 
+/* Settings. The tabs stay in reach under the frame's own bars, whose
+   height this is, and so does the button that saves. */
+.settings {
+  /* The page's own shade, which Cloudscape has no name for that lasts. */
+  --page: light-dark(#fcfcfd, #161d26);
+  max-inline-size: 960px;
+}
+.settings > div:first-child > div:first-child {
+  position: sticky;
+  inset-block-start: 98px;
+  z-index: 10;
+  background: var(--page);
+}
+.save-bar {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 10;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-end;
+  padding-block: 10px;
+  margin-block-start: 20px;
+  border-block-start: 1px solid var(--border);
+  background: var(--page);
+}
+.number-box { max-inline-size: 120px; }
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 20px;
+}
+.steps { margin: 0; padding-inline-start: 24px; list-style: decimal; }
+.steps .steps { list-style: disc; }
+.steps li { margin-block: 6px; }
+.log {
+  max-block-size: 320px;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 18px;
+}
+.two-lines {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted-foreground);
+}
+
 /* While files are dragged over the window. */
 .drop-here {
   position: fixed;

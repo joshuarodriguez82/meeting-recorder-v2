@@ -7,3 +7,10 @@ export function shortDate(iso: string | null | undefined, now = new Date(), loca
     ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
   });
 }
+
+/** "today", "1 day ago", "9 days ago", by whole days of 24 hours. */
+export function daysAgo(iso: string, now = new Date()): string {
+  const days = Math.floor((now.getTime() - new Date(iso).getTime()) / 86_400_000);
+  if (days <= 0) return "today";
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}

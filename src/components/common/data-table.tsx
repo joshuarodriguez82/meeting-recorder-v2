@@ -44,6 +44,8 @@ export interface DataTableProps<T> {
   section?: boolean;
   /** Under the table, inside its frame. */
   footer?: ReactNode;
+  /** No find box or pages while every row fits on the smallest page. */
+  plainWhenShort?: boolean;
 }
 
 /**
@@ -54,6 +56,7 @@ export function DataTable<T>({
   id, title, description, noun, items, total = items.length, rowId, columns,
   defaultSort, searchText, searchPlaceholder, filters, filterKey = "",
   onClearFilters, actions, loading = false, empty, activeId, section = false, footer,
+  plainWhenShort = false,
 }: DataTableProps<T>) {
   // Views mount after start-up, never at build time, so storage is there.
   const [pageSize, setPageSize] = useState(() => loadPageSize(id));
@@ -80,6 +83,7 @@ export function DataTable<T>({
   const searching = !!filterProps.filteringText;
   const narrowed = searching || !!filterKey;
   const shown = searching ? filteredItemsCount : items.length;
+  const plain = plainWhenShort && !narrowed && total <= PAGE_SIZES[0];
 
   return (
     <Table<T>
@@ -104,7 +108,7 @@ export function DataTable<T>({
           {title}
         </Header>
       )}
-      filter={(
+      filter={!plain && (
         <SpaceBetween direction="horizontal" size="xs">
           <TextFilter
             {...filterProps}
@@ -115,7 +119,7 @@ export function DataTable<T>({
           {filters}
         </SpaceBetween>
       )}
-      pagination={(
+      pagination={!plain && (
         <Pagination
           {...paginationProps}
           ariaLabels={{
@@ -125,7 +129,7 @@ export function DataTable<T>({
           }}
         />
       )}
-      preferences={(
+      preferences={!plain && (
         <CollectionPreferences
           title="Preferences"
           confirmLabel="Confirm"

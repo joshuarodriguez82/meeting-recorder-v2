@@ -124,6 +124,59 @@ const invite = (over) => ({
   source: 'outlook', ...over,
 });
 
+// A connected hub, by the shape of HubPushService's connection().
+const hub = (over) => ({
+  connected: true, hub_url: 'https://hub.example.com', workspace_id: 'ws1', workspace_name: 'My workspace',
+  token_present: true, enabled: true, broken: false, last_push_at: '2026-10-01T09:00:00',
+  last_push_result: 'ok', pushed_count: 12, clients: [], legacy_bindings: 0, ...over,
+});
+
+// Settings: a box, list or switch by the words beside it.
+const after = (page, label, what) => page.locator('main, [role=main]').first()
+  .getByText(label, { exact: true }).filter({ visible: true }).first().locator(`xpath=following::${what}[1]`);
+const box = (page, label) => after(page, label, '*[self::input or self::textarea]');
+const picker = (page, label) => after(page, label, '*[self::button or @role="combobox"]');
+const flip = (page, label) => page.getByText(label, { exact: true }).filter({ visible: true }).first()
+  .locator('xpath=preceding::*[@role="switch"][1]').click({ force: true });
+
+const settingsTab = (page, tab) =>
+  page.getByRole('main').getByText(tab, { exact: true }).filter({ visible: true }).first().click();
+
+/** Settings, on one of its tabs, with some of them changed. */
+async function openSettings(page, tab, over = {}) {
+  await changeReply(page, '/settings', (s) => ({ ...s, ...over }));
+  const saves = await catchCalls(page, 'POST', '/settings', { ok: true });
+  // Or the backend asks the provider itself for its models.
+  await page.route(`${API}/providers/available-models*`, (route) => route.fulfill({
+    status: 200, json: { models: [], source: 'empty', provider: '', error: null },
+    headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+  }));
+  await open(page);
+  await goTo(page, 'Settings');
+  await visible(page, 'HuggingFace token');
+  if (tab) await settingsTab(page, tab);
+  return saves;
+}
+async function saveSettings(page, saves) {
+  const before = saves.length;
+  await page.getByRole('button', { name: /save settings/i }).click();
+  for (let i = 0; i < 50 && saves.length === before; i++) await page.waitForTimeout(100);
+  assert(saves.length === before + 1, `settings were sent ${saves.length - before} times`);
+  return saves.at(-1);
+}
+async function choose(page, label, option) {
+  await picker(page, label).click();
+  await page.getByRole('option', { name: option }).first().click();
+}
+/** Say yes when it asks, and keep what it asked. */
+function sayYes(page) {
+  const asked = [];
+  page.on('dialog', (d) => { asked.push(d.message()); return d.accept(); });
+  return asked;
+}
+const same = (got, want, what) => assert(
+  JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}`);
+
 /** A machine with sound devices and a calendar, which this one is not. */
 async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
   await changeReply(page, '/audio/devices*', () => ({
@@ -1033,7 +1086,7 @@ const CHECKS = {
     await open(page);
     await goTo(page, 'Settings');
     const y = () => page.evaluate(() => window.scrollY);
-    await visible(page, 'HuggingFace Token');
+    await visible(page, 'HuggingFace token');
     for (const tab of ['Recording & Co-Pilot', 'Setup']) {
       await page.evaluate(() => window.scrollTo(0, 700));
       assert(await y() > 500, `there is not enough to scroll before ${tab}`);
@@ -1079,6 +1132,486 @@ const CHECKS = {
     await visible(page, /Settings saved/);
     assert(saves.length === 1, `settings were sent ${saves.length} times`);
     assert(saves[0]?.whisper_model === 'base', 'the settings sent are not the ones loaded');
+  },
+
+  async 'settings: what was changed on every tab is saved together'(page) {
+    const saves = await openSettings(page, null);
+    await page.getByPlaceholder('hf_...').fill('hf_made_up');
+    await settingsTab(page, 'Templates & Integrations');
+    await box(page, 'Your email address (optional)').fill('user@example.com');
+    await choose(page, 'Calendar source', 'Chrome extension only');
+    await visible(page, /Never contacts Outlook/);
+    await settingsTab(page, 'Recording & Co-Pilot');
+    await flip(page, 'Live transcription during recording');
+    await box(page, 'Auto-screenshot during recording').fill('3');
+    await settingsTab(page, 'Data & Diagnostics');
+    await box(page, 'Processed audio (days)').fill('21');
+    const sent = await saveSettings(page, saves);
+    await visible(page, /Settings saved/);
+    same([sent.hf_token, sent.email_to, sent.calendar_source, sent.live_transcription_enabled,
+      sent.auto_screenshot_interval_minutes, sent.retention_processed_days],
+    ['hf_made_up', 'user@example.com', 'extension', false, 3, 21], 'sent');
+    await settingsTab(page, 'Setup');
+    assert(await page.getByPlaceholder('hf_...').inputValue() === 'hf_made_up', 'the token was lost');
+  },
+
+  async 'settings: picking a provider sets its address and a model, and shows its key'(page) {
+    const saves = await openSettings(page, null);
+    await page.getByPlaceholder('sk-ant-api03-...').waitFor({ state: 'visible' });
+    await choose(page, 'AI provider', /Ollama/);
+    assert(await box(page, 'Base URL').inputValue() === 'http://localhost:11434/v1', 'no address');
+    await seen(page, 'Anthropic API key').waitFor({ state: 'hidden' });
+    let sent = await saveSettings(page, saves);
+    same([sent.ai_provider, sent.openai_base_url, sent.claude_model],
+      ['openai', 'http://localhost:11434/v1', 'llama3.1'], 'Ollama');
+    await choose(page, 'AI provider', /^Groq/);
+    await page.getByPlaceholder('gsk_...').fill('gsk_made_up');
+    sent = await saveSettings(page, saves);
+    same([sent.ai_provider, sent.openai_base_url, sent.claude_model, sent.openai_api_key],
+      ['openai', 'https://api.groq.com/openai/v1', 'llama-3.3-70b-versatile', 'gsk_made_up'], 'Groq');
+    await choose(page, 'AI provider', /^Anthropic/);
+    sent = await saveSettings(page, saves);
+    same([sent.ai_provider, sent.openai_base_url, sent.claude_model],
+      ['anthropic', '', 'claude-haiku-5-5'], 'Anthropic');
+  },
+
+  async 'settings: a model that is not on the list is kept and can be typed'(page) {
+    const saves = await openSettings(page, null, { claude_model: 'claude-next-1' });
+    const model = page.locator('input').filter({ visible: true });
+    const at = async () => {
+      for (const i of await model.all()) if (/^claude-next/.test(await i.inputValue())) return i;
+      return null;
+    };
+    const field = await at();
+    assert(field, 'the model is not shown');
+    await field.fill('claude-next-2');
+    const sent = await saveSettings(page, saves);
+    same(sent.claude_model, 'claude-next-2', 'sent');
+  },
+
+  async 'settings: testing the AI connection says what came back'(page) {
+    await openSettings(page, null);
+    const tests = await catchCalls(page, 'POST', '/diagnostics/llm-test', {
+      ok: false, provider: 'anthropic', model: 'claude-haiku-5-5', scope: 'main', latency_ms: 12,
+      error: 'No API key.',
+    });
+    await page.getByRole('button', { name: 'Test connection' }).click();
+    await visible(page, /Could not reach anthropic/);
+    await visible(page, 'No API key.');
+    same(tests, [{ scope: 'main' }], 'asked');
+  },
+
+  async 'settings: a model of its own for the Co-Pilot is set and taken away again'(page) {
+    const saves = await openSettings(page, 'Recording & Co-Pilot', { live_copilot_enabled: true });
+    await flip(page, 'Use a different model for the Co-Pilot');
+    let sent = await saveSettings(page, saves);
+    same([sent.live_ai_provider, sent.live_claude_model], ['anthropic', 'claude-haiku-5-5'], 'on');
+    await choose(page, 'AI provider', /Ollama/);
+    sent = await saveSettings(page, saves);
+    same([sent.live_ai_provider, sent.live_openai_base_url, sent.live_claude_model, sent.ai_provider],
+      ['openai', 'http://localhost:11434/v1', 'llama3.1', 'anthropic'], 'Ollama');
+    await flip(page, 'Use a different model for the Co-Pilot');
+    sent = await saveSettings(page, saves);
+    same([sent.live_ai_provider, sent.live_openai_base_url, sent.live_claude_model], ['', '', ''], 'off');
+  },
+
+  async 'settings: the Co-Pilot cards are there only when it is on, with what it costs'(page) {
+    await openSettings(page, 'Recording & Co-Pilot');
+    await visible(page, 'Auto-stop');
+    assert(!(await page.getByText('Co-Pilot modes').count()), 'they show while it is off');
+    await flip(page, 'Live Co-Pilot');
+    await visible(page, 'Co-Pilot modes');
+    await visible(page, 'Co-Pilot meeting types');
+    await visible(page, /per hour of recording/);
+    const cost = () => seen(page, /per hour of recording/).innerText();
+    const before = await cost();
+    const hot = page.getByText(/^Quick look/).first().locator('xpath=following::input[1]');
+    await hot.fill('15');
+    await page.keyboard.press('Tab');
+    assert(await cost() !== before, 'the estimate did not follow');
+  },
+
+  async 'settings: a summary template is edited, added and hidden'(page) {
+    sayYes(page);
+    await openSettings(page, 'Templates & Integrations');
+    const calls = [];
+    await page.route(`${API}/templates/**`, (route) => {
+      const q = route.request();
+      calls.push([q.method(), decodeURIComponent(new URL(q.url()).pathname), q.postDataJSON()]);
+      return route.fulfill({
+        status: 200, json: { ok: true, name: 'x', prompt: 'y', is_default: true, default_prompt: 'y' },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await page.getByText('Account Review / QBR', { exact: true }).click();
+    let dialog = page.getByRole('dialog').last();
+    await dialog.locator('textarea').fill('Only the risks.');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await visible(page, /Saved "Account Review/);
+    await page.getByRole('button', { name: /^New/ }).filter({ visible: true }).first().click();
+    dialog = page.getByRole('dialog').last();
+    await dialog.getByPlaceholder(/AWS Connect Discovery/).fill('Acme kickoff');
+    await dialog.locator('textarea').fill('Who does what.');
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await visible(page, 'Saved "Acme kickoff"');
+    await page.getByRole('button', { name: /^Hide/ }).filter({ visible: true }).first().click();
+    await visible(page, 'Template hidden');
+    same(calls.map(([m]) => m), ['PUT', 'PUT', 'DELETE'], 'calls');
+    same(calls[0].slice(1), ['/templates/Account Review / QBR', { prompt: 'Only the risks.' }], 'edit');
+    same(calls[1].slice(1), ['/templates/Acme kickoff', { prompt: 'Who does what.' }], 'new');
+  },
+
+  async 'settings: an edited Co-Pilot mode can be put back'(page) {
+    sayYes(page);
+    await changeReply(page, '/copilot/modes', (all) =>
+      all.map((m, i) => (i ? m : { ...m, prompt: 'Mine' })));
+    await openSettings(page, 'Recording & Co-Pilot', { live_copilot_enabled: true });
+    const resets = [];
+    await page.route(`${API}/copilot/modes/**`, (route) => {
+      resets.push([route.request().method(), new URL(route.request().url()).pathname]);
+      return route.fulfill({
+        status: 200, json: { name: 'Executive', prompt: 'As shipped', is_default: true, default_prompt: 'As shipped' },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await visible(page, 'edited');
+    await page.getByRole('button', { name: /^Reset .*default/ }).first().click();
+    await visible(page, 'Reset to default');
+    same(resets, [['POST', '/copilot/modes/Executive/reset']], 'asked');
+  },
+
+  async 'settings: a skip pattern is added and removed'(page) {
+    await openSettings(page, 'Templates & Integrations');
+    const added = await catchCalls(page, 'POST', '/auto-record/blocklist/patterns',
+      { ok: true, subjects: [], patterns: ['canceled'] });
+    const gone = await catchCalls(page, 'DELETE', '/auto-record/blocklist/patterns',
+      { ok: true, subjects: [], patterns: [] });
+    await page.getByPlaceholder('e.g. canceled').fill('canceled');
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: /^Remove .*canceled/ }).click();
+    await visible(page, /No patterns yet/);
+    same([added, gone], [[{ subject: 'canceled' }], [{ subject: 'canceled' }]], 'asked');
+  },
+
+  async 'settings: the hub form keeps what was typed, and Save settings connects it'(page) {
+    const saves = await openSettings(page, 'Templates & Integrations');
+    const asked = await catchCalls(page, 'POST', '/hub/connection', { ok: true, connection: hub() });
+    await box(page, 'Hub address').fill('https://hub.example.com');
+    await box(page, 'Personal access token').fill('pat_made_up');
+    await settingsTab(page, 'Setup');
+    await settingsTab(page, 'Templates & Integrations');
+    assert(await box(page, 'Hub address').inputValue() === 'https://hub.example.com', 'it was lost');
+    await settingsTab(page, 'Data & Diagnostics');
+    await saveSettings(page, saves);
+    await visible(page, /Context Hub connected/);
+    same(asked, [{ hub_url: 'https://hub.example.com', token: 'pat_made_up', workspace_id: '' }], 'asked');
+    await settingsTab(page, 'Templates & Integrations');
+    await visible(page, /Connected to My workspace/);
+    assert(await box(page, 'Personal access token').inputValue() === '', 'the token still shows');
+  },
+
+  async 'settings: a number can be typed freely, and stays within its limits'(page) {
+    const saves = await openSettings(page, 'Recording & Co-Pilot', { live_copilot_enabled: true });
+    const regular = box(page, 'Regular look (seconds)');
+    await regular.fill('');
+    await regular.pressSequentially('120');
+    assert(await regular.inputValue() === '120', `it reads ${await regular.inputValue()}`);
+    const quick = box(page, 'Quick look (seconds)');
+    await quick.fill('900');
+    await page.keyboard.press('Tab');
+    assert(await quick.inputValue() === '60', `it reads ${await quick.inputValue()}`);
+    const longest = box(page, 'Longest recording (hours)');
+    await longest.fill('');
+    await page.keyboard.press('Tab');
+    assert(await longest.inputValue() === '4', `emptied, it reads ${await longest.inputValue()}`);
+    const sent = await saveSettings(page, saves);
+    same([sent.live_copilot_wide_interval_sec, sent.live_copilot_hot_interval_sec, sent.hard_cap_hours],
+      [120, 60, 4], 'sent');
+  },
+
+  async 'settings: it says when there are changes to save'(page) {
+    const saves = await openSettings(page, null);
+    assert(!(await page.getByText('Unsaved changes').count()), 'it says so before a change');
+    await page.getByPlaceholder('hf_...').fill('hf_made_up');
+    await visible(page, 'Unsaved changes');
+    await saveSettings(page, saves);
+    await page.getByText('Unsaved changes').waitFor({ state: 'detached' });
+  },
+
+  async 'settings: meetings the hub does not have are given a client from the list'(page) {
+    await changeReply(page, '/hub/connection', () => hub());
+    await changeReply(page, '/sessions', (all) => all.map((m, i) => (i ? m
+      : { ...m, client: '', has_summary: true })));
+    await openSettings(page, 'Templates & Integrations');
+    const sent = [];
+    await page.route(`${API}/sessions/*`, (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({
+        status: 200, json: { ok: true },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await page.getByRole('button', { name: 'Assign clients' }).click();
+    const client = page.getByRole('combobox', { name: /^Client for/ }).first();
+    await client.fill('Acme');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Assign', exact: true }).first().click();
+    await visible(page, /Filed under Acme/);
+    same(sent, [{ client: 'Acme' }], 'sent');
+  },
+
+  async 'settings: naming speakers for the hub opens the meeting at its speakers'(page) {
+    await changeReply(page, '/hub/connection', () => hub());
+    await changeReply(page, '/sessions', (all) => all.map((m) => (m.display_name === 'Acme design workshop'
+      ? { ...m, client: 'Acme', has_summary: true, speakers: { SPEAKER_00: { display_name: 'SPEAKER_00' } } } : m)));
+    await openSettings(page, 'Templates & Integrations');
+    await page.getByRole('button', { name: 'Name speakers' }).click();
+    await page.getByRole('link', { name: 'Acme design workshop' }).click();
+    const tab = page.getByRole('tab', { name: 'Speakers' });
+    await tab.waitFor({ state: 'visible' });
+    assert(await tab.getAttribute('aria-selected') === 'true', 'it opened on another tab');
+  },
+
+  async 'settings: a hub that refuses says why, and keeps saying it'(page) {
+    await openSettings(page, 'Templates & Integrations');
+    await page.route(`${API}/hub/connection`, (route) => (route.request().method() === 'POST'
+      ? route.fulfill({
+        status: 400, json: { type: 'about:blank', title: 'Bad Request', status: 400, detail: 'That token is not valid.' },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      }) : route.fallback()));
+    await box(page, 'Hub address').fill('https://hub.example.com');
+    await box(page, 'Personal access token').fill('pat_made_up');
+    await page.getByRole('button', { name: 'Connect', exact: true }).click();
+    await visible(page, /Not connected: That token is not valid/);
+    await page.waitForTimeout(500);
+    assert(await page.getByRole('main').getByText(/That token is not valid/).count(), 'only the message said it');
+  },
+
+  async 'settings: past meetings are sent, with progress and what failed'(page) {
+    sayYes(page);
+    await changeReply(page, '/hub/connection', () => hub());
+    let progress = (p) => p;
+    await changeReply(page, '/hub/progress', (p) => progress(p));
+    await openSettings(page, 'Templates & Integrations');
+    const sent = await catchCalls(page, 'POST', '/hub/sync-all', { ok: true, queued: 62, skipped_no_client: 2 });
+    progress = (p) => ({ ...p, total: 62, sent: 20 });
+    await page.getByRole('button', { name: 'Send past meetings' }).click();
+    await page.getByRole('progressbar').first().waitFor({ state: 'visible' });
+    await visible(page, /20 of 62/);
+    progress = (p) => ({
+      ...p, total: 62, sent: 61, finished_at: new Date().toISOString(),
+      failed: [{ session_id: 'demo0001', reason: 'The record is too large.' }],
+    });
+    await visible(page, /The record is too large/);
+    assert(sent.length === 1, `asked ${sent.length} times`);
+  },
+
+  async 'settings: known speakers are renamed, merged and deleted'(page) {
+    sayYes(page);
+    const person = (id, name) => ({
+      profile_id: id, display_name: name, created_at: '2026-10-01T09:00:00',
+      updated_at: `2026-10-0${id.slice(-1)}T09:00:00`, confirmation_count: 2, session_count: 3,
+      sessions_seen_in: ['demo0001'],
+    });
+    await changeReply(page, '/speaker-profiles', () => [person('sp1', 'Jane Doe'), person('sp2', 'Jane D.')]);
+    await openSettings(page, 'Data & Diagnostics');
+    const calls = [];
+    await page.route(`${API}/speaker-profiles/**`, (route) => {
+      const q = route.request();
+      calls.push([q.method(), new URL(q.url()).pathname, q.postDataJSON()]);
+      return route.fulfill({
+        status: 200, json: { ok: true },
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      });
+    });
+    await page.getByRole('button', { name: /^(Rename )?Jane D\.$/ }).click();
+    await page.locator('input').filter({ visible: true }).and(page.locator(':focus')).fill('Jane Roe');
+    await page.keyboard.press('Enter');
+    await visible(page, /Renamed/);
+    for (const name of ['Jane Doe', 'Jane D.']) {
+      await page.getByRole('checkbox', { name: `Select ${name}`, exact: true }).check({ force: true });
+    }
+    await page.getByPlaceholder('Name for the merged profile').fill('Jane Doe');
+    await page.getByRole('button', { name: 'Merge', exact: true }).click();
+    await visible(page, /Merged 2 profiles/);
+    await page.getByRole('button', { name: /^Delete (this profile|Jane)/ }).first().click();
+    await visible(page, /^Deleted "/);
+    same(calls[0], ['PATCH', '/speaker-profiles/sp2', { display_name: 'Jane Roe' }], 'rename');
+    same(calls[1], ['POST', '/speaker-profiles/merge', { profile_ids: ['sp1', 'sp2'], display_name: 'Jane Doe' }], 'merge');
+    assert(calls[2][0] === 'DELETE', JSON.stringify(calls[2]));
+  },
+
+  async 'settings: terminology is saved as terms and corrections'(page) {
+    await openSettings(page, 'Data & Diagnostics');
+    const saved = await catchCalls(page, 'PUT', '/terminology', { terms: ['Zorg'], corrections: { sorg: 'Zorg' } });
+    const terms = page.locator('textarea').filter({ visible: true });
+    await visible(page, 'Domain terminology');
+    await page.getByRole('button', { name: 'Save terminology' }).waitFor({ state: 'visible' });
+    await terms.nth(0).fill('Zorg\n\n Globex ');
+    await terms.nth(1).fill('Sorg = Zorg\nnot one');
+    await page.getByRole('button', { name: 'Save terminology' }).click();
+    await visible(page, 'Terminology saved');
+    same(saved, [{ terms: ['Zorg', 'Globex'], corrections: { sorg: 'Zorg' } }], 'sent');
+  },
+
+  async 'settings: old audio is cleaned up by the days on screen'(page) {
+    sayYes(page);
+    await openSettings(page, 'Data & Diagnostics');
+    const asked = [];
+    await page.route(`${API}/retention/cleanup*`, (route) => {
+      asked.push(new URL(route.request().url()).search);
+      return route.fulfill({
+        status: 200, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+        json: { deleted_count: 2, bytes_freed: 1048576, processed_deleted: 2, unprocessed_deleted: 0, orphans_deleted: 0 },
+      });
+    });
+    await box(page, 'Processed audio (days)').fill('21');
+    await page.getByRole('button', { name: 'Clean up now' }).click();
+    await visible(page, /Freed .* from 2 files/);
+    same(asked, ['?processed_days=21&unprocessed_days=30'], 'asked');
+  },
+
+  async 'settings: empty meetings are listed and deleted after asking'(page) {
+    await changeReply(page, '/ghost-sessions', (g) => ({ ...g, count: 2 }));
+    await openSettings(page, 'Data & Diagnostics');
+    const gone = await catchCalls(page, 'DELETE', '/ghost-sessions', { deleted: ['a', 'b'], errors: [] });
+    const asked = sayYes(page);
+    await page.getByRole('button', { name: /^Delete 2 / }).click();
+    await visible(page, /Deleted 2 /);
+    same(gone, [{ min_age_days: 0 }], 'sent');
+    assert(asked.length === 1, 'it did not ask first');
+  },
+
+  async 'settings: diagnostics are exported, and say what is in them'(page) {
+    await openSettings(page, 'Data & Diagnostics');
+    await visible(page, 'What the zip will contain');
+    await visible(page, 'No transcripts or transcript text');
+    await catchCalls(page, 'POST', '/diagnostics/export', {
+      ok: true, path: '/tmp/example/diagnostics.zip', filename: 'diagnostics.zip', bytes: 2048,
+      members: ['manifest.json'], descriptions: {}, excluded: ['No audio or recordings'],
+    });
+    const opened = await catchCalls(page, 'POST', '/system/open-folder', { ok: true, path: '/tmp/example' });
+    await page.getByRole('button', { name: 'Export diagnostics' }).click();
+    await visible(page, 'What this zip contains');
+    await page.getByRole('button', { name: /^Show( in folder)?$/ }).click();
+    await page.waitForTimeout(300);
+    same(opened, [{ kind: 'path', path: '/tmp/example' }], 'opened');
+  },
+
+  async 'settings: the health list and a recent crash show'(page) {
+    await changeReply(page, '/diagnostics', (d) => ({
+      ...d, log_tail: 'a line of the log', crash_tail: 'Fatal Python error', crash_is_recent: true,
+      last_crash_at: new Date(Date.now() - 86_400_000).toISOString(),
+    }));
+    await openSettings(page, 'Data & Diagnostics');
+    await visible(page, 'No input devices found');
+    await visible(page, 'The backend crashed recently');
+    await visible(page, /1 day ago/);
+    await page.getByRole('button', { name: /recent backend log/i }).click();
+    await visible(page, 'a line of the log');
+    await page.getByRole('button', { name: /(show )?crash log/i }).first().click();
+    await visible(page, 'Fatal Python error');
+  },
+
+  async 'settings: AI assistant access is turned on and a tool is set up'(page) {
+    let status = (s) => s;
+    await changeReply(page, '/integrations/mcp/status', (s) => status(s));
+    await openSettings(page, 'Templates & Integrations');
+    await visible(page, 'Not turned on yet');
+    await page.route(`${API}/integrations/mcp/install`, async (route) => route.fulfill({
+      status: 200, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+      json: {
+        ok: true, output: '', status: {
+          bundled: true, installed: true, ready: true, mcp_dir: '/app/mcp-server',
+          launcher: '/app/mcp-server/run_mcp_server.py', python: '/app/python', last_client_seen_at: null,
+        },
+      },
+    }));
+    await page.getByRole('button', { name: 'Turn on', exact: true }).click();
+    await visible(page, /^Ready/);
+    await visible(page, /No AI assistant has used this/);
+    const setUp = await catchCalls(page, 'POST', '/integrations/mcp/clients/claude-desktop', {
+      ok: true, client: 'claude-desktop', path: '/app/config.json', created: true,
+    });
+    await page.getByText('Claude Desktop', { exact: true }).filter({ visible: true }).first().click();
+    await page.getByRole('button', { name: 'Set up Claude Desktop' }).click();
+    await visible(page, /Written to \/app\/config\.json/);
+    assert(setUp.length === 1, `asked ${setUp.length} times`);
+    const snippet = page.locator('textarea, pre, code').filter({ hasText: 'run_mcp_server.py' });
+    const inBox = await page.locator('textarea').evaluateAll((all) =>
+      all.some((t) => t.value.includes('/app/mcp-server/run_mcp_server.py')));
+    assert(inBox || await snippet.count(), 'the config to paste is not there');
+  },
+
+  async 'settings: the access token is hidden until asked for'(page) {
+    await openSettings(page, 'Templates & Integrations');
+    const hidden = page.locator('input[type=password][readonly]').filter({ visible: true });
+    await hidden.first().waitFor({ state: 'visible' });
+    const before = await hidden.count();
+    await page.getByRole('button', { name: /^Show( token)?$/ }).first().click();
+    await page.waitForTimeout(200);
+    assert(await hidden.count() === before - 1, 'the token did not show');
+  },
+
+  async 'settings: an older Chrome extension is told apart, and its files are written'(page) {
+    await changeReply(page, '/extension/info', (i) => ({
+      ...i, status: 'update_available', last_seen_version: '1.20.0', last_seen_at: '2026-10-01T09:00:00',
+    }));
+    await openSettings(page, 'Templates & Integrations');
+    await visible(page, /older than the version this app ships/);
+    await catchCalls(page, 'POST', '/extension/install',
+      { ok: true, path: '/tmp/example/chrome-extension', files: ['manifest.json'], file_count: 1 });
+    await page.getByRole('button', { name: /Install.*extension files/ }).click();
+    await visible(page, /Wrote 1 file to/);
+  },
+
+  async 'settings: the archive says how far it is, and syncs'(page) {
+    const archive = (a) => ({
+      ...a, folder: '/tmp/example/archive', folder_present: true, sessions_in_archive: 60, pending: 4,
+    });
+    await changeReply(page, '/sessions/archive-status', archive);
+    await openSettings(page, null, { session_archive_dir: '/tmp/example/archive' });
+    await visible(page, /4\s*(pending|to copy)/);
+    const asked = await catchCalls(page, 'POST', '/sessions/archive/sync', {
+      folder: '/tmp/example/archive', folder_present: true, sessions_in_archive: 60, sessions_local: 64,
+      pending: 4, queued: 4,
+    });
+    await page.getByRole('button', { name: 'Sync now' }).click();
+    await visible(page, /Queued 4 sessions/);
+    assert(asked.length === 1, `asked ${asked.length} times`);
+  },
+
+  async 'settings: a graphics runtime installs and then asks for a restart'(page) {
+    let task = { running: false, phase: 'idle', message: '', progress_lines: [] };
+    await changeReply(page, '/gpu/status', (g) => ({
+      ...g, current: 'cpu', task,
+      detected: { ...g.detected, nvidia: true, gpus: ['Example RTX'], platform: 'windows', recommended: 'cuda' },
+    }));
+    await openSettings(page, 'Recording & Co-Pilot');
+    await visible(page, /Example RTX/);
+    const asked = await catchCalls(page, 'POST', '/gpu/install', { ok: true, backend: 'cuda' });
+    task = { running: true, phase: 'installing', message: 'Downloading.', progress_lines: ['a line'] };
+    await page.getByRole('button', { name: /^Use (This|NVIDIA)/ }).last().click();
+    await visible(page, 'Downloading.');
+    task = { running: false, phase: 'complete', message: 'Done.', progress_lines: ['a line'] };
+    await page.getByRole('button', { name: 'Restart backend now' }).waitFor({ state: 'visible' });
+    same(asked, [{ backend: 'cuda' }], 'asked');
+  },
+
+  async 'settings: meetings missing from search are indexed'(page) {
+    let done = 60;
+    await changeReply(page, '/search/index/status', (s) => ({ ...s, available: true, indexed_sessions: done }));
+    await openSettings(page, 'Data & Diagnostics');
+    await page.route(`${API}/search/index/backfill*`, (route) => {
+      done = 64;
+      return route.fulfill({
+        status: 200, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+        json: { embedded_count: 4, remaining: 0, failed_count: 0, total_candidates: 4 },
+      });
+    });
+    await page.getByRole('button', { name: /^Index 4 / }).click();
+    await visible(page, /All (sessions|meetings) indexed/);
   },
 
   async 'appearance: dark mode stays after a restart'(page) {

@@ -301,8 +301,8 @@ jobs:
         # root) as its own zip alongside the .exe and .msi. Users
         # download, extract, then "Load unpacked" in chrome://extensions.
         # See backend/server.py:/briefing/extension-import for the
-        # receiving endpoint and src/components/settings-view.tsx:
-        # ChromeExtensionCard for the user-facing setup UI.
+        # receiving endpoint and src/components/settings/chrome-extension.tsx
+        # for the user-facing setup UI.
         run: |
           if (Test-Path chrome-extension) {
             # Without its tests, which are for this repository only.

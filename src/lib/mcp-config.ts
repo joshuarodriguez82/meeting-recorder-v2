@@ -1,11 +1,11 @@
 /**
  * The MCP client configuration the Settings card hands the user.
  *
- * A separate module rather than inline in settings-view.tsx for the
+ * A separate module rather than inline in the Settings card for the
  * same reason `health_payload` and `calendar_availability` are pure
  * functions in the backend: this is the string a user pastes into
- * another program, and it needs to be assertable without rendering a
- * 3,000-line settings screen.
+ * another program, and it needs to be assertable without rendering
+ * Settings.
  *
  * v2.72.0 built it inline and shipped a POSIX line continuation in it.
  * cmd.exe has no line continuation, so the first Windows user to paste
