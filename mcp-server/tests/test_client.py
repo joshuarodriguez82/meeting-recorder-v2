@@ -201,7 +201,6 @@ async def test_client_never_issues_a_mutating_request():
     await api.list_sessions()
     await api.get_session("session_20260714_101500")
     await api.ask("x")
-    await api.portal_bindings()
     await api.hub_bindings()
     await api.list_commitments()
 
@@ -210,7 +209,7 @@ async def test_client_never_issues_a_mutating_request():
     assert called == {
         "health", "verify", "index_status", "semantic_search",
         "client_configs", "client_knowledge", "list_sessions", "get_session",
-        "ask", "portal_bindings", "hub_bindings", "list_commitments",
+        "ask", "hub_bindings", "list_commitments",
     }, "a new method has to be called above"
 
     allowed = {
@@ -222,7 +221,6 @@ async def test_client_never_issues_a_mutating_request():
         ("GET", "/sessions"),
         ("GET", "/sessions/session_20260714_101500"),
         ("POST", "/qa/stream"),
-        ("GET", "/portal/bindings"),
         ("GET", "/hub/bindings"),
         ("GET", "/commitments"),
     }

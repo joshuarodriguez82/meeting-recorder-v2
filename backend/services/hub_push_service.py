@@ -1,8 +1,7 @@
 """
 AI Context Hub sync: push structured meeting outcomes and pull project context.
 
-Modeled on `services/portal_push_service.py` so nothing runs on the
-`record -> finalize -> process` hot path:
+Nothing here runs on the `record -> finalize -> process` hot path:
 
   - Transport: stateless Streamable HTTP JSON-RPC (`POST {hubUrl}/mcp`,
     `method: "tools/call"`), using a Hub Personal Access Token
@@ -72,7 +71,7 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _WS_KIND_HEAD_RE = re.compile(r"^Workspace\b[^|\n]*\|\s*([a-zA-Z0-9_-]+)\s*\|", re.IGNORECASE)
 # One line of list_projects output, as the hub writes it:
 #   - **P-37** Engagements (active)
-#   - **P-8** SA Tools Portal (private notes) (active) | repos: ...
+#   - **P-8** Acme Rollout (private notes) (active) | repos: ...
 _PROJECT_LINE_RE = re.compile(
     r"^\s*-\s*\*\*(P-[1-9][0-9]*)\*\*\s+(.+?)\s+\(([a-z][a-z _-]*)\)\s*(?:\|.*)?$"
 )
@@ -114,7 +113,7 @@ class HubBindingBroken(Exception):
 
 
 def scope_key(client_key: str, project_key: str = "") -> str:
-    """Stable scope key shared with portal_push_service."""
+    """Stable key for one client and, if given, project."""
     c = (client_key or "").strip().lower()
     p = (project_key or "").strip().lower()
     raw = f"{c}__{p}" if p else c

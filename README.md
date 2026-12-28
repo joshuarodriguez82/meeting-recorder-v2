@@ -153,7 +153,7 @@ your transcripts off the internet.
   (Cline / Continue), Zed, Windsurf and any other MCP client. Tools:
   semantic search across transcripts and Knowledge Folder documents,
   cited Q&A, outstanding commitments (overdue first), client and meeting
-  listings, single-meeting fetch, and the SA Tools Portal binding for a
+  listings, single-meeting fetch, and the AI Context Hub project of a
   client.
 - **HTTP + OpenAPI** — the backend serves a full OpenAPI 3 spec at
   `/openapi.json`, for anything that doesn't speak MCP.

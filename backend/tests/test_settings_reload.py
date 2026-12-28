@@ -32,7 +32,7 @@ def _save(server, **changes):
 
 
 def _push_threads():
-    return sum(t.name in ("hub-push-worker", "portal-push-worker")
+    return sum(t.name == "hub-push-worker"
                for t in threading.enumerate())
 
 
@@ -46,8 +46,8 @@ def test_a_save_leaves_no_threads_behind(app):
 
 def test_a_save_keeps_what_holds_locks_queues_and_audio(app):
     svc = app.svc
-    kept = ("hub_push_svc", "hub_push_worker", "portal_push_svc",
-            "portal_push_worker", "speaker_profile_svc", "recording_svc")
+    kept = ("hub_push_svc", "hub_push_worker",
+            "speaker_profile_svc", "recording_svc")
     before = [getattr(svc, name) for name in kept]
     svc.models_ready = True
     _save(app, silence_warn_min=7)
@@ -62,12 +62,10 @@ def test_a_save_keeps_what_holds_locks_queues_and_audio(app):
 def test_another_recordings_folder_takes_the_hub_connection_along(app, tmp_path):
     old = app.svc.settings.recordings_dir
     app.svc.hub_push_svc._write({"@connection": {"hubUrl": "https://hub.example"}})
-    (app.svc.hub_push_svc._dir / "portal_bindings.json").write_text('{"a": {}}')
     new = tmp_path / "elsewhere"
     _save(app, recordings_dir=str(new))
     assert app.svc.hub_push_svc._dir == new != old
     assert app.svc.hub_push_svc._read()["@connection"]
-    assert (new / "portal_bindings.json").exists()
 
 
 @pytest.mark.parametrize("busy", ["processing", "finishing"])

@@ -8,7 +8,6 @@ import {
   type EngagementRecord,
   type EngagementOverlay,
 } from "@/lib/api";
-import { PortalSyncControls } from "@/components/portal-sync-controls";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -239,17 +238,6 @@ export function EngagementView({ sessions }: Props) {
           )}
           Export to Excel
         </Button>
-
-        {/* Sync-only here. BINDING management lives in the Clients tab
-            with the rest of the per-client/per-project configuration
-            — configuration buried inside a viewing screen is the wrong
-            place for it, and this view is where the register is READ,
-            so the only portal control it keeps is the action on the
-            data being looked at. Visible only when a specific project
-            is chosen: bindings are strictly per-project. */}
-        {client && project && (
-          <PortalSyncControls client={client} project={project} mode="sync-only" />
-        )}
       </div>
 
       {!client && (

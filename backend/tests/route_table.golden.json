@@ -495,30 +495,6 @@
   ]
  ],
  [
-  "/portal/bind",
-  [
-   "POST"
-  ]
- ],
- [
-  "/portal/bindings",
-  [
-   "GET"
-  ]
- ],
- [
-  "/portal/sync",
-  [
-   "POST"
-  ]
- ],
- [
-  "/portal/unbind",
-  [
-   "POST"
-  ]
- ],
- [
   "/prep-brief",
   [
    "POST"

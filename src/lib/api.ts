@@ -129,31 +129,6 @@ export interface TemplateEntry {
   default_prompt: string | null;
 }
 
-export interface PortalBinding {
-  client: string;
-  project: string;
-  customerId: string;
-  opportunityName: string;
-  parentName: string;
-  // From the pasted connection block: apiBase is the push target (the
-  // API Gateway host); portalUrl is the website, display only.
-  apiBase?: string;
-  portalUrl?: string;
-  // Computed PER MACHINE by /portal/bindings, never stored: the
-  // bindings file roams with the recordings dir; each machine's
-  // keychain does not. False on a machine that hasn't pasted the
-  // connection block yet — a paste-once state, not a broken binding.
-  token_present?: boolean;
-  boundAt: string;
-  enabled: boolean;
-  // Set when the portal rejected the edit token (403). Pushes stop
-  // until the user re-binds; the reason says so.
-  broken?: boolean;
-  broken_reason?: string;
-  last_push_at?: string | null;
-  last_push_result?: string | null;
-}
-
 // The one AI Context Hub connection set in Settings. Every client uses
 // it; each client's meetings go to the hub project named after the
 // client, created on its first pushed meeting. Never holds the token.
@@ -260,10 +235,6 @@ export interface Settings {
   live_claude_model: string;
   live_openai_api_key: string;
   live_openai_base_url: string;
-  // SA Tools Portal base URL (engagement-register push). A setting,
-  // not a constant — the portal has dev and prod hosts. Empty = the
-  // integration is off.
-  portal_url: string;
   live_anthropic_api_key: string;
   // Active co-pilot persona + meeting-type modifier names. Resolved
   // through the mode / meeting-type libraries (separate from the
@@ -1242,36 +1213,6 @@ export interface McpClientState {
 }
 
 export const api = {
-  // ── SA Tools Portal (engagement-register push) ────────────────────
-  portalBindings: (): Promise<Record<string, PortalBinding>> =>
-    request("/portal/bindings"),
-  portalBind: (body: {
-    client: string; project: string;
-    // The portal's connection block, pasted verbatim — the primary
-    // bind path. Carries the edit token, so it gets the same
-    // sent-once, never-echoed treatment.
-    connection?: string;
-    // Manual fields, used only when no block is pasted.
-    customer_id?: string;
-    opportunity_name?: string; parent_name?: string;
-    // The edit token. Sent once, stored in the OS keychain server-side,
-    // never echoed back by any endpoint.
-    edit_token?: string;
-  }): Promise<{ ok: boolean; binding: PortalBinding }> =>
-    request("/portal/bind", { method: "POST", body: JSON.stringify(body) }),
-  portalUnbind: (body: { client: string; project: string }): Promise<{ ok: boolean }> =>
-    request("/portal/unbind", { method: "POST", body: JSON.stringify(body) }),
-  portalSync: (body: { client: string; project: string }): Promise<{
-    ok: boolean; added?: number; updated?: number; items?: number; sessions?: number;
-    // What the app SENT, so "0 added, 0 updated" can be told apart
-    // from "the register was empty" and from "wrong project".
-    sent?: {
-      session_count: number; action_items: number; decisions: number;
-      requirements: number; open_questions: number; total: number;
-    };
-  }> =>
-    request("/portal/sync", { method: "POST", body: JSON.stringify(body) }),
-
   // ── AI Context Hub (meeting outcomes push, project context pull) ──
   hubConnection: (): Promise<HubConnection> => request("/hub/connection"),
   // A blank token keeps the one already saved for the same hub address;

@@ -1,18 +1,11 @@
-"""The tool surface must match the agreed spec — enforced, not asserted.
+"""The tool surface must match docs/mcp-tool-spec.md: enforced, not asserted.
 
-`docs/mcp-tool-spec.md` is a contract negotiated with the session
-building the SA Tools Portal, because the two servers are meant to be
-mounted in one assistant at the same time. The two surfaces had already
-drifted apart once without either side noticing, which is the whole
-reason the spec exists.
-
-A naming document nothing enforces is how that drift happened. So this
-test reads the spec file itself and holds the code to it: the registered
-tool names must match §4 exactly — no extras, none missing — and the
-join identifiers from §3 must actually be emitted.
+A naming document nothing enforces drifts. So this test reads the spec
+file itself and holds the code to it: the registered tool names must match
+§3 exactly, no extras and none missing.
 
 If you are renaming a tool or adding one, the spec is the thing to edit
-first; this test is what tells you the other repo needs to hear about it.
+first.
 """
 
 from __future__ import annotations
@@ -31,14 +24,10 @@ def _spec_text() -> str:
 
 
 def _spec_tool_names() -> set:
-    """Tool names from the recorder table in §4.
-
-    Read from the backticked first column between the recorder heading
-    and the portal heading, so the portal's table cannot leak in.
-    """
+    """Tool names from the backticked first column of the table in §3."""
     text = _spec_text()
-    start = text.index("### Recorder surface")
-    end = text.index("### Portal surface")
+    start = text.index("## 3. Tool naming")
+    end = text.index("## 4. Reaching the backend")
     section = text[start:end]
     return set(re.findall(r"^\|\s*`([a-z_]+)`\s*\|", section, re.M))
 
@@ -67,16 +56,14 @@ def test_registered_tools_match_the_spec_exactly():
     spec = _spec_tool_names()
     live = _registered_tool_names()
     assert live == spec, (
-        "the MCP tool surface has drifted from docs/mcp-tool-spec.md — "
-        "the portal session builds against that file, so update it and "
-        "tell them.\n"
+        "the MCP tool surface has drifted from docs/mcp-tool-spec.md\n"
         f"  registered but not in the spec: {sorted(live - spec) or 'none'}\n"
         f"  in the spec but not registered: {sorted(spec - live) or 'none'}")
 
 
 def test_no_tool_reuses_the_overloaded_session_noun():
     """`session` also means a Claude Code session; a tool named for it is
-    one a model gets right only sometimes. Agreed rename, §2."""
+    one a model gets right only sometimes, §1."""
     live = _registered_tool_names()
     offenders = [n for n in live if "session" in n]
     assert not offenders, (
@@ -84,16 +71,8 @@ def test_no_tool_reuses_the_overloaded_session_noun():
         f"{offenders}. Meetings are 'meeting' on this surface.")
 
 
-def test_portal_prefixed_names_are_not_claimed_here():
-    """The portal owns `portal_*`. Taking one from this side would
-    collide in an assistant with both servers mounted."""
-    live = _registered_tool_names()
-    assert not [n for n in live if n.startswith("portal_")], live
-
-
 def test_every_tool_is_verb_noun():
-    """§4. `assumptions` on the portal side was the violation that
-    prompted the rule; this end must not add one."""
+    """§3."""
     verbs = ("list", "get", "search", "ask", "find", "create", "update")
     bad = [n for n in _registered_tool_names()
            if not n.startswith(tuple(v + "_" for v in verbs))]
@@ -101,23 +80,8 @@ def test_every_tool_is_verb_noun():
 
 
 def test_the_join_identifiers_are_named_in_the_spec():
-    """The identifiers are the portal's, echoed verbatim. If these
-    spellings change, both repos have to move together."""
     text = _spec_text()
-    assert "customerId" in text
-    assert "opportunityName" in text
-    assert "parentCustomerId" in text, (
-        "the spec must record that the company level is parentCustomerId, "
-        "not customerId — getting this backwards is the error that cost a "
-        "round trip with the portal session")
-    assert "No MCP *tool* emits a field named `opportunity`" in text, (
-        "the spec must keep the `opportunity` vs `opportunityId` collision "
-        "warning — both read as synonyms and are not")
-    assert "connection block is a different contract" in text, (
-        "the spec must keep wire format and tool surface separate: the "
-        "block's `opportunity` key is frozen by deployment, the tool "
-        "surface is free to be correct. Conflating them either breaks "
-        "installed bindings or re-imports the collision")
+    assert "`workspaceId`" in text and "`projectId`" in text
     assert "session_id" in text, (
         "the spec must keep stating that the identifier parameter stays "
         "session_id even though the tool is get_meeting")

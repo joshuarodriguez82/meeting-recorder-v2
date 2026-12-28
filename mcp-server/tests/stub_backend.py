@@ -259,48 +259,6 @@ COMMITMENTS = [
 ]
 
 
-
-# Bindings keyed by the recorder's scope slug (client__project). ACME
-# has ONE customer across two projects; "Oddity" deliberately has two
-# DIFFERENT customers so the ambiguity path is exercised.
-def _portal_binding(client: str, project: str, customer_id: str,
-                    opportunity: str, token_present: bool,
-                    **extra: Any) -> Dict[str, Any]:
-    """One entry of PortalPushService.bindings_with_token_state()."""
-    return {
-        "client": client, "project": project,
-        "customerId": customer_id, "opportunityName": opportunity,
-        "parentName": "", "apiBase": "https://api.example.com",
-        "portalUrl": "https://portal.example.com",
-        "boundAt": "2026-08-20T10:15:00+00:00", "enabled": True,
-        "broken": False, "broken_reason": "",
-        "last_push_at": None, "last_push_result": None,
-        **extra, "token_present": token_present,
-    }
-
-
-PORTAL_BINDINGS = {
-    # customerId is the portal's PER-OPPORTUNITY primary key (a UUID per
-    # opportunity record), so ACME's two bound projects carry DIFFERENT
-    # customerIds. That is the ordinary shape of a multi-opportunity
-    # client, not a conflict.
-    "acme__ccaas_migration": _portal_binding(
-        "acme", "ccaas migration", "cus_acme_ccaas",
-        "ACME CCaaS Migration", True),
-    "acme__support_retainer": _portal_binding(
-        "acme", "support retainer", "cus_acme_retainer",
-        "ACME Support Retainer", False),
-    # A PARENT-company block pasted into a per-project binding — the
-    # mis-paste the portal's isParentCompany field exists to expose. Kept
-    # as the block has it, and only when it has it.
-    "umbrella__rollout": _portal_binding(
-        "umbrella", "rollout", "cus_umbrella_parent", "Umbrella Corp", True,
-        isParentCompany=True),
-    # Single bound project -> resolves to one customerId.
-    "initech__rollout": _portal_binding(
-        "initech", "rollout", "cus_initech_rollout", "Initech Rollout", True),
-}
-
 # HubPushService.bindings_with_token_state() for the Settings connection.
 # clientProjects is keyed by the client's name in lower case, spaces and all.
 HUB_BINDINGS = {
@@ -383,8 +341,6 @@ def make_transport(
                 "results": hits[: body.get("top_k", 10)],
                 "query": body.get("query", "")})
 
-        if path == "/portal/bindings":
-            return httpx.Response(200, json=PORTAL_BINDINGS)
 
         if path == "/hub/bindings":
             return httpx.Response(200, json=HUB_BINDINGS)

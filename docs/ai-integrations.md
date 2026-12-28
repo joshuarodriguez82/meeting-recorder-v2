@@ -216,10 +216,10 @@ whether an authenticated call succeeded. That is the fastest way to tell
 | `search_meetings` | "what did we say about the cutover window?" — semantic search across every transcript **and** client Knowledge Folder document |
 | `ask_knowledge_base` | a cited answer rather than a list of hits |
 | `list_open_commitments` | "what do I still owe?" — outstanding commitments, **overdue first**, with owner, due date, client and the session to cite |
-| `list_clients` | your clients, their indexed document counts, and the portal opportunity each is bound to |
+| `list_clients` | your clients, and their indexed document counts |
 | `list_meetings` | recent meetings, filterable by client/project |
 | `get_meeting` | one meeting's transcript / summary / actions / decisions / requirements |
-| `get_portal_binding` | "which SA Tools Portal opportunity is this client bound to?" — the `customerId` to cross systems by, plus a warning if the binding points at a parent company rather than an engagement |
+| `get_context_hub_binding` | "which AI Context Hub project is this client in?" — the `workspaceId` and `projectId` to look things up by in the hub |
 
 **Role guides:** account managers have a companion page at
 [account-managers.md](account-managers.md) — which summary template to

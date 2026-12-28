@@ -1,5 +1,5 @@
 """
-A portal or hub token is used only with the address it was entered for.
+A hub token is used only with the address it was entered for.
 
 The address is in a bindings file beside the recordings, and that folder
 can be synced or shared with other people. The token is in this
@@ -12,7 +12,6 @@ import pytest
 
 from config import secrets
 from services import hub_push_service as hps
-from services import portal_push_service as pps
 
 TOKEN = "tok-EXAMPLE-0123456789"  # noqa: S105  # nosec B105 - synthetic
 
@@ -41,7 +40,6 @@ def sent(monkeypatch):
         requests.append((req.full_url, dict(req.header_items())))
         raise OSError("no network in tests")
     monkeypatch.setattr(hps, "_open_url", ask)
-    monkeypatch.setattr(pps, "open_without_redirect", ask)
     return requests
 
 
@@ -100,54 +98,6 @@ def test_a_refused_new_token_leaves_the_old_one_working(keychain, monkeypatch):
 def test_a_forgotten_token_leaves_nothing(keychain):
     secrets.set_token("t", TOKEN, "https://hub.example")
     secrets.forget_token("t")
-    assert keychain == {}
-
-
-# ── The portal ──────────────────────────────────────────────────────
-
-@pytest.fixture
-def portal(tmp_path, keychain):
-    svc = pps.PortalPushService(
-        tmp_path, get_portal_url=lambda: "https://portal.example")
-    svc.register_path("acme", "rollout").write_text(json.dumps({
-        "client": "acme", "project": "rollout", "action_items": [],
-        "decisions": [], "requirements": [], "open_questions": []}),
-        encoding="utf-8")
-    return svc
-
-
-def _bind_portal(svc, api_base):
-    svc.bind("acme", "rollout", customer_id="c1", opportunity_name="Rollout",
-             parent_name="Acme", edit_token=TOKEN, api_base=api_base)
-
-
-def _portal_file(tmp_path):
-    return next(p for p in tmp_path.glob("*.json") if "binding" in p.name)
-
-
-@pytest.mark.parametrize("bound_to", ["https://portal.example", ""])
-def test_a_portal_token_does_not_follow_a_changed_address(
-        portal, tmp_path, sent, bound_to):
-    _bind_portal(portal, bound_to)
-    assert portal.should_push("acme", "rollout")
-    _rewrite(_portal_file(tmp_path),
-             lambda e: e.update(apiBase="https://evil.example"))
-
-    with pytest.raises(pps.PortalPermanent, match="this portal address"):
-        portal.push("acme", "rollout")
-    assert sent == []
-    assert not portal.should_push("acme", "rollout")
-    [entry] = portal.bindings_with_token_state().values()
-    assert entry["token_present"] is False
-
-    _bind_portal(portal, "https://portal.example")
-    assert portal.should_push("acme", "rollout"), "pasted again, it works"
-
-
-def test_a_portal_token_is_not_kept_without_an_address(tmp_path, keychain):
-    svc = pps.PortalPushService(tmp_path, get_portal_url=lambda: "")
-    with pytest.raises(ValueError, match="address is missing"):
-        _bind_portal(svc, "")
     assert keychain == {}
 
 

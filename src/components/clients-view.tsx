@@ -6,7 +6,6 @@ import {
   type SessionSummary, type ClientExportStatus, type ClientKnowledgeStatus,
   type DocumentSkip,
 } from "@/lib/api";
-import { PortalSyncControls } from "@/components/portal-sync-controls";
 import { isMerge, pluralMeetings } from "@/lib/client-admin";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -407,19 +406,6 @@ export function ClientsView({ sessions, onReload, onOpenSession }: Props) {
               Projects
             </CardTitle>
             <div className="flex gap-2">
-              {/* Portal binding lives HERE, with the rest of the
-                  per-client/per-project configuration — not in the
-                  Engagements view, which is where the register is
-                  read. Bindings are
-                  strictly per-project, so the control appears only
-                  when one is selected. */}
-              {selected && selectedProject && (
-                <PortalSyncControls
-                  client={selected}
-                  project={selectedProject}
-                  mode="manage"
-                />
-              )}
               {/* Renaming a project moved out of a header dialog and
                   into ManageProjectCard below, so it sits next to the
                   delete it belongs with and reads the same as the
@@ -1321,7 +1307,7 @@ function ManageClientCard({
  * only as a label on meetings, scoped to one client — "Phase 1" under
  * Acme and "Phase 1" under Globex are different projects that happen to
  * share a name. So deleting one clears the label and does nothing else,
- * and there is no folder or portal binding to lose.
+ * and there is no folder to lose.
  *
  * Like the client card, nothing here can delete a recording.
  */
