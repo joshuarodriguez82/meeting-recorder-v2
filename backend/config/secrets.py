@@ -129,7 +129,7 @@ def forget_portal_tokens(folder: Path) -> None:
     """Remove the edit tokens of the SA Tools Portal, which the app no
     longer talks to.
 
-    There is one for each entry of portal_bindings.json. The file stays:
+    They are named after the entries of portal_bindings.json. The file stays:
     no token is in it, and another computer that shares the folder finds
     its own tokens by it."""
     try:

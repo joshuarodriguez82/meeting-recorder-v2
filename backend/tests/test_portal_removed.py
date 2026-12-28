@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from config import secrets
 from config import settings as cs
+from models.session import Session
 from test_boot_smoke import isolated_server  # noqa: F401
 
 FILE = "portal_bindings.json"
@@ -101,3 +102,15 @@ def test_settings_from_a_page_that_still_sends_the_address(app, monkeypatch):
     r = client.post("/settings", json=body)
     assert r.status_code == 200, r.text
     assert "PORTAL_URL" not in cs.ENV_PATH.read_text(encoding="utf-8")
+
+
+def test_reading_the_register_writes_no_file(app):
+    """It was written for the portal push alone, with what was said in the
+    meetings, into a folder that can be shared."""
+    app.svc.load_settings()
+    meeting = Session(session_id="session_20260820_101500")
+    meeting.client, meeting.project = "Acme", "Rollout"
+    app.svc.session_svc.save(meeting)
+    register = app.svc.engagement_svc.build_register("Acme", "Rollout")
+    assert register["session_count"] == 1
+    assert not list(app.svc.session_svc.recordings_dir.glob("engagement_*"))

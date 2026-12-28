@@ -16,17 +16,13 @@ and merge by hand later.
 
 The register is a derived view: recomputed on demand from the session
 JSONs (cheap — an engagement is tens of sessions, not thousands) and
-written to recordings_dir/engagement_<key>.register.json as a cache
-artifact that Phase 3 export / handoff can consume without recomputing.
+written nowhere.
 """
 
 from __future__ import annotations
 
 import datetime
-import json
 import re
-import tempfile
-from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from models.session import Session
@@ -110,12 +106,6 @@ def _norm(text: str) -> str:
     return s
 
 
-def _scope_key(client: str, project: str = "") -> str:
-    c = (client or "").strip().lower()
-    p = (project or "").strip().lower()
-    return f"{c}__{p}" if p else c
-
-
 class EngagementService:
     def __init__(self, session_svc, client_cfg_svc=None, commitments_svc=None):
         self._sessions = session_svc
@@ -129,8 +119,7 @@ class EngagementService:
     # ---- public API -------------------------------------------------
 
     def build_register(self, client: str, project: str = "") -> dict:
-        """Compute the register for client (+ optional project), write
-        the cache artifact, and return it."""
+        """Compute the register for client (+ optional project)."""
         client_key = (client or "").strip().lower()
         project_key = (project or "").strip().lower()
         if not client_key:
@@ -198,7 +187,7 @@ class EngagementService:
         body["counts"]["outstanding_commitments"] = commit_counts["outstanding"]
         body["counts"]["total_commitments"] = commit_counts["total"]
 
-        register = {
+        return {
             "client": self._display_client(client),
             "project": project or "",
             "generated_at": datetime.datetime.now().isoformat(),
@@ -208,8 +197,6 @@ class EngagementService:
             "commitments": commit_counts,
             **body,
         }
-        self._write_cache(client_key, project_key, register)
-        return register
 
     # ---- pure aggregation core (unit-tested without the server) -----
 
@@ -388,25 +375,3 @@ class EngagementService:
             except Exception:
                 pass
         return (client or "").strip()
-
-    def _write_cache(self, client_key: str, project_key: str,
-                     register: dict) -> None:
-        """Atomic write so a reader (Phase 3 export) never sees a
-        half-written register. Best-effort: a cache write failure must
-        not fail the request — the register is already computed."""
-        try:
-            rec_dir: Path = self._sessions.recordings_dir
-            name = f"engagement_{_scope_key(client_key, project_key)}.register.json"
-            # Keep the filename filesystem-safe (client names are free
-            # text — slashes, colons, etc.).
-            name = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
-            dest = rec_dir / name
-            with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=rec_dir, delete=False,
-                suffix=".tmp",
-            ) as tf:
-                json.dump(register, tf, ensure_ascii=False, indent=2)
-                tmp = Path(tf.name)
-            tmp.replace(dest)
-        except Exception as e:
-            logger.warning(f"engagement register cache write failed: {e}")
