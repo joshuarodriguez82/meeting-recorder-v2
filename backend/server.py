@@ -2901,7 +2901,7 @@ async def _auto_extract_commitments(session) -> None:
         )
         if commits:
             await asyncio.to_thread(
-                svc.commitments_svc.replace_session_commitments,
+                svc.commitments_svc.renew_session_commitments,
                 session.session_id, commits)
     except Exception as e:
         logger.exception(f"Commitment auto-extract failed: {e}")

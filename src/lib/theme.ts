@@ -1,53 +1,44 @@
-// Appearance: light / dark / follow the system, and a colour theme.
+// Appearance: light, dark, or the same as the computer.
 //
-// Light until chosen otherwise — the look the app has always had, so an
-// upgrade never switches someone's theme behind their back.
+// Light until chosen otherwise, so an upgrade never switches someone's
+// screen behind their back.
 //
-// Stored per device in localStorage — it's how this screen looks, not
-// data about meetings, so it doesn't belong in the backend's settings.
-// Applied as two attributes on <html>: the `dark` class (the CSS's dark
-// variant) and data-accent (globals.css re-tints the brand, action and
-// sidebar colours per theme). public/theme-init.js applies the same
-// thing before first paint so a dark theme never flashes white; keep
-// the two in step (the test in theme.test.ts reads both).
+// Kept on this device in localStorage: it is how this screen looks, not
+// data about meetings. Applied as two classes: `awsui-dark-mode` on
+// <body>, which is Cloudscape's, and `dark` on <html> for the app's own
+// styles. public/theme-init.js does the same before first paint, so a
+// dark screen never flashes white; theme.test.ts keeps the two in step.
 
 export type ThemeMode = "system" | "light" | "dark";
-export type Accent = "teal" | "ocean" | "forest" | "ember" | "graphite";
 
 export interface ThemePrefs {
   mode: ThemeMode;
-  accent: Accent;
 }
 
 export const THEME_STORAGE_KEY = "mr-theme";
-export const DEFAULT_THEME: ThemePrefs = { mode: "light", accent: "teal" };
-
-/** The colour themes, with the swatch shown in Settings. */
-export const ACCENTS: { id: Accent; label: string; brand: string; action: string }[] = [
-  { id: "teal", label: "Teal", brand: "#0b2f3a", action: "#0d9488" },
-  { id: "ocean", label: "Ocean", brand: "#0f2747", action: "#2563eb" },
-  { id: "forest", label: "Forest", brand: "#0f2e22", action: "#059669" },
-  { id: "ember", label: "Ember", brand: "#3a1a0e", action: "#ea580c" },
-  { id: "graphite", label: "Graphite", brand: "#16191f", action: "#475569" },
-];
+export const DEFAULT_THEME: ThemePrefs = { mode: "light" };
+export const DARK_CLASS = "awsui-dark-mode";
 
 const MODES: ThemeMode[] = ["system", "light", "dark"];
 
-/** Stored prefs, with anything unknown or missing falling back to the
- *  default — a value written by a newer version must not break this one. */
+/** What is stored, with anything unknown or missing as the default. Up
+ *  to 2.93 it also held a colour theme, which is ignored. */
 export function parseTheme(raw: string | null | undefined): ThemePrefs {
   try {
-    const v = JSON.parse(raw ?? "") as Partial<ThemePrefs>;
-    return {
-      mode: MODES.includes(v.mode as ThemeMode) ? (v.mode as ThemeMode) : DEFAULT_THEME.mode,
-      accent: ACCENTS.some((a) => a.id === v.accent) ? (v.accent as Accent) : DEFAULT_THEME.accent,
-    };
+    const v = JSON.parse(raw ?? "") as Partial<ThemePrefs> | null;
+    return MODES.includes(v?.mode as ThemeMode)
+      ? { mode: v?.mode as ThemeMode }
+      : { ...DEFAULT_THEME };
   } catch {
     return { ...DEFAULT_THEME };
   }
 }
 
+// What was chosen since the app opened, for when it cannot be stored.
+let chosen: ThemePrefs | null = null;
+
 export function loadTheme(): ThemePrefs {
+  if (chosen) return chosen;
   try {
     return parseTheme(localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
@@ -55,7 +46,7 @@ export function loadTheme(): ThemePrefs {
   }
 }
 
-/** Whether the mode resolves to dark right now. */
+/** Whether the mode comes out dark right now. */
 export function isDark(mode: ThemeMode, systemDark: boolean): boolean {
   return mode === "dark" || (mode === "system" && systemDark);
 }
@@ -69,24 +60,32 @@ function systemPrefersDark(): boolean {
 }
 
 export function applyTheme(prefs: ThemePrefs): void {
-  const root = document.documentElement;
-  root.classList.toggle("dark", isDark(prefs.mode, systemPrefersDark()));
-  if (prefs.accent === "teal") root.removeAttribute("data-accent");
-  else root.setAttribute("data-accent", prefs.accent);
+  const dark = isDark(prefs.mode, systemPrefersDark());
+  document.documentElement.classList.toggle("dark", dark);
+  document.body.classList.toggle(DARK_CLASS, dark);
 }
 
+const CHANGED = "mr-theme-change";
+
 export function saveTheme(prefs: ThemePrefs): void {
+  chosen = prefs;
   try {
     localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(prefs));
   } catch {
-    // Storage blocked: the choice still applies for this session.
+    // Storage blocked: the choice still applies until the app closes.
   }
   applyTheme(prefs);
-  window.dispatchEvent(new CustomEvent("mr-theme-change", { detail: prefs }));
+  window.dispatchEvent(new CustomEvent(CHANGED));
 }
 
-/** Keep "system" in step with the OS switching light/dark while the app
- *  is open. Returns an unsubscribe. */
+/** For useSyncExternalStore: the choice, wherever it was made. */
+export function subscribeTheme(listener: () => void): () => void {
+  window.addEventListener(CHANGED, listener);
+  return () => window.removeEventListener(CHANGED, listener);
+}
+
+/** Follow the computer when it switches while the app is open. Returns
+ *  the way to stop. */
 export function watchSystemTheme(get: () => ThemePrefs): () => void {
   try {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");

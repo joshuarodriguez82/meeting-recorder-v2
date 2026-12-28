@@ -255,22 +255,23 @@ def test_a_request_that_omits_the_organizer_starts_exactly_as_before(monkeypatch
 
 
 def test_the_record_view_sends_the_organizer_it_took_off_the_tile():
-    """The frontend half of the manual path. record-view.tsx can't be
+    """The frontend half of the manual path. The screen can't be
     imported here, so this reads the source the way
     test_crash_recency.py and test_diagnostics_export.py's shell checks
     do: the Use handler has to STORE the tile's organiser and the start
     call has to SEND it. Either half alone is a no-op."""
-    tsx = REPO_ROOT / "src" / "components" / "record-view.tsx"
-    if not tsx.exists():  # pragma: no cover - source-tree-only check
+    components = REPO_ROOT / "src" / "components"
+    if not components.exists():  # pragma: no cover - source-tree-only check
         pytest.skip("Frontend source not present in this tree")
-    source = tsx.read_text(encoding="utf-8")
+    form = (components / "record" / "use-record-form.ts").read_text(encoding="utf-8")
+    view = (components / "record-view.tsx").read_text(encoding="utf-8")
 
-    assert "setOrganizer(m.organizer || \"\")" in source, (
-        "record-view.tsx's Use handler must take the organiser off the "
+    assert "      organizer: m.organizer || \"\",\n" in form, (
+        "use-record-form.ts's `use` must take the organiser off the "
         "calendar tile — without it a manually started meeting reaches "
         "the backend with no organiser and the roster loses its lead "
         "name.")
-    assert "        organizer,\n" in source, (
+    assert "        organizer: from.organizer,\n" in view, (
         "record-view.tsx must send `organizer` in the /recording/start "
         "payload; storing it in state alone does nothing.")
 

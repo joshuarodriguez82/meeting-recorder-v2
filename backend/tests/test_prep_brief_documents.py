@@ -709,3 +709,25 @@ def test_prep_brief_endpoint_without_knowledge_folder_is_unchanged(
     assert "document" not in prompts[0].lower()
     assert res["document_count"] == 0
     assert res["brief"]
+
+
+def test_prep_brief_endpoint_reads_the_latest_meetings_and_counts_those(
+        server_module, monkeypatch):
+    """Twenty meetings of a client, spelled two ways, with one that was
+    never processed: the brief says it is from what it really read."""
+    sessions = [
+        _session(f"S{i:02d}", f"2026-02-{i + 1:02d}T00:00:00",
+                 client="ACME" if i % 2 else "Acme")
+        for i in range(20)
+    ]
+    sessions.append({**_session("S99", "2026-03-01T00:00:00", summary=""),
+                     "has_summary": False, "has_transcript": False})
+    prompts = _wire(server_module, monkeypatch, sessions, FakeSearch())
+
+    req = server_module.PrepBriefRequest(
+        subject="Cutover Planning", client="ACME")
+    res = _run(server_module.prep_brief(req))
+
+    assert res["related_count"] == ctx.MAX_CONTEXT_SESSIONS == 8
+    assert "Call S19" in prompts[0] and "Call S12" in prompts[0]
+    assert "Call S11" not in prompts[0] and "Call S99" not in prompts[0]

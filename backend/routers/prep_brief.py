@@ -303,12 +303,17 @@ async def prep_brief(req: PrepBriefRequest):
     # belongs to a client). When only one is set, filter by that alone.
     related = []
     for s in sessions:
-        if req.client and s.get("client") != req.client:
+        if not s.get("has_summary") and not s.get("has_transcript"):
             continue
-        if req.project and s.get("project") != req.project:
+        if req.client and not same_client(s.get("client"), req.client):
+            continue
+        if req.project and (s.get("project") or "") != req.project:
             continue
         if req.client or req.project:
             related.append(s)
+    # The latest ones, and only as many as the brief reads.
+    related.sort(key=lambda s: s.get("started_at") or "", reverse=True)
+    related = related[:_PREP_MAX_SESSIONS]
     if not related:
         # Fallback: use the 8 most recent processed sessions
         related = [s for s in sessions
@@ -338,7 +343,7 @@ async def prep_brief(req: PrepBriefRequest):
 
     # Build context blob
     parts = []
-    for s in related[:_PREP_MAX_SESSIONS]:
+    for s in related:
         block = [f"### {s.get('display_name', 'Meeting')} "
                  f"({(s.get('started_at') or '')[:10]})"]
         if s.get("summary"):

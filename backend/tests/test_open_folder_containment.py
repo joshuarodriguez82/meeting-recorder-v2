@@ -5,7 +5,7 @@ CREATED it if missing (mkdir -p as a side effect of an "open folder"
 call), and handed it to the OS opener — `os.startfile` on Windows is
 ShellExecute, which runs the default handler for whatever the path is.
 It sits behind the auth token, so this was least-privilege hygiene
-rather than an open door — but the only real caller (settings-view's
+rather than an open door — but the only real caller (Settings'
 "show in folder" for a diagnostics export) only ever needs paths the
 backend itself produced, inside its own roots.
 

@@ -37,17 +37,20 @@ import json
 import re
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional
 
 from core._precision import json_timing_note, no_invented_precision
+from services.item_status_service import _normalize_item_text
 from services.owner_service import AliasIndex, resolve_owners
 from utils.client_names import same_client
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+_NAMELESS = re.compile(r"(speaker[_ ]?\d+|unknown)?$", re.IGNORECASE)
 
 
 @dataclass
@@ -105,6 +108,20 @@ class Commitment:
             resolved_at=d.get("resolved_at", "") or "",
             resolved_note=d.get("resolved_note", "") or "",
         )
+
+
+def _same_task(old: Commitment, new: Commitment) -> bool:
+    text = _normalize_item_text(new.description)
+    if not text or _normalize_item_text(old.description) != text:
+        return False
+    # A voice can have been given its name in between.
+    return (old.owner.strip().lower() == new.owner.strip().lower()
+            or bool(_NAMELESS.match(old.owner.strip())))
+
+
+def _same_words(old: Commitment, new: Commitment) -> bool:
+    quote = _normalize_item_text(new.quote)
+    return bool(quote) and _normalize_item_text(old.quote) == quote
 
 
 def _commitments_path(recordings_dir: Path, session_id: str) -> Path:
@@ -240,10 +257,8 @@ class CommitmentsService:
     def replace_session_commitments(
         self, session_id: str, commitments: List[Commitment],
     ) -> None:
-        """Overwrite the sidecar for this session. Used by the
-        extraction path after re-running Claude — old commitments for
-        that session get replaced wholesale rather than merged, since
-        re-running the extractor implicitly supersedes prior output."""
+        """Overwrite the sidecar for this session, marks included. After
+        reading a meeting again use renew_session_commitments."""
         path = _commitments_path(
             self._session_service.recordings_dir, session_id)
         with self._lock:
@@ -258,6 +273,31 @@ class CommitmentsService:
             except Exception as e:
                 logger.exception(
                     f"Could not write commitments sidecar {path}: {e}")
+
+    def renew_session_commitments(
+        self, session_id: str, commitments: List[Commitment],
+    ) -> None:
+        """Store what was found when a meeting was read again. What had
+        been marked delivered or dismissed stays so: the extractor knows
+        nothing of marks, and gives each commitment a new id."""
+        marked = [c for c in self.list_for_session(session_id)
+                  if c.status != "awaiting"]
+        renewed = list(commitments)
+        # The task as it is put comes first, over all of them: one
+        # sentence can hold two promises.
+        for same in (_same_task, _same_words):
+            for i, new in enumerate(renewed):
+                if new.status != "awaiting":
+                    continue
+                old = next((c for c in marked if same(c, new)), None)
+                if old is None:
+                    continue
+                marked.remove(old)
+                renewed[i] = replace(
+                    new, commitment_id=old.commitment_id, status=old.status,
+                    resolved_at=old.resolved_at,
+                    resolved_note=old.resolved_note)
+        self.replace_session_commitments(session_id, renewed)
 
     def update_status(
         self,

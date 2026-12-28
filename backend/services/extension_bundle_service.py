@@ -22,8 +22,8 @@ TWO HALVES
    releases. The user loads it unpacked in Chrome ONCE; every future
    "Install / Update extension files" click rewrites the same folder
    in place, so updating becomes "click Update, click Reload in
-   Chrome" instead of another file hunt (see settings-view.tsx's
-   Chrome Extension card).
+   Chrome" instead of another file hunt (see
+   src/components/settings/chrome-extension.tsx).
 
 VERSION MISMATCH
 -----------------

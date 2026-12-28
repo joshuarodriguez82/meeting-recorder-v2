@@ -89,8 +89,8 @@ async def extract_session_commitments(session_id: str):
     labels or edited segments and wants the tracker to re-mine the
     transcript with the cleaner data.
 
-    Replaces all existing commitments for the session — re-running
-    isn't meant to merge with prior output, it supersedes it."""
+    What is found supersedes what was there; what had been marked
+    delivered or dismissed stays marked."""
     extract_commitments_from_session = srv().extract_commitments_from_session
     svc = srv().svc
     svc.load_settings()
@@ -116,6 +116,6 @@ async def extract_session_commitments(session_id: str):
             status_code=502,
             detail=f"The commitments were not updated: {e}")
     await asyncio.to_thread(
-        svc.commitments_svc.replace_session_commitments,
+        svc.commitments_svc.renew_session_commitments,
         session_id, commits)
     return {"ok": True, "extracted": len(commits)}

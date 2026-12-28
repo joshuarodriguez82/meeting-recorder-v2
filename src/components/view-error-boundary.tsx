@@ -1,12 +1,13 @@
 "use client";
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { AlertTriangle, RotateCcw } from "lucide-react";
+import Button from "@cloudscape-design/components/button";
+import SpaceBetween from "@cloudscape-design/components/space-between";
+import { Alerted } from "@/components/common/alerted";
 
 interface Props {
   children: ReactNode;
-  // Shown in the fallback heading ("The Sessions view hit a problem")
-  // so the message reads as "this one tab broke", not "the app broke".
+  /** The page's name, so that it reads as one page and not the app. */
   viewName: string;
 }
 
@@ -15,22 +16,10 @@ interface State {
 }
 
 /**
- * Per-view crash containment. React only offers error boundaries as
- * class components (there's no hook equivalent, and base-ui/shadcn don't
- * ship one) — this is the standard, dependency-free implementation.
- *
- * Wraps each view in src/app/page.tsx so a render-time throw (e.g. a
- * partial/malformed API payload that slipped past a guard) unmounts
- * only that view's subtree instead of the whole window. The sidebar,
- * nav, and every other tab stay alive and clickable — this is
- * specifically the failure mode GOAL 1 exists to prevent: a bad
- * response from one endpoint white-screening the entire app instead of
- * degrading just the view that needed it.
- *
- * Retry re-attempts the render with the same props; since this class
- * has no key tied to `nav`, switching tabs away and back also gets a
- * clean remount for free (the parent's conditional `nav === "x" &&`
- * unmounts this whole boundary along with its children).
+ * Keeps an error in one page from taking the whole app down: only that
+ * page is replaced, and the menu and a running recording stay. Trying
+ * again draws it anew with the same data. So does leaving and coming
+ * back, as each page has its own boundary. React has no hook for this.
  */
 export class ViewErrorBoundary extends Component<Props, State> {
   state: State = { error: null };
@@ -43,37 +32,20 @@ export class ViewErrorBoundary extends Component<Props, State> {
     console.error(`[${this.props.viewName} view] crashed:`, error, info.componentStack);
   }
 
-  private retry = () => this.setState({ error: null });
-
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
-
     return (
-      <div className="mx-auto mt-10 max-w-xl space-y-3 rounded-2xl border border-destructive/25 bg-destructive/5 p-6 text-center">
-        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-          <AlertTriangle className="h-5 w-5" />
-        </div>
-        <h2 className="text-lg font-semibold text-foreground">
-          The {this.props.viewName} view hit a problem
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Something failed while rendering this view — often a partial or
-          unexpected response from the backend. The rest of the app is
-          unaffected; switching tabs and coming back also resets this view.
-        </p>
-        <p className="rounded-md bg-muted/60 px-3 py-2 text-left font-mono text-[11px] text-muted-foreground break-all">
-          {error.message || String(error)}
-        </p>
-        <button
-          type="button"
-          onClick={this.retry}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Retry
-        </button>
-      </div>
+      <Alerted header={`${this.props.viewName} could not be shown`}>
+        <SpaceBetween size="s">
+          <div>
+            Something in it went wrong. The rest of the app works, and a recording goes on.
+            If it keeps happening, export the diagnostics in Settings and report it.
+          </div>
+          <code className="path">{error.message || String(error)}</code>
+          <Button onClick={() => this.setState({ error: null })}>Try again</Button>
+        </SpaceBetween>
+      </Alerted>
     );
   }
 }
