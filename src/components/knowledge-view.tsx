@@ -202,7 +202,7 @@ function ByWords({ sessions, of: { query, client, project }, spoken, onSpoken, o
               </>
             ),
           },
-          { id: "snippet", header: "What it says", cell: (h) => h.snippet },
+          { id: "snippet", header: "What it says", minWidth: 280, whole: true, rank: 1, cell: (h) => h.snippet },
           { id: "date", header: "Date", cell: (h) => day(h.meeting.started_at) },
         ]}
       />
@@ -272,7 +272,7 @@ function ByMeaning({ of: { query, client, project }, onOpenSession }: {
             </SpaceBetween>
           )),
         },
-        { id: "text", header: "What it says", cell: (r) => r.text },
+        { id: "text", header: "What it says", minWidth: 280, whole: true, rank: 1, cell: (r) => r.text },
         {
           id: "match",
           header: "Match",

@@ -15,7 +15,7 @@ import { confirmDialog } from "@/lib/confirm";
 import { groupImportFiles, isImportable, isTranscript, type ImportItem } from "@/lib/media-import";
 import {
   dateRank, finalizeNote, isFinalizing, isWaiting, justImported,
-  meetingProblems, meetingProgress,
+  meetingProgress, problemLabels,
 } from "@/lib/meeting-state";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { navView } from "@/lib/nav";
@@ -48,14 +48,16 @@ const SHOW: SelectProps.Option[] = [
 ];
 const ALL_CLIENTS: SelectProps.Option = { value: "", label: "Every client" };
 
-const hasProblem = (s: SessionSummary) =>
-  s.finalize_status === "failed" || meetingProblems(s).length > 0;
+const hasProblem = (s: SessionSummary) => problemLabels(s).length > 0;
 
 // The same function each time: the table knows its sorted column by it.
 const byDate = (a: SessionSummary, b: SessionSummary) => {
   const now = Date.now();
   return dateRank(a, now) - dateRank(b, now);
 };
+
+const byProgress = (a: SessionSummary, b: SessionSummary) =>
+  meetingProgress(a).text.localeCompare(meetingProgress(b).text);
 
 /** Files dropped on the window. The desktop webview gives their paths,
  *  and only through its own event. */
@@ -153,8 +155,9 @@ export function SessionsView({
 
   // eslint-disable-next-line react-hooks/purity -- the time so far, redrawn by each reload
   const now = Date.now();
+  // Being saved is said in full: it is what someone waits for.
   const notesOf = (s: SessionSummary) =>
-    [finalizeNote(s, now), ...meetingProblems(s)].filter((n) => n !== null);
+    [isFinalizing(s) ? finalizeNote(s, now) : null, ...problemLabels(s)].filter((n) => n !== null);
 
   return (
     <>
@@ -169,7 +172,7 @@ export function SessionsView({
           rowId={(s) => s.session_id}
           empty="No meetings yet. Record one, or import a recording."
           activeId={openId}
-          searchPlaceholder="Find by name, client or project"
+          searchPlaceholder="Find a meeting"
           searchText={(s) => [s.display_name, s.client, s.project].join(" ")}
           filterKey={[show.value, client.value].filter(Boolean).join("|")}
           onClearFilters={() => { setShow(ALL); setClient(ALL_CLIENTS); }}
@@ -241,7 +244,8 @@ export function SessionsView({
               id: "date",
               header: "Date",
               sortingComparator: byDate,
-              minWidth: 160,
+              minWidth: 165,
+              rank: 1,
               cell: (s) => shortDate(s.started_at),
             },
             {
@@ -250,14 +254,14 @@ export function SessionsView({
               sortingField: "duration_s",
               cell: (s) => formatDuration(s.duration_s),
             },
-            { id: "client", header: "Client", sortingField: "client", cell: (s) => s.client || "-" },
-            { id: "project", header: "Project", sortingField: "project", cell: (s) => s.project || "-" },
+            { id: "client", header: "Client", sortingField: "client", minWidth: 130, cell: (s) => s.client || "-" },
+            { id: "project", header: "Project", sortingField: "project", minWidth: 130, cell: (s) => s.project || "-" },
             {
               id: "progress",
               header: "Progress",
-              minWidth: 160,
-              sortingComparator: (a, b) =>
-                meetingProgress(a).text.localeCompare(meetingProgress(b).text),
+              minWidth: 165,
+              rank: 2,
+              sortingComparator: byProgress,
               cell: (s) => {
                 const p = meetingProgress(s);
                 return <Status type={p.type}>{p.text}</Status>;
@@ -266,7 +270,7 @@ export function SessionsView({
             {
               id: "actions",
               header: "Actions",
-              width: 80,
+              width: 95,
               cell: (s) => (
                 <ButtonDropdown
                   variant="inline-icon"

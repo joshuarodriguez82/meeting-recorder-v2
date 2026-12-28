@@ -402,3 +402,30 @@ def test_unreadable_root_directory_is_skipped_not_fatal(tmp_path, monkeypatch):
 
     monkeypatch.setattr(type(local), "is_dir", boom)
     assert {s["session_id"] for s in svc.list_sessions()} == {"BB01"}
+
+
+def test_scan_report_tells_a_copy_from_a_missing_meeting(tmp_path):
+    """The same meeting in the recordings folder and in an archive is
+    listed once. Without a count of those, 279 files and 257 meetings
+    looked like 22 lost ones."""
+    root, archive = tmp_path / "recordings", tmp_path / "archive"
+    for sid in ("LL01", "LL02", "LL03"):
+        _write(root, sid)
+    for sid in ("LL01", "LL02"):
+        _write(archive, sid)
+    (archive / "session_LL01.commitments.json").write_text("{}", encoding="utf-8")
+    (archive / "session_LL04.json").write_text("{ broken", encoding="utf-8")
+
+    rep = SessionService(str(root), extra_dirs=[str(archive)]).scan_report()
+    assert (rep["total"], rep["skipped"], rep["copies"], rep["visible_in_app"]) == (6, 1, 2, 3)
+
+
+def test_scan_report_does_not_take_a_hidden_meeting_for_a_copy(tmp_path):
+    """Two files of different names with one id inside: only one of them
+    is listed, so the other one is missing, and that has to show."""
+    root = tmp_path / "recordings"
+    path = _write(root, "MM01")
+    (root / "session_MM02.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    rep = SessionService(str(root)).scan_report()
+    assert (rep["total"], rep["copies"], rep["visible_in_app"]) == (2, 0, 1)

@@ -6,6 +6,7 @@ import { formatDuration, type SessionSummary } from "@/lib/api";
 export type MeetingState = Partial<Pick<SessionSummary,
   "finalize_status" | "finalize_started_at" | "finalize_error"
   | "finalize_aec_requested" | "capture_warning" | "audio_integrity_warning"
+  | "audio_actual_duration_s" | "audio_expected_duration_s"
   | "processing_error" | "sync_warning">>;
 
 export interface StateNote {
@@ -63,6 +64,46 @@ export function meetingProblems(s: MeetingState): StateNote[] {
     },
     s.audio_integrity_warning && { type: "warning", text: s.audio_integrity_warning },
     s.sync_warning && { type: "info", text: s.sync_warning },
+  ];
+  return notes.filter((n): n is StateNote => !!n);
+}
+
+/** Less of the microphone than this is not worth a line in the list. */
+const LEAST_LOST_S = 30;
+
+/** Seconds of the microphone the sync check found missing. Worded in
+ *  backend/services/recording_service.py. */
+function micBehind(sync: string | null | undefined): number {
+  return Number(/~(\d+)s behind real time/.exec(sync ?? "")?.[1] ?? 0);
+}
+
+const about = (seconds: number) =>
+  (seconds < 90 ? `About ${Math.round(seconds)} seconds` : `About ${Math.round(seconds / 60)} min`);
+
+/**
+ * The same in a few words, for a list. Tracks that ran a little apart are
+ * a measurement, not a problem: only the details say it.
+ */
+export function problemLabels(s: MeetingState): StateNote[] {
+  const lost = (s.audio_expected_duration_s ?? 0) - (s.audio_actual_duration_s ?? 0);
+  const behind = micBehind(s.sync_warning);
+  const notes: (StateNote | null | "" | undefined | false)[] = [
+    s.finalize_status === "failed" && { type: "error", text: "Audio not saved" },
+    s.capture_warning && {
+      type: "error",
+      text: s.capture_warning.includes("for part of") ? "Other people partly missing" : "Other people not recorded",
+    },
+    s.processing_error && { type: "error", text: "Processing failed" },
+    s.audio_integrity_warning && {
+      type: "warning",
+      text: s.audio_actual_duration_s && lost > 0 ? `${about(lost)} of audio missing` : "Some audio missing",
+    },
+    !s.audio_integrity_warning && behind >= LEAST_LOST_S && {
+      type: "warning", text: `${about(behind)} of your microphone missing`,
+    },
+    s.sync_warning?.includes("system audio could not be written") && {
+      type: "warning", text: "Some system audio missing",
+    },
   ];
   return notes.filter((n): n is StateNote => !!n);
 }

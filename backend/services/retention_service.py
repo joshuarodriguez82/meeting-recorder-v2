@@ -56,7 +56,9 @@ def folder_stats(recordings_dir: str) -> Dict[str, int]:
                 total += p.stat().st_size
                 if p.suffix.lower() == ".wav":
                     wav_count += 1
-                if p.name.startswith("session_") and p.suffix == ".json":
+                # Not session_<id>.commitments.json and the like.
+                if (p.name.startswith("session_") and p.suffix == ".json"
+                        and "." not in p.stem):
                     session_count += 1
         except OSError:
             continue

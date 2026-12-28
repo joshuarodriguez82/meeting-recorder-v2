@@ -32,8 +32,10 @@ export function folderReport(d: Partial<SessionsDiagnostics>): FolderReport {
   const roots = d.roots ?? [];
   const errors = new Map((d.unreachable_roots ?? []).map((r) => [r.path, r.error]));
   const details = (d.skipped_detail ?? []).slice(0, SHOWN);
+  // Not sent before 3.0.1, by a backend that is about to restart.
+  const copies = d.copies ?? 0;
   const lost = errors.size > 0 || roots.some((r) => r.unreachable)
-    || (skipped ?? 0) > 0 || total !== shown;
+    || (skipped ?? 0) > 0 || (total ?? 0) - copies !== shown;
   const empty = shown === 0;
   const folders = counted(roots.length, ["folder", "folders"]);
 
@@ -42,7 +44,8 @@ export function folderReport(d: Partial<SessionsDiagnostics>): FolderReport {
     summary: partial
       ? "The check of your meeting folders is incomplete"
       : empty ? `No meetings found in ${folders}`
-        : `${counted(total ?? 0, FILES)} in ${folders}, ${shown} shown`,
+        : `${counted(total ?? 0, FILES)} in ${folders}, ${shown} shown${copies
+          ? `, ${counted(copies, ["is a copy", "are copies"])}` : ""}`,
     partial,
     empty,
     folders: roots.map((r) => {

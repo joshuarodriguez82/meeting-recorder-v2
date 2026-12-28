@@ -24,7 +24,7 @@ export function TranscriptTab({ meeting }: { meeting: SessionFull }) {
       <SpaceBetween direction="horizontal" size="xs">
         <TextFilter
           filteringText={find}
-          filteringPlaceholder="Find in the transcript"
+          filteringPlaceholder="Find a word"
           filteringAriaLabel="Find in the transcript"
           countText={counted(shown.length, ["line", "lines"])}
           onChange={({ detail }) => setFind(detail.filteringText)}

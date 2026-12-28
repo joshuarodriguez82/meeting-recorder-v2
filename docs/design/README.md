@@ -33,6 +33,17 @@ The app uses [Cloudscape](https://cloudscape.design), the open-source design sys
 - `Modal` closes on a press beside it. With something typed in it, ignore the reason `overlay`.
 - Sort functions for a table have to be the same function at every render. Define them outside the component.
 
+## Tables
+
+`common/data-table.tsx` measures its room. When the columns do not fit, the least important ones move to a small line under the name, so a table never runs off the page. In a `Column` (`lib/fit-columns.ts`):
+
+- `minWidth` is the least it needs, 120 by default. A date with a time needs 165.
+- `rank` says how important it is. The lowest rank moves first, from the right. The name and the actions never move.
+- `brief` is what stands under the name instead, when the cell alone would not be clear there.
+- `whole` keeps a text from being cut after three lines. Use it where no details view has the full text.
+
+While columns are moved, the table's preferences offer the order.
+
 ## Light and dark
 
 `src/lib/theme.ts` sets two classes: `awsui-dark-mode` on the body for Cloudscape, and `dark` on the page for `globals.css`. `public/theme-init.js` does the same before the first paint, so that a dark window does not flash white.
@@ -41,4 +52,5 @@ The app uses [Cloudscape](https://cloudscape.design), the open-source design sys
 
 - `npm test` runs the unit tests of `src/lib`.
 - `tools/ui-harness/flows.mjs` clicks through every page in a real browser, on the real backend with made-up meetings. See its README.
+- `tools/ui-harness/layout.mjs` looks for anything that does not fit, on every page at three window sizes, with long names and visible scrollbars.
 - For a new page, run [axe](https://github.com/dequelabs/axe-core) on it in light and dark.

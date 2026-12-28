@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   dateRank, finalizeNote, isWaiting, justImported, meetingProblems, meetingProgress,
+  problemLabels,
 } from "./meeting-state";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
@@ -37,6 +38,35 @@ describe("what went wrong", () => {
     expect(notes.map((n) => n.type)).toEqual(["error", "error", "warning", "info"]);
     expect(notes[0].text).toBe("Only your mic");
     expect(meetingProblems({})).toEqual([]);
+  });
+
+  it("is a few words in a list, and not a small drift", () => {
+    const say = (s: Parameters<typeof problemLabels>[0]) => problemLabels(s).map((n) => n.text);
+    expect(say({
+      audio_integrity_warning: "The saved audio (14 min) is shorter than the 20-min capture window.",
+      audio_expected_duration_s: 1200, audio_actual_duration_s: 842,
+      sync_warning: "Sync integrity: mic and system-audio tracks drifted ~357s apart.",
+    })).toEqual(["About 6 min of audio missing"]);
+    expect(say({ audio_integrity_warning: "Short" })).toEqual(["Some audio missing"]);
+    expect(say({ capture_warning: "Other participants were not recorded \u2014 system audio never started." }))
+      .toEqual(["Other people not recorded"]);
+    expect(say({ capture_warning: "Other participants were not recorded for part of this meeting \u2014 it dropped out." }))
+      .toEqual(["Other people partly missing"]);
+    expect(say({ finalize_status: "failed", processing_error: "429" })).toEqual(["Audio not saved", "Processing failed"]);
+    expect(say({ sync_warning: "Sync integrity: mic and system-audio tracks drifted ~2s apart." })).toEqual([]);
+  });
+
+  it("still names sound that is really missing, though the check calls it sync", () => {
+    const say = (sync_warning: string, more = {}) =>
+      problemLabels({ sync_warning, ...more }).map((n) => n.text);
+    const behind = "Sync integrity: mic captured 55 min of a 60-min window (~288s behind real time).";
+    expect(say(behind)).toEqual(["About 5 min of your microphone missing"]);
+    expect(say(behind.replace("288", "45"))).toEqual(["About 45 seconds of your microphone missing"]);
+    expect(say(behind.replace("288", "4"))).toEqual([]);
+    // Said once already.
+    expect(say(behind, { audio_integrity_warning: "Short" })).toEqual(["Some audio missing"]);
+    expect(say("Sync integrity: 3 block(s) of system audio could not be written in time and are silence."))
+      .toEqual(["Some system audio missing"]);
   });
 });
 

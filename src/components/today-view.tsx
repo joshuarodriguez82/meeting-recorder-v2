@@ -175,8 +175,8 @@ function Briefing({ briefing: b, now, onTick, onNavigate }: {
               </Checkbox>
             ),
           },
-          { id: "who", header: "From", cell: (a) => a.who || "-" },
-          { id: "due", header: "Due", cell: (a) => a.due || "-" },
+          { id: "who", header: "From", whole: true, cell: (a) => a.who || "-" },
+          { id: "due", header: "Due", whole: true, brief: (a) => a.due && `Due ${a.due}`, cell: (a) => a.due || "-" },
           { id: "source", header: "Where", cell: (a) => a.source || "-" },
         ]}
       />

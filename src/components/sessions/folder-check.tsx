@@ -88,19 +88,21 @@ export function FolderCheck({ children }: { children: ReactNode }) {
   }
   return (
     <>
-      <Alert
-        type={r.alert}
-        header={r.summary}
-        action={(
-          <SpaceBetween direction="horizontal" size="xs">
-            <CopyButton text={JSON.stringify(found, null, 2)} label="Copy details" />
-            {again}
-          </SpaceBetween>
-        )}
-      >
-        {r.partial || r.empty
-          ? details : <ExpandableSection headerText="Details">{details}</ExpandableSection>}
-      </Alert>
+      <div className="above-table">
+        <Alert
+          type={r.alert}
+          header={r.summary}
+          action={(
+            <SpaceBetween direction="horizontal" size="xs">
+              <CopyButton text={JSON.stringify(found, null, 2)} label="Copy details" />
+              {again}
+            </SpaceBetween>
+          )}
+        >
+          {r.partial || r.empty
+            ? details : <ExpandableSection headerText="Details">{details}</ExpandableSection>}
+        </Alert>
+      </div>
       {children}
     </>
   );

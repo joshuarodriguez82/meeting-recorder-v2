@@ -155,18 +155,21 @@ export function ClientsView({ sessions, onReload, onOpenSession }: Props) {
               },
               { id: "meetings", header: "Meetings", sortingField: "meetings", cell: (r) => r.meetings },
               { id: "projects", header: "Projects", sortingField: "projects", cell: (r) => r.projects },
-              { id: "open", header: "Open actions", sortingField: "open", cell: (r) => r.open ?? "-" },
+              { id: "open", header: "Open actions", minWidth: 135, rank: 1, sortingField: "open", cell: (r) => r.open ?? "-" },
               {
                 id: "seconds",
                 header: "Recorded",
                 sortingField: "seconds",
+                brief: (r) => r.seconds > 0 && `${formatDuration(r.seconds)} recorded`,
                 cell: (r) => (r.seconds ? formatDuration(r.seconds) : "-"),
               },
               {
                 id: "latest",
                 header: "Last meeting",
                 sortingField: "latest",
-                minWidth: 160,
+                minWidth: 165,
+                rank: 1,
+                brief: (r) => r.latest && `last ${shortDate(r.latest)}`,
                 cell: (r) => shortDate(r.latest),
               },
             ]}

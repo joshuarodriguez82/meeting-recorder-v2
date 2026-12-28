@@ -10,9 +10,9 @@ import Link from "@cloudscape-design/components/link";
 import Modal from "@cloudscape-design/components/modal";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Textarea from "@cloudscape-design/components/textarea";
-import type { TableProps } from "@cloudscape-design/components/table";
 import type { TemplateEntry } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
+import type { Column } from "@/lib/fit-columns";
 import { toast } from "@/lib/notify";
 import { Alerted } from "@/components/common/alerted";
 import { DataTable } from "@/components/common/data-table";
@@ -80,7 +80,7 @@ export function PromptLibrary({
     }
   };
 
-  const columns: TableProps.ColumnDefinition<Prompt>[] = [
+  const columns: Column<Prompt>[] = [
     {
       id: "name", header: "Name", width: 260, isRowHeader: true,
       cell: (p) => (

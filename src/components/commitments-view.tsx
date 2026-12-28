@@ -174,12 +174,12 @@ export function CommitmentsView({ onOpenSession }: { onOpenSession: OpenMeeting 
               </Link>
             ),
           },
-          { id: "status", header: "Status", sortingComparator: byStatus, cell: (c) => <StatusBadge of={c} /> },
-          { id: "owner", header: "Owner", sortingField: "owner", cell: (c) => c.owner || "-" },
+          { id: "status", header: "Status", rank: 2, sortingComparator: byStatus, cell: (c) => <StatusBadge of={c} /> },
+          { id: "owner", header: "Owner", minWidth: 140, rank: 1, sortingField: "owner", cell: (c) => c.owner || "-" },
           { id: "side", header: "Side", sortingField: "side", cell: (c) => sideName(c.side) || "-" },
-          { id: "due", header: "Due", sortingComparator: byDue, cell: (c) => calendarDay(c.due_date_iso) || "-" },
-          { id: "client", header: "Client", sortingField: "session_client", cell: (c) => c.session_client || "-" },
-          { id: "meeting", header: "Meeting", sortingField: "session_display_name", cell: (c) => c.session_display_name || "-" },
+          { id: "due", header: "Due", rank: 1, brief: (c) => calendarDay(c.due_date_iso) && `due ${calendarDay(c.due_date_iso)}`, sortingComparator: byDue, cell: (c) => calendarDay(c.due_date_iso) || "-" },
+          { id: "client", header: "Client", minWidth: 130, sortingField: "session_client", cell: (c) => c.session_client || "-" },
+          { id: "meeting", header: "Meeting", minWidth: 180, sortingField: "session_display_name", cell: (c) => c.session_display_name || "-" },
         ]}
       />
       {open && (

@@ -6,8 +6,8 @@ import Button from "@cloudscape-design/components/button";
 import Autosuggest from "@cloudscape-design/components/autosuggest";
 import Link from "@cloudscape-design/components/link";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import { api, type SessionSummary } from "@/lib/api";
+import type { Column } from "@/lib/fit-columns";
 import { reasonOf } from "@/lib/hub-form";
 import type { HubMeetings as Meetings } from "@/lib/hub-meetings";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
@@ -81,7 +81,7 @@ function Title({ session, onOpen }: { session: SessionSummary; onOpen: () => voi
 function NoClient({ items, clients, onOpenSession, onChanged }: Omit<Props, "meetings"> & {
   items: SessionSummary[];
 }) {
-  const columns: TableProps.ColumnDefinition<SessionSummary>[] = [
+  const columns: Column<SessionSummary>[] = [
     {
       id: "name", header: "Meeting", isRowHeader: true,
       // In one cell: beside each other, neither fits the panel.
@@ -162,7 +162,7 @@ function Assign({ session, clients, onChanged }: {
 type Nameless = Meetings["unnamed"][number];
 
 function Unnamed({ items, onOpenSession }: { items: Nameless[]; onOpenSession?: OpenMeeting }) {
-  const columns: TableProps.ColumnDefinition<Nameless>[] = [
+  const columns: Column<Nameless>[] = [
     {
       id: "name", header: "Meeting", isRowHeader: true,
       cell: ({ session: s }) => (

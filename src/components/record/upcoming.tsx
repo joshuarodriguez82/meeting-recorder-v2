@@ -8,9 +8,9 @@ import ColumnLayout from "@cloudscape-design/components/column-layout";
 import ExpandableSection from "@cloudscape-design/components/expandable-section";
 import Link from "@cloudscape-design/components/link";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import Toggle from "@cloudscape-design/components/toggle";
 import type { Meeting } from "@/lib/api";
+import type { Column } from "@/lib/fit-columns";
 import { counted } from "@/lib/table-prefs";
 import { autoRecordBlock, captureCounts, dayName, isAllDay, isOver, meetingKey, timeAgo } from "@/lib/upcoming";
 import { DataTable } from "@/components/common/data-table";
@@ -143,7 +143,7 @@ export function Upcoming({
     ];
   };
 
-  const columns: TableProps.ColumnDefinition<Meeting>[] = [
+  const columns: Column<Meeting>[] = [
     {
       id: "when", header: "When", width: 230, sortingComparator: byStart,
       cell: (m) => (
@@ -167,7 +167,7 @@ export function Upcoming({
     },
     { id: "auto", header: "Auto-record", width: 190, cell: willRecord },
     {
-      id: "actions", header: "Actions", width: 160,
+      id: "actions", header: "Actions", width: 130,
       cell: (m) => !isOver(m) && (
         <div className="row-actions">
           <Button
