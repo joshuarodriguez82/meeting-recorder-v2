@@ -7,26 +7,26 @@ Meeting Recorder is moving from a personal tool to a paid product. This document
 - **P1** — Before paid GA. Can soft-launch to a friends-and-family alpha without it, but not bill customers.
 - **P2** — Post-launch hygiene. Important but not urgent.
 
-Status uses `[ ]` = not started, `[~]` = in progress, `[x]` = done.
+Status uses `[ ]` = not started, `[~]` = partly done, `[x]` = done. Last checked against the code at v2.92.3.
 
 ---
 
 ## 1. Distribution & code signing
 
-- [ ] **P0 — macOS code signing + notarization.** Apple Developer ID Application certificate ($99/yr). Replaces the ad-hoc codesign step in `.github/workflows/release.yml:163`. Removes the Gatekeeper "damaged" warning entirely; the user's first-launch flow becomes "double-click, click Open." Notarization gives Apple's malware-scanner approval — without it, the OS shows "developer cannot be verified" on every machine.
+- [ ] **P0 — macOS code signing + notarization.** Apple Developer ID Application certificate ($99/yr). Replaces the ad-hoc signature that `scripts/macos-sign.sh` makes in the release build. Removes the Gatekeeper "damaged" warning entirely; the user's first-launch flow becomes "double-click, click Open." Notarization gives Apple's malware-scanner approval — without it, the OS shows "developer cannot be verified" on every machine.
 - [ ] **P0 — Windows EV codesigning certificate.** ~$300–500/yr. Avoids SmartScreen "unrecognized app" warnings that scare users. The MSI/NSIS installer needs to be signed with `signtool` after the Tauri build.
 - [ ] **P0 — Remove the Gatekeeper-bypass instructions from release notes.** AGENTS.md mandates them today because the build is unsigned. Once signed+notarized, those instructions become misleading and the AGENTS.md block can come out.
-- [ ] **P1 — Auto-updater signing key.** Tauri's updater plugin already verifies signatures. Set up a long-lived signing key for update manifests, document the rotation procedure.
+- [~] **P1 — Signed updates.** On Windows the app runs an update only if its size and SHA-256 match what GitHub publishes for the latest release (`src-tauri/src/update.rs`). That trusts the GitHub account: a signature of our own does not exist yet, and Tauri's updater plugin, which would check one, is not used. Left: a long-lived signing key and its rotation procedure.
 - [ ] **P2 — Linux distribution.** AppImage + DEB/RPM. Only matters if you have Linux customers; defer until demand exists.
 
 ## 2. Security
 
-- [ ] **P0 — Secret storage.** `config.env` holds Anthropic / HuggingFace / OpenAI keys in plaintext as the source of truth, with a keychain mirror (see `backend/config/settings.py:330` for the rationale). Acceptable for a single-user tool, problematic for paid customers on shared machines. Decision: keep file as authoritative + restrict permissions (chmod 600 on POSIX, ACLs on Windows), OR move authoritative storage into OS keychain and let the file go.
-- [ ] **P0 — Input validation on the new Co-Pilot endpoints.** `live_openai_base_url` is user-supplied and gets passed straight to the OpenAI SDK as `base_url` (server.py around line 644). A malicious base URL could exfiltrate transcript content. Restrict to HTTPS + a known-good allowlist OR show a "this points outside localhost — confirm" UI gate.
-- [ ] **P0 — File path validation.** Endpoints like `/sessions/{id}/audio` and `/sessions/{id}/screenshots/{i}` serve files from disk. Audit that the session_id can't traverse paths (`../../etc/passwd`) and that file extension/MIME enforcement is in place.
-- [ ] **P1 — Dependency vulnerability scan.** Run `npm audit`, `pip-audit` (Python), and `cargo audit` (Rust) on every release. Fail CI on HIGH or CRITICAL findings. Set up Dependabot.
+- [x] **P0 — Secret storage.** Decided: `config.env` stays the source of truth in plaintext, readable by its owner only (0600 on POSIX, the profile folder's ACL on Windows), with a keychain mirror. `Settings.save_to_env` says why. Worth another look once the app is signed, because the unsigned rebuilds are what made keychain entries unreadable.
+- [x] **P0 — Provider address validation.** A base URL must be HTTPS, or HTTP on this computer or a private network, without credentials, and redirects are refused (`backend/utils/endpoint_guard.py`).
+- [x] **P0 — File path validation.** Session ids are checked, and audio and screenshots are served only from the configured folders and only with the expected file types.
+- [~] **P1 — Dependency vulnerability scan.** `dependency-audit.yml` runs `npm audit`, `pip-audit` and `cargo audit` on every PR and weekly, but only reports. Left: fail CI on HIGH or CRITICAL findings, and set up Dependabot.
 - [ ] **P1 — `/security-review` skill against `main`.** Built into this Claude Code setup. Targeted second pass after `/ultrareview` covers the breadth.
-- [ ] **P1 — CSP for the Tauri WebView.** Restrict what the frontend can fetch — no `connect-src *`. Especially important once arbitrary live-model base URLs are configurable.
+- [x] **P1 — CSP for the Tauri WebView.** `connect-src` allows the local backend and `api.github.com` only (`src-tauri/tauri.conf.json`).
 - [ ] **P2 — At-rest encryption for stored recordings.** Audio files + transcripts sit on disk unencrypted. OS-level disk encryption is the user's responsibility, but for sensitive verticals (legal, medical) you may want per-session encryption with a user-managed key.
 - [ ] **P2 — Audit logging.** Who accessed what session and when. Not in scope today but customers in regulated industries will ask.
 
@@ -41,8 +41,8 @@ Status uses `[ ]` = not started, `[~]` = in progress, `[x]` = done.
 
 ## 4. Operational
 
-- [ ] **P0 — Crash reporting.** Sentry, Rollbar, or similar. Without it you won't know when a customer's app dies — they'll just stop using it and you won't know why.
-- [ ] **P0 — Hardened release process.** The v2.7.5 / 2.7.6 / 2.7.7 saga (three releases tagged at the same stale commit) revealed that the tag-driven workflow doesn't verify what's in the tagged tree. Add a CI step at the top of `release.yml` that fails fast if `tauri.conf.json.version` doesn't equal `${{ github.ref_name }}` with the leading `v` stripped. One-line check, prevents the entire class of bug. Codified the data-first diagnosis rule in AGENTS.md so future Claude sessions don't waste turns guessing at local state.
+- [~] **P0 — Crash reporting.** Crashes are logged on the user's computer, and Export diagnostics makes a zip to send. Nothing is reported by itself: Sentry, Rollbar, or similar is left. Without it you won't know when a customer's app dies — they'll just stop using it and you won't know why.
+- [x] **P0 — Hardened release process.** `release.yml` starts by comparing the tag with the versions in `tauri.conf.json`, `package.json` and `Cargo.toml`, and stops on a mismatch. Three releases (v2.7.5–2.7.7) had been tagged at the same stale commit.
 - [ ] **P1 — Anonymized usage telemetry.** Opt-in. What features get used, where users drop off, recording lengths. Drives roadmap decisions. PostHog, Plausible, or similar privacy-respecting analytics.
 - [ ] **P1 — Status page.** Even a static one. When the license server / Anthropic API / OpenRouter / whatever is down, customers need a place to check.
 - [ ] **P1 — Incident response runbook.** What do you do when (a) the Anthropic key in your secret store gets leaked, (b) a customer reports a crash you can't reproduce, (c) a malicious update gets signed and pushed.
@@ -51,22 +51,22 @@ Status uses `[ ]` = not started, `[~]` = in progress, `[x]` = done.
 ## 5. Code quality
 
 - [ ] **P0 — Run `/ultrareview` on `main`.** Built into this Claude Code setup, multi-agent cloud review. Catches architecture issues, dead code, performance pitfalls, bug risk across the whole branch. Triage findings before launch.
-- [ ] **P1 — Fix the lingering ESLint errors flagged on every recent PR.** `react-hooks/set-state-in-effect` violations in `record-view.tsx`, `settings-view.tsx`, `known-speakers-section.tsx`, `session-detail-dialog.tsx`. They were pre-existing during the Co-Pilot PRs — fix them in a dedicated cleanup PR.
+- [~] **P1 — ESLint clean.** CI fails on any ESLint error. `react-hooks/set-state-in-effect` is set to warn; its warnings are left to fix.
 - [ ] **P1 — Test coverage.** No `pytest` / `vitest` coverage report exists today. Add coverage to CI, set a floor (60%? 70%?), block PRs that drop it. Focus tests on the audio / transcription / persistence layer first — that's where data-loss bugs live.
-- [ ] **P1 — TypeScript `strict: true`.** Confirm `tsconfig.json` is strict and that nobody's silenced errors with `// @ts-ignore`. Grep the codebase.
-- [ ] **P2 — Rust `clippy` clean.** `src-tauri/` should lint clean. Add to PR checks.
+- [x] **P1 — TypeScript `strict: true`.** On, with no `@ts-ignore` in `src/`.
+- [~] **P2 — Rust `clippy` clean.** In the PR checks, which refuse new warnings. Five old ones are in the baseline.
 
 ## 6. Reliability
 
-- [ ] **P0 — Backend crash recovery.** What happens if the Python backend dies mid-recording? Does the user lose audio? The current `_finalize_recording_streaming` writes incrementally to the WAV — confirm that a hard crash leaves a recoverable file. Test it.
-- [ ] **P0 — Long-meeting stress test.** 4-hour meetings hit the `hard_cap_hours` watchdog, but the live-transcription pipeline, the rolling-segment buffer for Co-Pilot (capped at 2000 segments, see `live_transcriber.py`), and the post-stop processing have all been exercised on shorter calls. Run an 8-hour empty-room recording to surface any leaks or queue overflows.
-- [ ] **P1 — Stop-button reliability.** The Phase A work shipped a fix for "Start button disappeared after Stop until tab switch." Regression-test the Stop path under: (a) immediate restart, (b) network failure during processing, (c) backend OOM during transcription.
+- [x] **P0 — Backend crash recovery.** Audio is written as it comes in. After a crash, the next start finds the unfinished files and rebuilds the recording, and the originals are deleted only once the result checks out (`backend/services/recovery_service.py` and its tests).
+- [ ] **P0 — Long-meeting stress test.** 4-hour meetings hit the `hard_cap_hours` watchdog, but the live-transcription pipeline, the rolling-segment buffer for Co-Pilot (capped, see `live_transcriber.py`), and the post-stop processing have all been exercised on shorter calls. Run an 8-hour empty-room recording to surface any leaks or queue overflows.
+- [~] **P1 — Stop-button reliability.** An immediate restart after Stop is tested (`test_overlapping_recordings.py`, `test_recording_lifecycle.py`). Left: network failure during processing, and the backend running out of memory during transcription.
 - [ ] **P1 — Whisper / pyannote model integrity.** First-launch downloads ~200MB to the user's machine. Failures during the download leave the app in a broken state. Verify the retry + checksum logic.
 
 ## 7. UX polish
 
-- [ ] **P1 — Onboarding flow.** First-launch right now expects the user to know to paste an Anthropic key + HuggingFace token. Most paid customers won't. Either bundle a working OpenRouter free-tier key for the trial, OR build a guided "paste your keys / sign up for a free Anthropic account" flow.
-- [ ] **P1 — Error messages users can act on.** Audit FastAPI's HTTPException detail strings — they're often developer-facing ("409 detail: ...") and confuse end users.
+- [~] **P1 — Onboarding flow.** A first-launch tour and the in-app guide walk through both keys. Still needed for paid customers: an installer that brings its own Python, and a trial that works without a key.
+- [~] **P1 — Error messages users can act on.** Many say what to do now. An audit of all HTTPException texts is left.
 - [ ] **P2 — Accessibility audit.** WCAG AA at minimum. Keyboard nav, screen-reader labels on the Switch/Button primitives, focus management in dialogs.
 - [ ] **P2 — i18n.** Hard-coded English copy everywhere today. Worth lifting into a strings file before any localization work, even if you only ship English at launch.
 
@@ -74,7 +74,7 @@ Status uses `[ ]` = not started, `[~]` = in progress, `[x]` = done.
 
 - [ ] **P0 — Privacy policy.** What audio do you collect, where does it go, who has access. Legally required for paid product.
 - [ ] **P0 — Terms of service / EULA.** Same.
-- [ ] **P1 — User-facing docs.** The in-app Usage Guide is good but customers will Google before installing. A docs site (Mintlify, Docusaurus, or just a few GitHub Pages markdown files) is table-stakes.
+- [~] **P1 — User-facing docs.** The in-app Usage Guide and the README are kept up to date, but customers will Google before installing. A docs site (Mintlify, Docusaurus, or just a few GitHub Pages markdown files) is table-stakes.
 - [ ] **P1 — Refund / cancellation policy.**
 
 ## 9. Pre-launch checklist

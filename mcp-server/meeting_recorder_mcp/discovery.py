@@ -6,18 +6,16 @@ Two things have to be recovered from outside that process tree:
 PORT
     src-tauri/src/lib.rs::pick_free_port() tries the pinned
     PREFERRED_PORT (17645) first and only falls back to an OS-assigned
-    ephemeral port if 17645 is already held. The fallback port is NOT
-    written anywhere on disk — the Chrome extension has the same
-    constraint and solves it by asking the user to re-paste the URL, so
-    we solve it the same way: default to 17645, allow an explicit
-    override via env.
+    ephemeral port if 17645 is already held. It writes the one it got to
+    ``<data_root>/backend-port``. An explicit override via env comes
+    first, then that file, then 17645.
 
 TOKEN
     src-tauri/src/lib.rs::generate_backend_token() writes a 64-char hex
     token to ``<data_root>/extension-token`` (v2.16+) and passes the
     same value to the sidecar as MEETING_RECORDER_TOKEN. Every non
-    ``/health`` request must carry it (backend/server.py
-    ``require_backend_token``, ~line 538).
+    ``/health`` request must carry it (backend/routers/auth.py
+    ``require_backend_token``).
 
     NOTE: the file is called ``extension-token``, not ``backend_token``.
     ``backend_token`` is only the name of the Rust accessor function.

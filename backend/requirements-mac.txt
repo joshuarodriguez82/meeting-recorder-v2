@@ -4,8 +4,8 @@
 # EventKit (Calendar) access on macOS.
 #
 # Version pins match the v1 stack that works on the dev PC. The same
-# versions install cleanly on Apple Silicon (universal2 wheels are
-# available for torch 2.6 / numpy 2.1).
+# versions install cleanly on Apple Silicon. torch 2.6 has no wheel for
+# Intel Macs, so the install fails there.
 #
 #   torch==2.6.0 + torchaudio==2.6.0       (pyannote 3.3.2 compat;
 #                                           Apple Silicon uses MPS backend)

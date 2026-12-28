@@ -2,13 +2,17 @@
 
 This document is the complete checklist for getting Meeting Recorder
 running on a fresh Mac. It mirrors the Windows install path in `README.md`
-but covers the Mac-specific pieces (BlackHole for system audio, EventKit
-permissions, code signing, etc.).
+but covers the Mac-specific pieces (system audio, EventKit permissions,
+code signing, etc.).
 
-Tested on macOS 13 Ventura and 14 Sonoma, both Apple Silicon and Intel.
-Should work on macOS 12 Monterey too (the Tauri bundle's
-`minimumSystemVersion` is set to `12.0`), but EventKit's permission UX is
-older there.
+**You need an Apple Silicon Mac (M1 or later).** The backend needs PyTorch
+2.6, which has no Intel Mac build. macOS 13 or later is recommended: it
+records system audio without a driver. The app opens on macOS 12 too (the
+Tauri bundle's `minimumSystemVersion` is `12.0`), where you need BlackHole.
+
+**To install a released version** you need only step 3 (Python), then the
+`.zip` from Releases and [First launch](#first-launch). The other steps
+are for building from source.
 
 ## What you need to install on this MacBook
 
@@ -25,40 +29,32 @@ In install order:
    ```sh
    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
    ```
-   Apple Silicon installs into `/opt/homebrew`; Intel into `/usr/local`. The
-   Rust shell looks in both.
+   It installs into `/opt/homebrew`, where the app looks.
 
-3. **Python 3.13**:
+3. **Python 3.12**:
    ```sh
-   brew install python@3.13
+   brew install python@3.12
    ```
-   The Rust shell will find this via `python3.13` on PATH or at the
-   standard Homebrew location.
+   The app looks for 3.12 first, then 3.13, at the Homebrew and python.org
+   locations and on PATH.
 
 4. **Node.js 20+** and **Rust** — for building the app from source:
    ```sh
    brew install node
    brew install rustup-init && rustup-init -y
    ```
-   (Skip these two if you're going to install a prebuilt `.dmg` instead of
-   building from source.)
+   (Only for building from source.)
 
-5. **BlackHole 2ch** — virtual audio loopback driver. Without this you can
-   only record your microphone, not the audio coming from the other
-   meeting participants (Zoom/Teams/Meet output).
+5. **macOS 12 only: BlackHole 2ch** — virtual audio loopback driver. Without
+   it, macOS 12 can only record your microphone, not the other participants.
+   macOS 13 and later don't need it.
    ```sh
    brew install blackhole-2ch
    ```
-   Then **reboot** so the kernel extension activates. (One-time only.)
+   Then **reboot** so the driver loads. (One-time only.)
 
-6. **(Optional) ffmpeg** — only needed if you want to import non-WAV audio
-   files via the Sessions → Import button. soundfile handles WAV natively
-   without it.
-   ```sh
-   brew install ffmpeg
-   ```
-
-After step 5 the toolchain is complete. Steps 7+ are about the app itself.
+Importing audio and video files needs nothing extra: the decoder comes with
+the backend.
 
 ## Build the app
 
@@ -67,31 +63,26 @@ git clone https://github.com/joshuarodriguez82/meeting-recorder-v2.git
 cd meeting-recorder-v2
 
 # 1. Backend venv + Python deps (5–10 min, mostly torch).
-#    NOTE: use `python3.13`, NOT `python3`. The stock macOS `python3` is
+#    NOTE: use `python3.12`, NOT `python3`. The stock macOS `python3` is
 #    Apple's 3.9, which can't install modern numpy or torch. setup.py
 #    itself will bail with an explanation if you get this wrong.
-python3.13 setup.py
+python3.12 setup.py
 
 # 2. Frontend deps + Rust toolchain initial compile
 npm install
 
-# 3. Build the .app + .dmg installer (3–5 min first time)
-npx tauri build
+# 3. Build the .app (3–5 min first time). Not the .dmg: that step drives
+#    Finder by script and fails without a desktop session.
+npx tauri build --bundles app
 
-# 4. Patch privacy-usage strings into the bundled Info.plist so macOS will
-#    actually grant mic / calendar / Apple Events access at runtime.
-#    (Tauri 2 doesn't have a first-class field for these, so we inject
-#    them post-build via plutil.)
+# 4. Make sure the privacy texts are in the app's Info.plist. Tauri merges
+#    them from src-tauri/Info.plist; without them macOS refuses mic,
+#    calendar and Apple Events access without asking.
 ./scripts/macos-postbuild.sh
 ```
 
-After this you have:
-- `src-tauri/target/release/bundle/macos/Meeting Recorder.app` — the app
-- `src-tauri/target/release/bundle/dmg/Meeting Recorder_2.0.19_x64.dmg` —
-  installer disk image (or `_aarch64.dmg` on Apple Silicon)
-
-Drag the `.app` into `/Applications` (or run it from where it is — Mac
-doesn't care).
+After this you have `src-tauri/target/release/bundle/macos/Meeting Recorder.app`.
+Drag it into `/Applications` (or run it from where it is — Mac doesn't care).
 
 ## First launch
 
@@ -106,11 +97,9 @@ doesn't care).
 
    **Faster — Terminal:**
    ```sh
-   xattr -cr ~/Downloads/Meeting*.dmg
-   open ~/Downloads/Meeting*.dmg
-   # (Drag the app to Applications via Finder.)
-   ls /Applications/ | grep -i meeting
-   # Use whichever name ls prints. Quote if it has a space:
+   cd ~/Downloads
+   unzip -o Meeting.Recorder_*_universal.zip
+   mv "Meeting Recorder.app" /Applications/
    xattr -cr "/Applications/Meeting Recorder.app"
    open "/Applications/Meeting Recorder.app"
    ```
@@ -118,41 +107,40 @@ doesn't care).
    The older right-click → Open trick stopped working on recent macOS
    (Sequoia / Sonoma); don't bother with it.
 
-2. **Wait for the venv bootstrap.** First launch on a clean Mac without a
-   `backend/.venv` will trigger the embedded `bootstrap_app_venv` flow,
-   which does `python3.13 -m venv` + `pip install -r requirements-mac.txt`.
-   Takes 3–5 minutes. The window opens immediately but API calls will fail
+   To update, quit the app and delete the old one from Applications before
+   you move the new one in. Your recordings and settings are kept elsewhere.
+
+2. **Wait for the backend to be built.** On first launch the app makes its
+   own Python environment and downloads what it needs (`python3.12 -m venv`,
+   then `pip install -r requirements-mac.txt`), which takes several
+   minutes. The window opens immediately but API calls will fail
    with "backend not ready" until pip finishes. Tail
    `~/Library/Application Support/MeetingRecorder/bootstrap.log` to watch.
 
-   **If you're upgrading from an earlier version** and a feature like
-   Semantic Search complains "sentence-transformers isn't installed,"
-   it means your existing venv is missing a newly-added dependency.
-   Either run a one-shot install:
-
-   ```sh
-   ~/Library/Application\ Support/MeetingRecorder/.venv/bin/pip install "sentence-transformers<3"
-   pkill -f server.py   # watchdog respawns the backend
-   ```
-
-   …or nuke the venv to force a full rebootstrap on next launch:
+   **After an update** the app installs what the new version needs by
+   itself. If a feature still says that something isn't installed, quit the
+   app and have the environment built again:
 
    ```sh
    rm -rf ~/Library/Application\ Support/MeetingRecorder/.venv
-   # quit and relaunch the app (~5 min while pip rebuilds)
+   # then open the app (several minutes while pip rebuilds)
    ```
 
 3. **Grant permissions when prompted:**
    - **Microphone** — required for any recording. macOS prompts on the
      first `sd.InputStream.start()`.
+   - **Screen & System Audio Recording** (macOS 13+) — needed to record the
+     other participants. macOS prompts at the first recording with system
+     audio; stop and restart that recording once you have allowed it.
    - **Calendar (EventKit)** — needed for the Upcoming Meetings panel.
-     macOS prompts on the first `/calendar/upcoming` request.
+     macOS prompts at the first launch. Allow full access: "Add Events Only"
+     lets the app read nothing.
    - **Automation → Mail / Outlook** — needed for follow-up email drafts.
      macOS prompts on the first AppleScript send.
 
    If you accidentally deny any of these, re-enable them in
-   **System Settings → Privacy & Security** → Microphone / Calendars /
-   Automation. Permissions are bound to the bundle ID
+   **System Settings → Privacy & Security** → Microphone / Screen & System
+   Audio Recording / Calendars / Automation. Permissions are bound to the bundle ID
    `com.joshuarodriguez.meeting-recorder`.
 
 4. **Paste API keys.** Open Settings inside the app and add:
@@ -204,22 +192,22 @@ through a separate headset on a different output.
 
 ## Auto-launch on login (optional)
 
-Toggle "Launch on Windows startup" in Settings — the label says Windows
-but the backend code is platform-aware and will install a LaunchAgent at
-`~/Library/LaunchAgents/com.joshuarodriguez.meeting-recorder.plist` on
-Mac. (Renaming the UI label is a frontend cleanup we can do later.)
+Turn on "Launch on login" under Settings → Recording & Co-Pilot → Workflow.
+It installs a LaunchAgent at
+`~/Library/LaunchAgents/com.joshuarodriguez.meeting-recorder.plist`.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| App launches then immediately quits | Check `~/Library/Application Support/MeetingRecorder/rust.log` and `backend.log`. Most likely: the bootstrap couldn't find Python 3.13 — install it via `brew install python@3.13`. |
+| App launches then immediately quits | Check `~/Library/Application Support/MeetingRecorder/rust.log` and `backend.log`. Most likely: the bootstrap couldn't find Python 3.12 — install it via `brew install python@3.12`. |
 | Mic recording is silent | System Settings → Privacy & Security → Microphone → toggle Meeting Recorder on. Then quit and relaunch. |
 | Upcoming Meetings panel always empty | Same screen → Calendars → toggle on. Confirm in Calendar.app that you actually have meetings scheduled (the app reads whatever Calendar.app sees). |
+| Only my voice was recorded | Record tab → System Audio → **System audio — all apps**, and allow **Screen & System Audio Recording** in System Settings → Privacy & Security. Then stop and restart the recording. |
 | BlackHole doesn't appear in System Audio dropdown | After `brew install blackhole-2ch`, you must reboot. Driver loads at boot. |
 | Follow-up drafts didn't appear in Mail | First time: System Settings → Privacy & Security → Automation → Meeting Recorder → toggle Mail (and/or Microsoft Outlook) on. Re-run the action. |
 | "App is damaged and can't be opened" | Gatekeeper quarantine bit on an unsigned build. See [First launch](#first-launch) — either System Settings → Privacy & Security → Open Anyway, OR `xattr -cr "/Applications/Meeting Recorder.app"` then re-launch. |
-| Settings → Semantic Index says "sentence-transformers isn't installed" | Existing venv from an earlier version is missing a new dependency. Run: `~/Library/Application\ Support/MeetingRecorder/.venv/bin/pip install "sentence-transformers<3"` then `pkill -f server.py` to respawn the backend. |
+| A feature says a package isn't installed | Quit the app, delete `~/Library/Application Support/MeetingRecorder/.venv`, and open it again: the backend is built anew. |
 | `npm run tauri dev` opens window but mic permissions never prompt | Dev-mode binary doesn't have the patched Info.plist. Build the release `.app` once with the steps above and run that — once permissions are granted to the bundle ID, dev-mode runs inherit them. |
 | pip install fails on `lightning==2.6.1` (Apple Silicon) | Make sure `xcode-select --install` finished. If you have multiple Xcode versions, run `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer` to point at the full Xcode. |
 
@@ -231,19 +219,26 @@ that step:
 
 1. Get an Apple Developer ID Application certificate from
    developer.apple.com (paid Apple Developer account, $99/yr).
-2. Set in `tauri.conf.json` → `bundle.macOS`:
-   ```json
-   "signingIdentity": "Developer ID Application: Your Name (TEAMID)"
-   ```
-3. Build, then notarize:
+2. In `scripts/macos-sign.sh`, which signs the release build, replace
+   `--sign -` with `--sign "Developer ID Application: Your Name (TEAMID)"`
+   and add `--options runtime --timestamp`, which notarization requires.
+3. Build and sign, zip the app, notarize the zip, then staple the ticket to
+   the app and zip it again:
    ```sh
-   xcrun notarytool submit \
-     "src-tauri/target/release/bundle/dmg/Meeting Recorder_2.0.19_aarch64.dmg" \
-     --apple-id YOUR@EMAIL --team-id TEAMID --password APP_SPECIFIC_PASSWORD \
+   APP="src-tauri/target/release/bundle/macos/Meeting Recorder.app"
+   npx tauri build --bundles app
+   ./scripts/macos-postbuild.sh     # changes Info.plist, so before signing
+   ./scripts/macos-sign.sh "$APP"
+   ditto -c -k --keepParent "$APP" MeetingRecorder.zip
+   xcrun notarytool submit MeetingRecorder.zip \
+     --apple-id YOUR_APPLE_ID --team-id TEAMID --password APP_SPECIFIC_PASSWORD \
      --wait
-   xcrun stapler staple "src-tauri/target/release/bundle/dmg/Meeting Recorder_2.0.19_aarch64.dmg"
+   xcrun stapler staple "$APP"
+   ditto -c -k --keepParent "$APP" MeetingRecorder.zip
    ```
-4. Distribute the stapled DMG. First-launch on any Mac becomes a regular
+4. Distribute that zip. First launch on any Mac becomes a regular
    double-click.
+
+These steps have not been run for this app yet.
 
 That step isn't required for personal use on this MacBook.

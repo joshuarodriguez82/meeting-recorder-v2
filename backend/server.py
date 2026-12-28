@@ -947,18 +947,23 @@ class Services:
         except Exception as e:  # noqa: BLE001
             logger.warning(f"Could not place the hub's older notes: {e}")
 
-    def _push_to_hub(self, session_id: str) -> None:
-        """What the hub worker does for one queued meeting."""
+    def _push_to_hub(self, session_id: str) -> str:
+        """What the hub worker does for one queued meeting. Returns what
+        kept part of it from the hub, or ""."""
         hub = self.hub_push_svc
         if not (self.session_svc and hub):
-            return
+            return "the app was not ready"
         session = self.session_svc.load_full(session_id)
-        if session is None or not (
+        if session is None:
+            return "the meeting could not be read on this computer"
+        if not (
                 session.summary or session.action_items_struct
                 or session.decisions_struct):
-            return
+            return ""
         if hub.should_push(session.client or "", session.project or ""):
-            hub.push_session(session)
+            return hub.push_session(session)["problem"]
+        return ("the Context Hub is not connected on this computer, or it "
+                "rejected the access token")
 
     def _record_status(self, msg: str) -> None:
         """Fold a status message into the pipeline model, and stash the

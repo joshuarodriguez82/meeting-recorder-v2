@@ -380,6 +380,12 @@
   ]
  ],
  [
+  "/hub/progress",
+  [
+   "GET"
+  ]
+ ],
+ [
   "/hub/sync",
   [
    "POST"

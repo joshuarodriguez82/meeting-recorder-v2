@@ -975,7 +975,7 @@ export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
           </div>
           <Toggle
             label="Live Co-Pilot"
-            description="Every ~45s during a recording, asks the configured LLM for three short bullet lists (clarifying questions, risks, suggested follow-ups) based on the last few minutes of conversation. Requires Live transcription to also be on. Costs an LLM call per tick — about $0.10–$0.20 per hour on Anthropic Haiku."
+            description="Every ~45s during a recording, asks the configured LLM for three short bullet lists (clarifying questions, risks, suggested follow-ups) based on the last few minutes of conversation. Requires Live transcription to also be on. Costs an LLM call per tick — about 3 cents per hour on Claude Haiku 5.5."
             checked={settings.live_copilot_enabled}
             onChange={(v) => update("live_copilot_enabled", v)}
           />
@@ -2984,7 +2984,7 @@ function LiveCoPilotModelCard({
             )}
 
             <div className="rounded-md border bg-muted/40 p-3 text-xs text-muted-foreground">
-              Tip: cost guidance. Anthropic Haiku ≈ $0.10–$0.20 per hour
+              Tip: cost guidance. Claude Haiku 5.5 ≈ 3 cents per hour
               of meeting. Ollama (local) = $0. OpenRouter&apos;s free
               tier = $0 with a ~50 req/day cap (one meeting ≈ 80 ticks,
               so the cap kicks in after one long meeting).

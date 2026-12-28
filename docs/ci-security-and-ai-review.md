@@ -1,6 +1,6 @@
 # CI: static security analysis + scheduled AI code review
 
-Two workflows added alongside the existing four. Neither one duplicates
+Two workflows that sit alongside the others. Neither one duplicates
 `dependency-audit.yml`, and neither one touches `release.yml`.
 
 | Workflow | What it looks at | Can it fail a build? |
@@ -20,23 +20,25 @@ Triggers: every pull request, every push to `main`, Mondays 07:00 UTC, and
 
 ### Scanners and their real baselines
 
-Measured on the tree at **v2.32.0** (`db2d830`):
+The scope is what the workflow scans today. The baselines are the counts in
+`scripts/ci/baselines/` as of v2.92.3:
 
 | Job | Tool | Scope | Baselined findings |
 | --- | --- | --- | --- |
-| `python-bandit` | bandit 1.9.4 | `backend/ scripts/ tools/ setup.py zip-bundle.py make_shortcut.py` (~39,200 LOC) | **159** — 3 HIGH, 10 MEDIUM, 146 LOW |
-| `javascript-semgrep` | semgrep 1.173.0 (`p/security-audit`, `p/secrets`, `p/owasp-top-ten`, 365 rules) | `backend src chrome-extension mobile scripts tools src-tauri` (196 files) | **6** — all WARNING |
-| `rust-clippy` | `cargo clippy` (stable) | `src-tauri` (2,591 LOC, first-party only) | **5** warnings |
+| `python-bandit` | bandit 1.9.4 | `backend`, `mcp-server` (package, scripts, launcher), `scripts`, `tools`, `setup.py`, `zip-bundle.py`, `make_shortcut.py` | **176** — 0 HIGH |
+| `javascript-semgrep` | semgrep 1.173.0 (`p/security-audit`, `p/secrets`, `p/owasp-top-ten`) | the same `backend` and `mcp-server` paths, `src chrome-extension mobile scripts tools src-tauri` | **6** — all WARNING |
+| `rust-clippy` | `cargo clippy` (stable) | `src-tauri` (first-party only) | **5** warnings |
 | `personal-data` | `scripts/ci/personal_data_scan.py` (stdlib only) | every tracked text file | **0** — and it must stay 0, see below |
 
-Of bandit's 159, **156 are pre-existing application code** and 3 are in
+When the gate was introduced, at v2.32.0, bandit had 159 findings. Of
+those, **156 were pre-existing application code** and 3 were in
 `scripts/ci/ai_code_review.py` itself — `B404`/`B603`/`B607` for its `git`
 subprocess call, which passes an argument list (never a shell string) and
 resolves `git` from `PATH` the way every CI script does. Those three were
 caught by this very gate on its first run against the new script, which is the
 mechanism working as designed.
 
-The 156 pre-existing findings break down as:
+The 156 broke down as:
 
 ```
 57  B110  try_except_pass                      13  B112  try_except_continue
@@ -48,15 +50,14 @@ The 156 pre-existing findings break down as:
  1  B606  start_process_with_no_shell           1  B608  hardcoded_sql_expression [MEDIUM]
 ```
 
-The three HIGH findings are `hashlib.sha1()` in `document_service.py:114`,
-`item_status_service.py:69`, and `prep_brief_cache_service.py:48` — all cache
-keys, not signatures, so they are almost certainly fine as-is and want
-`usedforsecurity=False`. Semgrep independently flags the same three.
+The three HIGH findings were `hashlib.sha1()` calls for cache keys, not
+signatures. They now pass `usedforsecurity=False`, which satisfies bandit;
+semgrep still has the same three in its baseline.
 
 ### `B101` is the one skipped rule, and why
 
-Bandit reports **1,824** findings on the application tree with everything on.
-**1,678 of them (92%) are `B101 assert_used`**, almost entirely pytest
+At v2.32.0 bandit reported **1,824** findings with everything on.
+**1,678 of them (92%) were `B101 assert_used`**, almost entirely pytest
 assertions in `backend/tests/` — which is what a pytest assertion *is*. Only 3
 `B101` hits are in non-test code. Leaving it on would bury the 146 findings
 that carry signal under a 1,678-line wall of noise, and no amount of
@@ -80,10 +81,10 @@ walks user-supplied paths, and holds provider API keys. Config lives in
 
 ### Why not CodeQL
 
-GitHub's default-setup CodeQL requires either a public repository or GitHub
-Advanced Security. Neither can be assumed here, and a CodeQL job that silently
-no-ops on a private repo without GHAS is worse than no job — it looks like
-coverage that isn't there. semgrep OSS runs anywhere.
+CodeQL is free for a public repository such as this one and could be added;
+it has not been set up. semgrep OSS also runs on a private fork, where a
+CodeQL job without GitHub Advanced Security would do nothing and look like
+coverage.
 
 ### Why no second `cargo audit`
 
@@ -124,8 +125,9 @@ pattern classes precise enough to stay silent:
 | `posix-home-path` | `/Users/<someone>`, `/home/<someone>` | `<you>`, `sampleuser`, `user`, `runner`, `Shared` |
 | `non-example-email` | an address outside the reserved example/test domains | `*.example`, `example.com/org/net`, `contoso.com`, `acme.com`, `your-company.com` |
 
-Only **tracked** files are scanned (`git ls-files`), so build output,
-`node_modules/` and lockfiles can never produce a finding.
+Only **tracked** files are scanned (`git ls-files`), so build output and
+`node_modules/` can never produce a finding. Lockfiles are tracked;
+`scan.skip_paths` in `personal-data-terms.json` leaves them out.
 
 #### Why the deny-list is hashed
 
@@ -204,7 +206,7 @@ authorship, not a privacy improvement.
   of `src-tauri/src/lib.rs` are not linted here. `pr-checks.yml` already
   `cargo check`s all three platforms; three clippy targets would roughly triple
   the job for lint-grade findings.
-- **semgrep skips `backend/tests/`** (64 files) via its default
+- **semgrep skips `backend/tests/`** via its default
   `.semgrepignore`. Bandit deliberately does scan tests, which covers it.
 - **semgrep's rulesets come from the registry** and evolve independently of the
   pinned semgrep version. A registry rule addition can surface a new finding on
@@ -283,14 +285,16 @@ pip install 'bandit==1.9.4' 'semgrep==1.173.0'
 
 # Python
 bandit -c scripts/ci/bandit.yaml -f json -o bandit-report.json -q \
-  -r backend scripts tools setup.py zip-bundle.py make_shortcut.py
+  -r backend mcp-server/meeting_recorder_mcp mcp-server/scripts \
+  mcp-server/run_mcp_server.py scripts tools setup.py zip-bundle.py make_shortcut.py
 python scripts/ci/security_baseline.py update --tool bandit \
   --report bandit-report.json --baseline scripts/ci/baselines/bandit.json
 
 # JS/TS + cross-language
 semgrep scan --config=p/security-audit --config=p/secrets \
   --config=p/owasp-top-ten --metrics=off --json -o semgrep-report.json \
-  backend src chrome-extension mobile scripts tools src-tauri
+  backend mcp-server/meeting_recorder_mcp mcp-server/scripts \
+  mcp-server/run_mcp_server.py src chrome-extension mobile scripts tools src-tauri
 python scripts/ci/security_baseline.py update --tool semgrep \
   --report semgrep-report.json --baseline scripts/ci/baselines/semgrep.json
 
@@ -328,7 +332,8 @@ reviewable diff rather than as a surprise on someone else's branch.
 
 ## 2. `ai-code-review.yml` — scheduled AI review
 
-Runs daily at 07:00 UTC and on `workflow_dispatch`. One request per run.
+Runs daily at 07:00 UTC and on `workflow_dispatch`. One request per run,
+and a second one only if the model refuses structured output.
 It opens a GitHub issue when it finds something; it never opens a PR and
 never modifies code.
 
@@ -352,8 +357,7 @@ $ cat r.json
 
 ### Model and cost
 
-Default **`claude-sonnet-5`** ($3 / $15 per MTok; $2 / $10 introductory through
-2026-08-31). Sonnet rather than Haiku because the dominant failure mode of an
+Default **`claude-sonnet-5`**. Sonnet rather than Haiku because the dominant failure mode of an
 automated reviewer on this repo is a *confidently wrong* finding, and a stronger
 reviewer is the mitigation. Sonnet rather than Opus because the quality
 difference does not justify 1.7x on a job that runs unattended every day.
@@ -362,13 +366,13 @@ The model is a `workflow_dispatch` choice input — `claude-haiku-4-5` and
 
 Measured on this repo's real history (v2.31.0 → v2.32.0, a 2-day window:
 12 files, 125,398 prompt chars ≈ **32,380 input tokens**), assuming ~5,000
-output tokens including adaptive thinking:
+output tokens including adaptive thinking, at the list prices of August 2026
+(check Anthropic's current prices before relying on them):
 
 | Model | Typical run | Worst case (at the 350k-char cap, ~89k in / 8k out) |
 | --- | --- | --- |
 | `claude-haiku-4-5` | **$0.06** | $0.13 |
-| `claude-sonnet-5` (intro) | **$0.12** | $0.26 |
-| `claude-sonnet-5` (standard) | **$0.17** | $0.39 |
+| `claude-sonnet-5` | **$0.17** | $0.39 |
 | `claude-opus-5` | $0.29 | $0.65 |
 
 Absolute weekly ceiling on the default model, if all seven runs hit the size
@@ -438,7 +442,7 @@ not to pad.
 ### The three repo-specific heuristics in the prompt
 
 Each has cost this repo a release, and none are caught by its linters or its
-779-test suite:
+test suite:
 
 1. **A result you could not read must never render as a result that isn't
    there.** One branch where three are needed: present, absent, and

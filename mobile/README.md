@@ -12,18 +12,23 @@ cross-device flow.
   it keeps recording with the screen off or the phone in a pocket.
 - **Teams / Zoom calls in the car**: put the call on **speakerphone or
   car speakers**. The phone mic then captures both you *and* the far-end
-  voice coming out of the speaker. This is the only thing that works —
-  **Android forbids any app from tapping another app's call audio**, and
-  Teams/Zoom additionally opt out of screen/audio capture. Held to your
+  voice coming out of the speaker. This is the only thing that works for
+  them — **Android forbids any app from tapping another app's call audio**,
+  and Teams/Zoom additionally opt out of screen/audio capture. Held to your
   ear or on a Bluetooth headset, only your side is recorded.
+- **Cellular calls (beta)**: an optional accessibility service tries to
+  record both sides of an ordinary phone call. Whether it can depends on
+  the phone; the app says which source it was given.
 - **Tagging**: name, client, project (auto-completed from
   `client_configs.json` + existing synced sessions), and notes that feed
   the AI summary on the PC.
 - **Reliable sync**: a finished recording goes into a durable local
   queue and only leaves once both files are confirmed in the OneDrive
-  folder. Failed/interrupted writes (no space, revoked folder grant, app
-  killed) retry with backoff instead of losing audio. Same-named files
-  are overwritten on retry, so there are no `... (1).m4a` duplicates.
+  folder. Failed or interrupted writes (no space, revoked folder grant, app
+  killed) are tried again when the app is opened and every minute while it
+  is open. After 8 tries it stops, and the recording stays in the queue.
+  Same-named files are overwritten, so there are no `... (1).m4a`
+  duplicates.
 
 Not in v3.0: **calendar-driven auto-record on the phone**. The desktop
 already auto-records from the calendar; the phone toggle is present but
@@ -37,11 +42,14 @@ mobile/
     native/recorder.ts    # typed bridge to the Kotlin plugin (+ browser stub)
     lib/session.ts        # builds the EXACT desktop Session.to_dict() JSON
     lib/store.ts          # folder grant, defaults, durable sync queue
-    lib/sync.ts           # queue drain w/ backoff, synced-folder reads
+    lib/sync.ts           # queue drain, synced-folder reads
   android-overlay/        # custom native code (source of truth)
     java/.../RecorderPlugin.kt     # SAF + recording control + folder reads
     java/.../RecordingService.kt   # foreground service owning MediaRecorder
     java/.../MainActivity.kt       # registers the app-local plugin
+    java/.../CallAccessibilityService.kt # cellular call recording (beta)
+    java/.../RecordingPrefs.kt     # settings the services share
+    res/                           # strings and service declarations
   scripts/apply-android-overlay.mjs# injects the above into cap-generated android/
 ```
 
@@ -51,11 +59,12 @@ source of truth and `cap sync` can never clobber the native code.
 
 ## Build the APK
 
-CI does this automatically: pushing a `v*.*.*` tag runs
-`.github/workflows/android.yml`, which builds `assembleDebug` and
-attaches `Meeting.Recorder_<version>_android.apk` to the GitHub Release.
-`workflow_dispatch` produces the same APK as a downloadable workflow
-artifact for dry-runs.
+Run the **Android** workflow (`.github/workflows/android.yml`) by hand: it
+builds `assembleDebug` and leaves the APK as a downloadable artifact. A
+`v*.*.*` tag that a person pushes also attaches
+`Meeting.Recorder_<version>_android.apk` to the GitHub Release. Releases
+made with the Release workflow **don't include an APK**; the last one that
+has it is v2.14.0.
 
 Locally (needs Node 20+, JDK 21, Android SDK):
 
@@ -88,9 +97,11 @@ Gatekeeper). On the phone:
 
 ## How the desktop picks these up
 
-The desktop scans `RECORDINGS_DIR` for `session_*.json`. A phone
-recording's `audio_path` is a phone path that doesn't exist on the PC,
-so v3.0 adds `SessionService.resolve_audio_path()`: when the stored path
-is absent, it falls back to `session_<id>.<ext>` sitting next to the
-JSON — exactly what the phone synced. This also retroactively fixes
-PC↔Mac audio playback/processing, which had the same latent gap.
+The desktop lists every `session_*.json` in its Recordings Folder and in
+its Session Archive, so phone recordings show up under Sessions.
+
+**Known problem:** the desktop does not find their audio. The phone writes
+`audio_path` as the bare name `session_<id>.m4a`, and the desktop does not
+look for that name next to the JSON. Playing or processing such a session
+says the audio file is missing. Until that is fixed, import the `.m4a` from
+the synced folder with **Sessions → Import Recording**.

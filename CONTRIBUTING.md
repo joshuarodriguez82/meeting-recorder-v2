@@ -10,9 +10,10 @@ guesses.
 
 | Path | What it is |
 | --- | --- |
-| `backend/` | Python FastAPI backend — audio capture, transcription, diarization, LLM extraction. `server.py` is the API surface; `core/` is the ML pipeline; `services/` is everything else. |
+| `backend/` | Python FastAPI backend — audio capture, transcription, diarization, LLM extraction. `routers/` holds the endpoints, one file per area; `server.py` sets the app up and holds what they share; `core/` is the ML pipeline; `services/` is everything else. |
 | `src/` | Next.js frontend rendered inside the Tauri webview. |
-| `src-tauri/` | Rust shell: window, tray, backend process management, auth token. |
+| `src-tauri/` | Rust shell: window, backend process management, auth token, updates. |
+| `mcp-server/` | Read-only MCP server for AI assistants, with its own tests and `pyproject.toml`. |
 | `chrome-extension/` | MV3 extension that captures Outlook calendar data from the user's real browser session. No build step, no dependencies. |
 | `mobile/` | Capacitor companion app. |
 | `docs/release-notes/` | One file per release; `release.yml` publishes it verbatim as the GitHub Release body. |
@@ -24,14 +25,16 @@ Backend, standalone (no Tauri shell):
 
 ```sh
 cd backend
-pip install -r requirements.txt          # requirements-mac.txt on macOS
+pip install -r requirements-mac.txt      # requirements-cpu.txt on Windows
 MEETING_RECORDER_AUTH_DISABLED=1 python server.py
 ```
 
+In PowerShell: `$env:MEETING_RECORDER_AUTH_DISABLED=1; python server.py`.
+
 Frontend + shell: `npm install && npm run tauri dev`.
 
-`MEETING_RECORDER_SAFE_MODE=1` starts the backend without audio hardware
-(what CI and the e2e rig use).
+`MEETING_RECORDER_SAFE_MODE=1` starts the backend without auto-record. The
+Rust shell sets it after the backend died several times while starting.
 
 ## Tests
 
@@ -41,23 +44,28 @@ cd mcp-server && python -m pytest tests -q # MCP server (run from INSIDE it)
 npm test                                   # frontend (vitest)
 node --test chrome-extension/tests/background.test.js
 npm run build                              # typechecks via strict tsconfig
+npm run lint -- --quiet                    # eslint, errors only
+node scripts/ci/lint-crash-rules.mjs       # rules whose violation crashes the app
 cargo test --lib --manifest-path src-tauri/Cargo.toml
 ```
 
+The packages the backend tests need are listed in the "Backend" job of
+`.github/workflows/pr-checks.yml`; for the MCP server, run
+`pip install -e ".[dev]"` in its directory.
+
 Two traps in that list, both of which have cost a red PR:
 
-- **The backend suite needs Python 3.12+.** `config/settings.py` uses an
-  f-string form 3.11 rejects, so on an older interpreter every test that
-  imports the app fails to *collect* — and a run of only the files that
-  don't import it looks green.
+- **Use Python 3.12 for the backend suite**, as CI does. Code that an
+  older interpreter rejects makes every test that imports the app fail to
+  *collect* — and a run of only the files that don't import it looks green.
 - **The MCP suite must run from inside `mcp-server/`.** Its
   `asyncio_mode = "auto"` lives in that directory's `pyproject.toml`,
   and pytest only reads the ini options of the rootdir it resolves.
   Invoked from the repo root the config is silently ignored and every
   async test errors.
 
-CI runs all of the above plus the security scans on every PR — 13 checks.
-A PR is mergeable when all 13 are green.
+CI runs all of the above plus the security scans on every PR — 14 checks.
+A PR is mergeable when they are green.
 
 House rules that will save you a review round-trip:
 
@@ -86,7 +94,9 @@ House rules that will save you a review round-trip:
 Releases cut from `main` only:
 
 1. Land your PR (squash merge).
-2. Bump `package.json` + `src-tauri/tauri.conf.json` versions together,
+2. Bump the version in `package.json`, `package-lock.json`,
+   `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
+   `src-tauri/Cargo.lock` together (the release build refuses a mismatch),
    add `docs/release-notes/release-notes-vX.Y.Z.md` (the macOS install
    block is mandatory — see `AGENTS.md`), merge that.
 3. Dispatch `release.yml` with `publish=true`. It derives the tag from

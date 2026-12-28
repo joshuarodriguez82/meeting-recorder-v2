@@ -84,17 +84,19 @@ async def drive(port: int) -> None:
 
     calls = [
         ("list_clients", {}),
-        ("list_sessions", {"limit": 3}),
+        ("list_meetings", {"limit": 3}),
+        ("list_open_commitments", {}),
+        ("get_context_hub_binding", {"client": "ACME"}),
         ("search_meetings", {"query": "when is the cutover?", "top_k": 5}),
         ("ask_knowledge_base", {"question": "When is the ACME cutover and "
                                             "who owns decommission?"}),
-        ("get_session", {"session_id": "session_20260714_101500",
+        ("get_meeting", {"session_id": "session_20260714_101500",
                          "part": "summary"}),
-        ("get_session", {"session_id": "session_20260714_101500",
+        ("get_meeting", {"session_id": "session_20260714_101500",
                          "part": "transcript"}),
-        ("get_session", {"session_id": "session_20260714_101500",
+        ("get_meeting", {"session_id": "session_20260714_101500",
                          "part": "requirements"}),
-        ("get_session", {"session_id": "session_does_not_exist",
+        ("get_meeting", {"session_id": "session_does_not_exist",
                          "part": "summary"}),
     ]
 

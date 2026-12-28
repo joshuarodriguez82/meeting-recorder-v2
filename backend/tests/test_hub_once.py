@@ -19,7 +19,7 @@ from _app_import import _stub_optional_modules
 
 _stub_optional_modules()
 
-from models.extraction import ActionItem, Decision  # noqa: E402
+from models.extraction import ActionItem, Decision, OpenQuestion  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.export_worker import HubPushWorker  # noqa: E402
 from services.hub_push_service import HubPushService, HubTransient  # noqa: E402
@@ -56,7 +56,24 @@ class Hub:
     def named(self, name):
         return [a for n, a in self.used if n == name]
 
+    @staticmethod
+    def _too_large(args):
+        """The hub counts the bytes of all it stores but the attendees, and
+        for a correction only of what the record says."""
+        counted = {"decisions": [], "files": [], "commits": [],
+                   "open_questions": [], "artifacts": [], **{
+                       k: v for k, v in args.items()
+                       if k not in ("attendees", "workspace_id", "version",
+                                    "session_id")}}
+        size = len(json.dumps(counted, ensure_ascii=False,
+                              separators=(",", ":")).encode())
+        return _rpc_tool_error(
+            f"Payload too large: The summary is {size} bytes. "
+            "The limit is 8192.") if size > 8192 else None
+
     def _record_session(self, args):
+        if refused := self._too_large(args):
+            return refused
         rid = f"S-{len(self.records) + 1}"
         self.records.append({
             "id": rid, "version": 1, "kind": "meeting", "links": args["links"],
@@ -93,6 +110,8 @@ class Hub:
         record = next(r for r in self.records if r["id"] == args["session_id"])
         if args["version"] != record["version"]:
             return _rpc_tool_error("The record has changed since")
+        if refused := self._too_large(args):
+            return refused
         record.update(self._said(args), version=record["version"] + 1)
         return _rpc_ok("Saved OK")
 
@@ -576,3 +595,250 @@ def test_two_pushes_of_one_meeting_at_once_send_it_once(svc, hub):  # noqa: F811
     for t in threads:
         t.join(5)
     assert len(hub.records) == len(hub.tasks) == 1
+
+
+# ── More than the hub takes in one record ───────────────────────────
+
+
+def _long_session(char="x"):
+    """A long meeting: 30 full entries of summary, and full lists."""
+    session = _sample_session()
+    session.summary = "\n".join(
+        f"- Point {n} " + f"{char * 9} " * 40 for n in range(30))
+    session.action_items_struct = [
+        ActionItem(text=f"Item {n} " + f"{char * 9} " * 45) for n in range(20)]
+    return session
+
+
+@pytest.mark.parametrize("char", ["x", "\u00e9", "\u4f1a", "\U0001f600", '"'])
+def test_a_long_meeting_is_cut_to_what_the_hub_takes(svc, hub, char):  # noqa: F811
+    session = _long_session(char)
+    decided = session.decisions_struct[0].decided
+    result = svc.push_session(session)
+    assert result["session_pushed"] and not result["problem"]
+    record = hub.records[0]
+    assert record["done"][0].startswith("Point 0")
+    # That something is missing can be seen: a line says so, or each does.
+    if len(record["done"]) == 30:
+        assert all(line.endswith("…") for line in record["done"])
+    else:
+        assert record["done"][-1] == (
+            "The rest of the summary is in Meeting Recorder")
+    assert len(record["nextSteps"]) == 20, "each is there, shortened"
+    if char == "x":
+        assert decided in record["decisions"][0], "decisions stay whole"
+    assert len(hub.tasks) == 20
+    assert "Item 0 " + f"{char * 9} " * 44 in hub.tasks[0]["description"], (
+        "the whole text is with its task")
+
+
+def test_even_full_lists_of_everything_fit(svc, hub):  # noqa: F811
+    session = _long_session("\u4f1a")
+    session.decisions_struct = [
+        Decision(title=f"D{n} " + "\u4f1a" * 480) for n in range(20)]
+    session.open_questions = [
+        OpenQuestion(text=f"Q{n} " + "\u4f1a" * 480) for n in range(20)]
+    assert svc.push_session(session)["session_pushed"]
+    record = hub.records[0]
+    assert len(record["decisions"]) == len(record["openQuestions"]) == 20
+
+
+def test_a_record_that_grew_too_long_is_corrected(svc, hub):  # noqa: F811
+    """Field data 2026-12-28: 78 of 216 records were left as they were. The
+    hub refused each correction for its size, and only the log said so."""
+    session = _sample_session()
+    svc.push_session(session)
+    session.summary = _long_session().summary
+    assert svc.push_session(session)["session_pushed"]
+    assert hub.records[0]["version"] == 2
+    assert hub.records[0]["done"][0].startswith("Point 0")
+
+
+def test_a_cut_record_is_not_sent_again(svc, hub):  # noqa: F811
+    svc.push_session(_long_session())
+    assert svc.push_session(_long_session())["skipped"]
+
+
+def test_a_short_record_is_not_cut(svc, hub):  # noqa: F811
+    session = _sample_session()
+    session.action_items_struct = [ActionItem(text="word " * 90)]
+    svc.push_session(session)
+    assert hub.records[0]["nextSteps"] == [("word " * 90).strip()]
+
+
+def test_the_summary_is_not_cut_where_that_does_not_help(svc, hub):  # noqa: F811
+    session = _sample_session()
+    session.summary = "\n".join(f"- Point {n}" for n in range(30))
+    session.decisions_struct = [
+        Decision(title=f"D{n} " + "word " * 95) for n in range(20)]
+    assert svc.push_session(session)["session_pushed"]
+    assert hub.records[0]["done"] == [f"Point {n}" for n in range(30)]
+
+
+def test_action_items_that_are_no_tasks_are_not_the_first_to_be_cut(svc, hub):  # noqa: F811
+    """An older meeting has its action items as text only, so the record is
+    the one place on the hub that has them."""
+    session = _long_session()
+    session.action_items_struct = []
+    text = "Send the plan " + "word " * 50
+    session.action_items = f"- {text}"
+    assert svc.push_session(session)["session_pushed"]
+    assert hub.records[0]["nextSteps"] == [text.strip()] and not hub.tasks
+
+
+# ── What a push could not do is said ────────────────────────────────
+
+
+def test_a_refused_correction_is_reported(svc, hub):  # noqa: F811
+    session = _sample_session()
+    svc.push_session(session)
+    session.summary = "Something else"
+    hub.fail["update_session"] = _rpc_tool_error("Not today")
+    assert "Not today" in svc.push_session(session)["problem"]
+
+
+def test_a_refused_task_is_reported(svc, hub):  # noqa: F811
+    session = _sample_session()
+    hub.fail["create_task"] = _rpc_tool_error("No such status")
+    assert "No such status" in svc.push_session(session)["problem"]
+
+
+def test_a_push_with_nothing_left_to_do_has_no_problem(svc, hub):  # noqa: F811
+    assert svc.push_session(_sample_session())["problem"] == ""
+    assert svc.push_session(_sample_session())["problem"] == ""
+
+
+# ── How far a send has got ──────────────────────────────────────────
+
+
+def _ran(push, *ids, worker=None):
+    worker = worker or HubPushWorker(push)
+    worker.start_run(ids)
+    worker._q.join()
+    return worker
+
+
+def test_a_run_counts_what_arrived_and_says_what_did_not():
+    def push(sid):
+        if sid == "B":
+            raise hps.HubPermanent("too long")
+        return "the hub refused 1 of 2 items" if sid == "C" else ""
+    p = _ran(push, "A", "B", "C", "D").progress()
+    assert (p["total"], p["sent"], p["waiting"]) == (4, 2, 0)
+    assert p["failed"] == [
+        {"session_id": "B", "reason": "too long"},
+        {"session_id": "C", "reason": "the hub refused 1 of 2 items"}]
+    assert p["finished_at"]
+
+
+@pytest.fixture
+def timers(monkeypatch):
+    """The retries that are waiting, each to be called when it is due."""
+    from services import export_worker
+    waiting = []
+    monkeypatch.setattr(export_worker.threading, "Timer", lambda delay, fn, args: (
+        waiting.append(lambda: fn(*args)),
+        type("T", (), {"daemon": False, "start": lambda self: None})())[1])
+    return waiting
+
+
+def test_a_run_goes_on_while_a_meeting_waits_to_be_tried_again(timers):
+    answers = {"A": [HubTransient("busy"), ""]}
+
+    def push(sid):
+        answer = answers[sid].pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    worker = _ran(push, "A")
+    p = worker.progress()
+    assert (p["sent"], p["waiting"], p["finished_at"]) == (0, 1, None)
+    timers.pop()()
+    worker._q.join()
+    p = worker.progress()
+    assert (p["sent"], p["waiting"], p["failed"]) == (1, 0, [])
+    assert p["finished_at"]
+
+
+def test_a_meeting_given_up_on_counts_as_failed(monkeypatch):
+    from services import export_worker
+    monkeypatch.setattr(export_worker, "_RETRY_DELAYS_S", ())
+
+    def push(sid):
+        raise HubTransient("unreachable")
+    p = _ran(push, "A").progress()
+    assert p["failed"] == [{"session_id": "A", "reason": "unreachable"}]
+    assert p["finished_at"]
+
+
+def test_a_failed_meeting_that_arrives_later_no_longer_counts_as_failed():
+    fail = [True]
+
+    def push(sid):
+        if fail:
+            raise hps.HubPermanent("no")
+    worker = _ran(push, "A")
+    fail.clear()
+    worker.enqueue("A")
+    worker._q.join()
+    p = worker.progress()
+    assert (p["sent"], p["failed"]) == (1, [])
+
+
+def test_other_meetings_do_not_count_in_a_run():
+    worker = HubPushWorker(lambda sid: None)
+    assert worker.progress() == {
+        "total": 0, "sent": 0, "failed": [], "waiting": 0, "finished_at": None}
+    _ran(None, "A", "A", " ", worker=worker)
+    worker.enqueue("B")
+    worker._q.join()
+    p = worker.progress()
+    assert (p["total"], p["sent"]) == (1, 1)
+
+
+def test_a_retry_from_before_the_run_does_not_end_it(timers, monkeypatch):
+    """The meeting is queued anew by the run, which has its own retries."""
+    from services import export_worker
+    monkeypatch.setattr(export_worker, "_RETRY_DELAYS_S", (1,))
+    pushes = []
+
+    def push(sid):
+        pushes.append(sid)
+        if len(pushes) < 3:
+            raise HubTransient("busy")
+    worker = HubPushWorker(push)
+    worker.enqueue("A")
+    worker._q.join()
+    before, = timers
+    _ran(None, "A", worker=worker)
+    before()
+    worker._q.join()
+    p = worker.progress()
+    assert (p["waiting"], p["failed"], p["finished_at"]) == (1, [], None)
+    assert len(pushes) == 2, "the retry of the run is enough"
+    timers[1]()
+    worker._q.join()
+    p = worker.progress()
+    assert (p["sent"], p["failed"]) == (1, []) and p["finished_at"]
+
+
+def test_a_push_under_way_does_not_end_a_run_that_starts():
+    begun, go_on = threading.Event(), threading.Event()
+    pushes, meanwhile = [], []
+
+    def push(sid):
+        pushes.append(sid)
+        if len(pushes) == 1:
+            begun.set()
+            assert go_on.wait(10)
+            raise hps.HubPermanent("the old token")
+        meanwhile.append(worker.progress())
+    worker = HubPushWorker(push)
+    worker.enqueue("A")
+    assert begun.wait(10)
+    worker.start_run(["A"])
+    go_on.set()
+    worker._q.join()
+    assert (meanwhile[0]["failed"], meanwhile[0]["finished_at"]) == ([], None)
+    p = worker.progress()
+    assert (len(pushes), p["sent"], p["failed"]) == (2, 1, [])

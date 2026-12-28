@@ -208,7 +208,7 @@ def render_clients(rows: Sequence[Dict[str, Any]], index: Dict[str, Any]) -> str
         return (
             "No clients are configured in Meeting Recorder. This is an empty "
             "result, not an error. Clients are created by tagging a session "
-            "with a client name, or from Settings -> Clients in the app."
+            "with a client name, or from the Clients view in the app."
         )
 
     lines = [f"{len(rows)} client(s) configured.", ""]

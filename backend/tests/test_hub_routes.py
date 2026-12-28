@@ -21,6 +21,12 @@ class _Worker:
     def enqueue(self, session_id):
         self.queued.append(session_id)
 
+    def start_run(self, session_ids):
+        self.queued += session_ids
+
+    def progress(self):
+        return {"total": len(self.queued)}
+
 
 def _hub_svc(tmp_path, monkeypatch, scopes):
     """A real HubPushService with bindings written for ``scopes``, a token
@@ -177,3 +183,26 @@ def test_connect_route_turns_a_refusal_into_400(tmp_path, monkeypatch):
         asyncio.run(hub_routes.hub_connect(hub_routes.HubConnectionRequest(
             hub_url="http://hub.example.com", token="x")))  # nosec B106 - synthetic
     assert e.value.status_code == 400
+
+
+def test_progress_is_the_workers_and_empty_before_there_is_one(tmp_path, monkeypatch):
+    worker = _Worker()
+    _install(monkeypatch, _connected_svc(tmp_path, monkeypatch), worker)
+    worker.start_run(["a", "b"])
+    assert asyncio.run(hub_routes.hub_progress()) == {"total": 2}
+    monkeypatch.setattr(server.svc, "hub_push_worker", None)
+    before = asyncio.run(hub_routes.hub_progress())
+    assert before["total"] == 0 and before["finished_at"] is None
+
+
+def test_a_meeting_that_may_not_be_sent_is_not_counted_as_sent(tmp_path, monkeypatch):
+    """The token was rejected halfway: the rest did not go either."""
+    hub = _connected_svc(tmp_path, monkeypatch, broken=True)
+    session = SimpleNamespace(
+        summary="x", action_items_struct=[], decisions_struct=[],
+        client="Acme", project="")
+    services = SimpleNamespace(
+        hub_push_svc=hub,
+        session_svc=SimpleNamespace(load_full=lambda sid: session))
+    said = server.Services._push_to_hub(services, "A")
+    assert "rejected the access token" in said
