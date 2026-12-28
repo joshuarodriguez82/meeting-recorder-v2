@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import Container from "@cloudscape-design/components/container";
@@ -9,11 +9,12 @@ import Header from "@cloudscape-design/components/header";
 import KeyValuePairs from "@cloudscape-design/components/key-value-pairs";
 import Select from "@cloudscape-design/components/select";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import { api, type EngagementRegister, type SessionSummary } from "@/lib/api";
+import { api, type SessionSummary } from "@/lib/api";
 import { clientsOf, projectsOf } from "@/lib/engagement";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { navView } from "@/lib/nav";
 import { toast } from "@/lib/notify";
+import { useAnswer } from "@/lib/use-answer";
 import { Alerted } from "@/components/common/alerted";
 import { Status } from "@/components/common/status";
 import { EngagementDetails } from "@/components/engagements/details";
@@ -31,21 +32,11 @@ export function EngagementView({ sessions, onOpenSession }: {
   const clients = useMemo(() => clientsOf(sessions), [sessions]);
   // A new object asks again, for the same client too.
   const [asked, setAsked] = useState<{ client: string; project: string } | null>(null);
-  const [got, setGot] = useState<{ of: object; register?: EngagementRegister; error?: string } | null>(null);
+  const { answer: register, error, loading, change } = useAnswer(
+    asked, (a) => api.engagementRegister(a.client, a.project).then((r) => r.register));
   const [exporting, setExporting] = useState(false);
   const projects = useMemo(
     () => (asked ? projectsOf(sessions, asked.client) : []), [sessions, asked]);
-
-  useEffect(() => {
-    if (!asked) return;
-    let gone = false;
-    api.engagementRegister(asked.client, asked.project)
-      .then((r) => { if (!gone) setGot({ of: asked, register: r.register }); })
-      .catch((e) => { if (!gone) setGot({ of: asked, error: why(e) }); });
-    return () => { gone = true; };
-  }, [asked]);
-  const loading = !!asked && got?.of !== asked;
-  const register = loading ? undefined : got?.register;
 
   const toExcel = async () => {
     if (!asked) return;
@@ -117,9 +108,7 @@ export function EngagementView({ sessions, onOpenSession }: {
         </Container>
       )}
       {loading && <Container><Status type="loading">Reading the meetings</Status></Container>}
-      {!loading && got?.error && (
-        <Alerted header="The register could not be built">{got.error}</Alerted>
-      )}
+      {error && <Alerted header="The register could not be built">{error}</Alerted>}
       {register && (
         <SpaceBetween size="l">
           <Container header={<Header variant="h2">Meetings</Header>}>
@@ -142,8 +131,7 @@ export function EngagementView({ sessions, onOpenSession }: {
             client={register.client}
             project={register.project}
             details={register.overlay}
-            onSaved={(overlay) => setGot((g) => (
-              g?.of === asked && g.register ? { ...g, register: { ...g.register, overlay } } : g))}
+            onSaved={(overlay) => change((r) => ({ ...r, overlay }))}
           />
           <RegisterTables
             key={`${register.client}|${register.project}`}

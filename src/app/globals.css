@@ -380,6 +380,11 @@ a.path { color: var(--primary); text-decoration: underline; }
   background: var(--page);
 }
 .number-box { max-inline-size: 120px; }
+/* How much of the most, with the number beside it. */
+.time-bar { display: flex; align-items: center; gap: 12px; }
+.time-bar > div { flex: 1; min-inline-size: 60px; }
+.time-bar > div > div { block-size: 12px; border-radius: 2px; background: var(--primary); }
+.time-bar > span { min-inline-size: 72px; font-variant-numeric: tabular-nums; }
 .kept-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
 .narrow-field { max-inline-size: 320px; }
 .plain-list { margin: 4px 0; padding-inline-start: 20px; list-style: disc; }

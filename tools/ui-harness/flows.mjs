@@ -308,6 +308,56 @@ async function openEngagement(page, name = 'Acme') {
 const pickProject = (page, name) => narrow(page, 'Project', name);
 const engagementPart = part;
 
+// Insights, on the demo meetings and with a promise that is late.
+async function openInsights(page) {
+  const asked = [];
+  page.on('request', (r) => { if (/insights\/summary/.test(r.url())) asked.push(new URL(r.url()).searchParams); });
+  await changeReply(page, '/insights/summary**', (r) => ({ ...r, open_loops: { ...r.open_loops,
+    stale_commitments: [{
+      commitment_id: 'c1', session_id: 'demo0000', owner: 'Jane Roe', side: 'customer', description: 'Send the call volumes',
+      due_date_iso: '2026-10-05', is_overdue: true, session_display_name: 'Acme design workshop', session_client: 'Acme', session_started_at: '2026-10-01T09:00:00' }],
+    counts: { ...r.open_loops.counts, stale_commitments: 1 } } }));
+  await open(page);
+  await goTo(page, 'Insights');
+  await visible(mainPart(page), 'Umbrella');
+  return asked;
+}
+const pickPeriod = (page, name) => narrow(page, 'Period', name);
+const pickInsightsClient = (page, name) => narrow(page, 'Client', name);
+const loops = part;
+const openLoop = (page, name) => mainPart(page).getByText(name).filter({ visible: true }).first().click();
+
+// Knowledge Base, with what a search by meaning finds and what is answered.
+const FOUND = [
+  { source: 'session', session_id: 'demo0000', display_name: 'Acme design workshop', started_at: '2026-10-01T09:00:00', client: 'Acme', project: 'Pilot', start_s: 61, end_s: 92, text: 'We can measure containment in the first two weeks.', similarity: 0.83 },
+  { source: 'document', doc_name: 'Acme SOW.docx', doc_path: '/Users/you/Drive/Acme/Documents/Acme SOW.docx', client: 'Acme', text: 'Billing is the first queue in scope.', similarity: 0.52 },
+];
+const searchBox = (page) => mainPart(page).getByPlaceholder(/^Search/);
+async function openKnowledge(page, query) {
+  await open(page);
+  await goTo(page, 'Knowledge Base');
+  await searchBox(page).fill(query);
+}
+/** The answer as the backend streams it. Gives back what was asked. */
+async function answers(page, events) {
+  const asked = [];
+  await page.route(`${API}/qa/stream`, (route) => {
+    if (route.request().method() === 'POST') asked.push(route.request().postDataJSON());
+    return route.fulfill({
+      status: 200, contentType: 'text/event-stream',
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'content-type,authorization' },
+      body: events.map(([name, data]) => `${name ? `event: ${name}\n` : ''}data: ${JSON.stringify(data)}\n\n`).join(''),
+    });
+  });
+  return asked;
+}
+const pickScope = async (page, name) => {
+  await mainPart(page).getByRole('combobox').filter({ hasText: 'All clients' }).click();
+  await page.getByRole('option', { name }).first().click();
+};
+const byMeaning = (page) => mainPart(page).getByRole('button', { name: /^(Semantic|Meaning)$/ }).click();
+const inTranscripts = (page) => mainPart(page).getByRole('button', { name: 'Search inside transcripts' }).last().click();
+
 /** A machine with sound devices and a calendar, which this one is not. */
 async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
   await changeReply(page, '/audio/devices*', () => ({
@@ -1457,6 +1507,124 @@ const CHECKS = {
     }));
     await openEngagement(page).catch(() => {});
     await visible(page, /a meeting is damaged/);
+  },
+
+  async 'insights: where the time went'(page) {
+    const asked = await openInsights(page);
+    await visible(mainPart(page), /9h 36m|9 h 36/);
+    await part(page, 'By template');
+    await visible(mainPart(page), 'General');
+    assert(!!asked[0].get('since') && !asked[0].get('client'), `asked ${asked[0]}`);
+    await pickInsightsClient(page, 'Acme');
+    await visible(mainPart(page), 'Pilot');
+    assert(asked.at(-1).get('client') === 'Acme', `asked ${asked.at(-1)}`);
+    await pickPeriod(page, 'All time');
+    for (let i = 0; i < 40 && asked.length < 3; i++) await page.waitForTimeout(100);
+    assert(!asked.at(-1).get('since') && asked.at(-1).get('client') === 'Acme', `asked ${asked.at(-1)}`);
+  },
+
+  async 'insights: a topic leads to the meetings that name it'(page) {
+    await openInsights(page);
+    await mainPart(page).getByText(/^Reporting/).filter({ visible: true }).first().click();
+    const list = inPanel(page);
+    await list.getByRole('heading', { name: /\(\d+\)/ }).waitFor({ state: 'visible' });
+    await list.getByText(/^(Acme|Globex|Hooli|Initech|Northwind|Umbrella) \w+/).first().click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'insights: what waits too long leads to its meeting'(page) {
+    await openInsights(page);
+    await loops(page, /^Commitments/);
+    await visible(mainPart(page), /overdue/i);
+    await openLoop(page, 'Send the call volumes');
+    await page.getByRole('tab', { name: 'Actions', selected: true }).waitFor({ state: 'visible' });
+  },
+
+  async 'insights: an old decision leads to its meeting'(page) {
+    await openInsights(page);
+    await loops(page, /^Decisions/);
+    await openLoop(page, /^Start with the \w+ billing queue$/);
+    await inPanel(page).getByRole('tab', { name: 'Decisions', selected: true }).waitFor({ state: 'visible' });
+  },
+
+  async 'insights: when they cannot be read it says so'(page) {
+    await page.route(`${API}/insights/summary**`, (route) => route.fulfill({
+      status: 500, json: { detail: 'a meeting is damaged' },
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }));
+    await open(page);
+    await goTo(page, 'Insights');
+    await visible(page, /a meeting is damaged/);
+  },
+
+  async 'knowledge: words are found while they are typed, and lead to the meeting'(page) {
+    const asked = await answers(page, []);
+    await openKnowledge(page, 'which queue goes first in the BILLING plan?');
+    await visible(mainPart(page), /No matches|Nothing/);
+    await searchBox(page).fill('BILLING queue');
+    await visible(mainPart(page), /billing queue goes first/);
+    await mainPart(page).getByText('Acme design workshop').first().click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+    same(asked, [], 'asked without being told to');
+  },
+
+  async 'knowledge: transcripts are searched when that is asked for'(page) {
+    await openKnowledge(page, 'measure containment');
+    await visible(mainPart(page), /No matches|Nothing/);
+    await inTranscripts(page);
+    await visible(mainPart(page), /we can measure containment/i);
+    await visible(mainPart(page), 'Transcript');
+  },
+
+  async 'knowledge: only one client'(page) {
+    await openKnowledge(page, 'billing queue');
+    await visible(mainPart(page), 'Globex weekly status');
+    await pickScope(page, 'Acme');
+    await mainPart(page).getByText('Globex weekly status').first().waitFor({ state: 'hidden' });
+    await visible(mainPart(page), 'Acme design workshop');
+  },
+
+  async 'knowledge: by meaning, in meetings and documents'(page) {
+    const sent = await catchCalls(page, 'POST', '/search/semantic', { query: '', results: FOUND });
+    await openKnowledge(page, 'how long until we know');
+    await byMeaning(page);
+    await visible(mainPart(page), /83%/);
+    await visible(mainPart(page), 'Acme SOW.docx');
+    await visible(mainPart(page), /Drive\/Acme\/Documents/);
+    same(sent.at(-1).query, 'how long until we know', 'asked');
+    await mainPart(page).getByText('Acme design workshop').first().click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'knowledge: a search that fails says so, and can be tried again'(page) {
+    await failCalls(page, '/search/semantic');
+    await openKnowledge(page, 'how long until we know');
+    await byMeaning(page);
+    await visible(page, /the folder is not there/);
+    await catchCalls(page, 'POST', '/search/semantic', { query: '', results: FOUND });
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await visible(mainPart(page), 'Acme SOW.docx');
+  },
+
+  async 'knowledge: a question is answered, with the meetings it is from'(page) {
+    const asked = await answers(page, [
+      ['sources', FOUND], ['', { text: 'After **two weeks** ' }], ['', { text: '[demo0000 @ 01:01]. Billing is first [DOC: Acme SOW.docx].' }], ['done', {}],
+    ]);
+    await openKnowledge(page, 'how long until we know?');
+    await mainPart(page).getByRole('button', { name: 'Answer', exact: true }).click();
+    await visible(mainPart(page), /two weeks/);
+    await visible(mainPart(page), /Acme SOW\.docx/);
+    same(asked.length, 1, 'asked');
+    same(asked[0].query, 'how long until we know?', 'asked');
+    await mainPart(page).getByRole('button', { name: /01:01/ }).or(mainPart(page).getByRole('link', { name: /01:01/ })).last().click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'knowledge: an answer that fails says why'(page) {
+    await answers(page, [['sources', []], ['error', { error: 'the service is busy' }]]);
+    await openKnowledge(page, 'how long until we know?');
+    await mainPart(page).getByRole('button', { name: 'Answer', exact: true }).click();
+    await visible(mainPart(page), /the service is busy/);
   },
 
   async 'clients: two spellings are one client, and one without meetings is there too'(page) {

@@ -34,8 +34,7 @@ Three sections:
        markdown AND without a "done" override, older than 30d
 
 The markdown parsing here MUST stay in lock-step with the
-frontend parsers in src/components/follow-ups-view.tsx and
-src/components/decisions-view.tsx because we use the same
+frontend parsers in src/lib/follow-ups.ts and src/lib/decisions.ts because we use the same
 hashSource format to look up item-status overrides written by the
 existing UI. Changes to either side need to land together.
 """
@@ -88,10 +87,12 @@ _TOPIC_STOP = {
 
 # Match a capitalized run of 1-4 words. Picks up "AWS Connect",
 # "Initech", "Salesforce Marketing Cloud" etc. while ignoring
-# sentence-leading "The …".
+# sentence-leading "The …". Within one line: what follows a line end is
+# another sentence.
+_HEADING_RE = re.compile(r"^[ \t]*#+[ \t].*$", re.MULTILINE)
 _TOPIC_PHRASE_RE = re.compile(
     r"(?<![A-Za-z])"
-    r"(?:[A-Z][A-Za-z0-9]+(?:\s+[A-Z][A-Za-z0-9]+){0,3})"
+    r"(?:[A-Z][A-Za-z0-9]+(?:[ \t]+[A-Z][A-Za-z0-9]+){0,3})"
     r"(?![A-Za-z])")
 
 
@@ -100,7 +101,8 @@ def _extract_topics(summary: str) -> List[str]:
     if not summary:
         return []
     out: List[str] = []
-    for m in _TOPIC_PHRASE_RE.finditer(summary):
+    # Every summary has the same headings, which would lead every list.
+    for m in _TOPIC_PHRASE_RE.finditer(_HEADING_RE.sub("", summary)):
         phrase = m.group(0).strip()
         # Drop single-word matches that are purely stop-words
         # (sentence starters like "The", "We"). Keep multi-word
