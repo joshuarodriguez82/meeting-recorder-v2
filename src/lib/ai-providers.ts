@@ -123,6 +123,12 @@ export function providerOf({ provider: kind, baseUrl }: Pick<AiChoice, "provider
   return "custom";
 }
 
+/** Whether the service still has to be told where it is. Without an
+ *  address the backend takes OpenRouter, and meetings would go there. */
+export function needsAddress(choice: Pick<AiChoice, "provider" | "baseUrl">): boolean {
+  return providerOf(choice) === "custom" && !choice.baseUrl.trim();
+}
+
 /** The choice after picking another service: its address, and one of its
  *  models unless the one there is one already. Keys are left alone, so
  *  going back needs no typing. */

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import Container from "@cloudscape-design/components/container";
@@ -8,6 +8,7 @@ import Header from "@cloudscape-design/components/header";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/notify";
+import { inDataFolder } from "@/lib/platform";
 import { counted } from "@/lib/table-prefs";
 import { Status } from "@/components/common/status";
 import { useLoaded } from "./fields";
@@ -22,18 +23,13 @@ const MOST_BATCHES = 40;
 export function SearchIndex() {
   const { data, error, loading, again } = useLoaded(api.searchIndexStatus);
   const [running, setRunning] = useState(false);
-  const gone = useRef(false);
-  useEffect(() => {
-    gone.current = false;
-    return () => { gone.current = true; };
-  }, []);
   const missing = data ? Math.max(0, data.total_sessions - data.indexed_sessions) : 0;
 
   const index = async () => {
     setRunning(true);
     let added = 0;
     try {
-      for (let i = 0; i < MOST_BATCHES && !gone.current; i += 1) {
+      for (let i = 0; i < MOST_BATCHES; i += 1) {
         const res = await api.searchIndexBackfill(BATCH);
         added += res.embedded_count;
         await again();
@@ -46,7 +42,7 @@ export function SearchIndex() {
           return;
         }
       }
-      if (!gone.current) toast.warning("There are more to add. Click it again to go on.");
+      toast.warning("There are more to add. Click it again to go on.");
     } catch (e) {
       toast.error(`Search was not updated: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -81,7 +77,8 @@ export function SearchIndex() {
         <SpaceBetween size="xs">
           {!data.available && (
             <Status type="warning">
-              The part that does this is missing. Install it with: pip install sentence-transformers
+              The package sentence-transformers is missing. To put it back, quit the app,
+              delete {inDataFolder(".venv")} and start the app again.
             </Status>
           )}
           {data.available && missing === 0 && data.total_sessions > 0 && (
@@ -97,7 +94,7 @@ export function SearchIndex() {
                 Index {counted(missing, MEETINGS)} now
               </Button>
               <Box variant="small">
-                {running ? "Stay on this page until it is done." : "They are being added in the background too."}
+                {running ? "You can go on working." : "They are also added when the app starts."}
               </Box>
             </div>
           )}

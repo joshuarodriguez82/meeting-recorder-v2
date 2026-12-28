@@ -1277,6 +1277,8 @@ const CHECKS = {
     await visible(page, 'edited');
     await page.getByRole('button', { name: /^Reset .*default/ }).first().click();
     await visible(page, 'Reset to default');
+    const text = page.getByRole('dialog').last().locator('textarea');
+    assert(await text.inputValue() === 'As shipped', 'it did not open with the text as shipped');
     same(resets, [['POST', '/copilot/modes/Executive/reset']], 'asked');
   },
 
@@ -1329,6 +1331,32 @@ const CHECKS = {
       [120, 60, 4], 'sent');
   },
 
+  async 'settings: a number deleted key by key comes back as it was'(page) {
+    const saves = await openSettings(page, 'Data & Diagnostics');
+    const days = box(page, 'Unprocessed audio (days)');
+    await days.click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Tab');
+    assert(await days.inputValue() === '30', `it reads ${await days.inputValue()}`);
+    const sent = await saveSettings(page, saves);
+    same(sent.retention_unprocessed_days, 30, 'sent');
+  },
+
+  async 'settings: a service of your own is not saved without its address'(page) {
+    const saves = await openSettings(page, null, {
+      ai_provider: 'openai', openai_base_url: 'http://localhost:11434/v1', claude_model: 'llama3.1',
+    });
+    await choose(page, 'AI provider', /^Another service/);
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await visible(page, /needs its base URL/i);
+    assert(saves.length === 0, 'it was saved, and would go to the default service');
+    await box(page, 'Base URL').fill('https://ai.example.com/v1');
+    const sent = await saveSettings(page, saves);
+    same([sent.ai_provider, sent.openai_base_url], ['openai', 'https://ai.example.com/v1'], 'sent');
+  },
+
   async 'settings: it says when there are changes to save'(page) {
     const saves = await openSettings(page, null);
     assert(!(await page.getByText('Unsaved changes').count()), 'it says so before a change');
@@ -1355,8 +1383,7 @@ const CHECKS = {
     await page.getByRole('button', { name: 'Assign clients' }).click();
     const client = page.getByRole('combobox', { name: /^Client for/ }).first();
     await client.fill('Acme');
-    await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Assign', exact: true }).first().click();
+    await page.keyboard.press('Enter');
     await visible(page, /Filed under Acme/);
     same(sent, [{ client: 'Acme' }], 'sent');
   },
@@ -1384,8 +1411,7 @@ const CHECKS = {
     await box(page, 'Personal access token').fill('pat_made_up');
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
     await visible(page, /Not connected: That token is not valid/);
-    await page.waitForTimeout(500);
-    assert(await page.getByRole('main').getByText(/That token is not valid/).count(), 'only the message said it');
+    await page.locator('.settings').getByText(/That token is not valid/).waitFor({ state: 'visible' });
   },
 
   async 'settings: past meetings are sent, with progress and what failed'(page) {
@@ -1453,6 +1479,30 @@ const CHECKS = {
     await page.getByRole('button', { name: 'Save terminology' }).click();
     await visible(page, 'Terminology saved');
     same(saved, [{ terms: ['Zorg', 'Globex'], corrections: { sorg: 'Zorg' } }], 'sent');
+  },
+
+  async 'settings: resetting terminology takes back what was typed'(page) {
+    sayYes(page);
+    await openSettings(page, 'Data & Diagnostics');
+    await page.getByRole('button', { name: 'Save terminology' }).waitFor({ state: 'visible' });
+    const terms = page.locator('textarea').filter({ visible: true }).first();
+    const shipped = await terms.inputValue();
+    await terms.fill('Mine');
+    await page.getByRole('button', { name: 'Reset to defaults' }).click();
+    await visible(page, /reset to defaults/);
+    assert(await terms.inputValue() === shipped, `it reads ${(await terms.inputValue()).slice(0, 40)}`);
+  },
+
+  async 'settings: old audio stays when you say no'(page) {
+    const asked = [];
+    page.on('dialog', (d) => { asked.push(d.message()); return d.dismiss(); });
+    await openSettings(page, 'Data & Diagnostics');
+    const cleaned = await catchCalls(page, 'POST', '/retention/cleanup*');
+    await page.getByRole('button', { name: 'Clean up now' }).click();
+    await page.waitForTimeout(400);
+    assert(asked.length === 1, 'it did not ask');
+    assert(/7 days/.test(asked[0]) && /30 days/.test(asked[0]), asked[0]);
+    assert(cleaned.length === 0, 'it cleaned up all the same');
   },
 
   async 'settings: old audio is cleaned up by the days on screen'(page) {
@@ -1546,9 +1596,12 @@ const CHECKS = {
 
   async 'settings: the access token is hidden until asked for'(page) {
     await openSettings(page, 'Templates & Integrations');
+    await page.getByText('For tools that do not speak MCP').click();
     const hidden = page.locator('input[type=password][readonly]').filter({ visible: true });
     await hidden.first().waitFor({ state: 'visible' });
+    await page.waitForTimeout(300);
     const before = await hidden.count();
+    assert(before === 2, `${before} are hidden, not both`);
     await page.getByRole('button', { name: /^Show( token)?$/ }).first().click();
     await page.waitForTimeout(200);
     assert(await hidden.count() === before - 1, 'the token did not show');
@@ -1597,6 +1650,24 @@ const CHECKS = {
     task = { running: false, phase: 'complete', message: 'Done.', progress_lines: ['a line'] };
     await page.getByRole('button', { name: 'Restart backend now' }).waitFor({ state: 'visible' });
     same(asked, [{ backend: 'cuda' }], 'asked');
+  },
+
+  async 'settings: adding meetings to search goes on while you look at another tab'(page) {
+    await changeReply(page, '/search/index/status', (s) => ({ ...s, available: true, indexed_sessions: 4 }));
+    await openSettings(page, 'Data & Diagnostics');
+    let left = 60;
+    await page.route(`${API}/search/index/backfill*`, async (route) => {
+      await new Promise((done) => setTimeout(done, 300));
+      left -= 20;
+      return route.fulfill({
+        status: 200, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+        json: { embedded_count: 20, remaining: left, failed_count: 0, total_candidates: 60 },
+      });
+    });
+    await page.getByRole('button', { name: /^Index 60 / }).click();
+    await settingsTab(page, 'Setup');
+    await visible(page, /Added 60 meetings/);
+    assert(left === 0, `${left} were left`);
   },
 
   async 'settings: meetings missing from search are indexed'(page) {

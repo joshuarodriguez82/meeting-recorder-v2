@@ -33,8 +33,7 @@ export function TerminologyCard() {
           It could not be loaded: {error instanceof Error ? error.message : String(error)}
         </Status>
       ) : !data ? <Status type="loading">Loading</Status> : (
-        // Filled in anew when what is saved comes back.
-        <Editor key={JSON.stringify(data)} saved={data} onSaved={set} />
+        <Editor saved={data} onSaved={set} />
       )}
     </Container>
   );
@@ -45,14 +44,16 @@ function Editor({ saved, onSaved }: { saved: Terminology; onSaved: (t: Terminolo
   const [corrections, setCorrections] = useState(() => correctionsText(saved));
   const [busy, setBusy] = useState<"save" | "reset" | null>(null);
 
+  const show = (now: Terminology) => {
+    setTerms(termsText(now));
+    setCorrections(correctionsText(now));
+    onSaved(now);
+  };
   const save = async () => {
     setBusy("save");
     try {
-      const now = await api.putTerminology(readTerminology(terms, corrections));
+      show(await api.putTerminology(readTerminology(terms, corrections)));
       toast.success("Terminology saved");
-      setTerms(termsText(now));
-      setCorrections(correctionsText(now));
-      onSaved(now);
     } catch (e) {
       toast.error(`Terminology not saved: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -66,7 +67,7 @@ function Editor({ saved, onSaved }: { saved: Terminology; onSaved: (t: Terminolo
     ))) return;
     setBusy("reset");
     try {
-      onSaved(await api.resetTerminology());
+      show(await api.resetTerminology());
       toast.success("Terminology reset to defaults");
     } catch (e) {
       toast.error(`Terminology not reset: ${e instanceof Error ? e.message : e}`);

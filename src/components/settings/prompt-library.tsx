@@ -72,7 +72,7 @@ export function PromptLibrary({
       { title: `Reset ${noun[0]}` },
     ))) return;
     try {
-      await calls.reset(p.name);
+      setOpen(await calls.reset(p.name));
       toast.success("Reset to default");
       void again();
     } catch (e) {

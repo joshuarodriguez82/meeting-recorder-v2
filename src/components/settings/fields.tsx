@@ -50,7 +50,9 @@ export function NumberField({
   step?: number;
   disabled?: boolean;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
+  // What is typed, and the number from before: on the way to an empty box
+  // "30" is a "3" for a moment, and that is not what to go back to.
+  const [draft, setDraft] = useState<{ text: string; before: number } | null>(null);
   return (
     <FormField label={label} description={description} constraintText={constraint}>
       <div className="number-box">
@@ -59,15 +61,15 @@ export function NumberField({
           inputMode="numeric"
           step={step}
           disabled={disabled}
-          value={draft ?? String(value)}
+          value={draft?.text ?? String(value)}
           onChange={({ detail }) => {
-            setDraft(detail.value);
+            setDraft({ text: detail.value, before: draft?.before ?? value });
             const n = typedNumber(detail.value, { min, max });
             if (n !== null) onChange(n);
           }}
           onBlur={() => {
             if (draft === null) return;
-            const n = settledNumber(draft, value, { min, max });
+            const n = settledNumber(draft.text, draft.before, { min, max });
             setDraft(null);
             if (n !== value) onChange(n);
           }}
@@ -98,18 +100,19 @@ export function SelectField({ label, description, value, onChange, options }: {
 }
 
 export function TextField({
-  label, description, constraint, value, onChange, placeholder, secret = false,
+  label, description, constraint, error, value, onChange, placeholder, secret = false,
 }: {
   label: string;
   description?: ReactNode;
   constraint?: ReactNode;
+  error?: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
   secret?: boolean;
 }) {
   return (
-    <FormField label={label} description={description} constraintText={constraint}>
+    <FormField label={label} description={description} constraintText={constraint} errorText={error}>
       <Input
         type={secret ? "password" : "text"}
         value={value}

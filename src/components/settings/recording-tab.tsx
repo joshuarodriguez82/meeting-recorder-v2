@@ -246,7 +246,7 @@ function Copilot({ settings, update }: SettingsProps) {
               onKey={(key) => update(anthropic
                 ? { live_anthropic_api_key: key } : { live_openai_api_key: key })}
               keyNote={anthropic ? "Empty uses the key from Setup." : undefined}
-              modelNote="Pick one, or type the id of any other. Empty uses the main model."
+              modelNote="Pick one, or type the id of any other. Empty uses the main model, if it is from the same service."
             />
           )}
         </SpaceBetween>

@@ -29,7 +29,7 @@ export function Storage({ settings, update }: SettingsProps) {
       unprocessed > 0 && `audio that was never processed, older than ${counted(unprocessed, ["day", "days"])}`,
     ].filter(Boolean).join(", and ");
     if (!(await confirmDialog(
-      `This deletes ${what}. Transcripts, summaries and the rest stay. The audio can't be brought back.`,
+      `This deletes ${what}. Copies the app made of it in client folders go too. Transcripts, summaries and the rest stay. The audio can't be brought back.`,
       { title: "Clean up old audio now?" },
     ))) return;
     setCleaning(true);

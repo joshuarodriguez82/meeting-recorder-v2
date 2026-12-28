@@ -9,7 +9,7 @@ import FormField from "@cloudscape-design/components/form-field";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import { api } from "@/lib/api";
 import {
-  openRouterModels, provider, PROVIDERS, providerOf, switchTo,
+  needsAddress, openRouterModels, provider, PROVIDERS, providerOf, switchTo,
   type AiChoice, type Model, type ProviderId,
 } from "@/lib/ai-providers";
 import { Out, SelectField, TextField } from "./fields";
@@ -99,6 +99,7 @@ export function ModelFields({ scope, choice, onChange, keyValue, onKey, keyNote,
           constraint={id === "ollama"
             ? "Change it only if Ollama runs on another port."
             : "It has to end in /v1 and offer /chat/completions."}
+          error={needsAddress(choice) ? "Needed before you can save." : undefined}
           value={choice.baseUrl}
           onChange={(baseUrl) => onChange({ ...choice, baseUrl })}
           placeholder={provider(id).base || "https://ai.example.com/v1"}

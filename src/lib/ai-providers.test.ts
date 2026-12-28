@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  openRouterModels, provider, PROVIDERS, providerOf, switchTo,
+  needsAddress, openRouterModels, provider, PROVIDERS, providerOf, switchTo,
 } from "./ai-providers";
 
 const claude = { provider: "anthropic", baseUrl: "", model: "claude-haiku-5-5" };
@@ -28,6 +28,11 @@ describe("ai providers", () => {
     }
     const own = { provider: "openai", baseUrl: "https://ai.example.com/v1", model: "m" };
     expect(switchTo("custom", own)).toEqual(own);
+  });
+
+  it("says when a service has no address yet", () => {
+    expect(PROVIDERS.filter((p) => needsAddress(switchTo(p.id, claude))).map((p) => p.id)).toEqual(["custom"]);
+    expect(needsAddress({ provider: "openai", baseUrl: "https://ai.example.com/v1" })).toBe(false);
   });
 
   it("uses OpenRouter's free models of today, and keeps the paid ones", () => {

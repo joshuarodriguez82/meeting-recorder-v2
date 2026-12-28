@@ -6,6 +6,7 @@ import Button from "@cloudscape-design/components/button";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Tabs from "@cloudscape-design/components/tabs";
 import { api, type SessionSummary, type Settings } from "@/lib/api";
+import { needsAddress } from "@/lib/ai-providers";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { toast } from "@/lib/notify";
 import { Alerted } from "@/components/common/alerted";
@@ -60,6 +61,16 @@ function Form({ loaded, onSaved, sessions, clients, onOpenSession }: Props & { l
   const changed = JSON.stringify(settings) !== JSON.stringify(saved);
 
   const save = async () => {
+    if (needsAddress({ provider: settings.ai_provider, baseUrl: settings.openai_base_url })) {
+      toast.error("Not saved: your AI service needs its base URL. Enter it in Setup.");
+      return;
+    }
+    if (settings.live_copilot_enabled && needsAddress({
+      provider: settings.live_ai_provider, baseUrl: settings.live_openai_base_url,
+    })) {
+      toast.error("Not saved: the Co-Pilot's AI service needs its base URL. Enter it in Recording & Co-Pilot.");
+      return;
+    }
     setSaving(true);
     try {
       await api.saveSettings(settings);

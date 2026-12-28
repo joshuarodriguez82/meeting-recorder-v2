@@ -9,7 +9,6 @@ import Header from "@cloudscape-design/components/header";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import { toast } from "@/lib/notify";
 import { checkForUpdate, downloadUpdate } from "@/lib/updater";
-import { Prose } from "@/components/common/prose";
 import { Status } from "@/components/common/status";
 
 type Check = Awaited<ReturnType<typeof checkForUpdate>>;
@@ -70,7 +69,7 @@ export function AppUpdates() {
         </div>
         {release?.body && (
           <ExpandableSection headerText="What is new">
-            <div className="log"><Prose markdown={release.body} /></div>
+            <pre className="log">{release.body}</pre>
           </ExpandableSection>
         )}
       </SpaceBetween>

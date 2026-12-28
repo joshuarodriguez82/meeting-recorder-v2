@@ -72,7 +72,7 @@ export function ArchiveStatus({ savedAt }: { savedAt: number }) {
         </Box>
       </div>
       {files.length > 0 && <Box color="text-body-secondary">{sharedLine(files)}</Box>}
-      {warnings.map((w) => <div key={w}><Status type="warning">{w}</Status></div>)}
+      {warnings.map((w, i) => <div key={i}><Status type="warning">{w}</Status></div>)}
     </SpaceBetween>
   );
 }

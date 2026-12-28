@@ -133,7 +133,16 @@ function Assign({ session, clients, onChanged }: {
     }
   };
   return (
-    <div className="ask-row">
+    <div
+      className="ask-row"
+      // Enter on a suggestion picks it. Otherwise it assigns what is there.
+      onKeyDownCapture={(e) => {
+        const at = e.target as HTMLElement;
+        if (e.key === "Enter" && at.tagName === "INPUT" && !at.getAttribute("aria-activedescendant")) {
+          void assign();
+        }
+      }}
+    >
       <Autosuggest
         value={client}
         onChange={({ detail }) => setClient(detail.value)}
