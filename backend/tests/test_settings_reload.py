@@ -174,8 +174,9 @@ def test_a_renamed_client_moves_its_project_before_its_meetings(app, queued):
 def test_the_worker_sends_only_what_can_be_sent(app, queued, monkeypatch):
     hub = app.svc.hub_push_svc
     pushed = []
-    monkeypatch.setattr(hub, "push_session", lambda s: pushed.append(s.session_id))
-    app.svc._push_to_hub("S1")
+    monkeypatch.setattr(hub, "push_session", lambda s: (
+        pushed.append(s.session_id), {"problem": ""})[1])
+    assert "not connected" in app.svc._push_to_hub("S1")
     assert pushed == [], "no hub is connected"
     monkeypatch.setattr(hub, "should_push", lambda c, p="": c == "Acme")
     app.svc._push_to_hub("S1")
