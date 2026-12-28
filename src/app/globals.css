@@ -121,14 +121,21 @@ a:has(> * > .nav-count) {
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
-/* The whole name is in the details, and here once it has the focus. */
-.data-table tbody th a:not(:focus-visible), .moved {
+.moved {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.moved:focus-within { -webkit-line-clamp: none; }
+/* The whole name is in the details, and here once it has the focus.
+   On its own: a browser without :focus-visible drops all of a rule. */
+.data-table tbody th a:not(.moved a):not(:focus-visible) {
   display: -webkit-box !important;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
-.moved { -webkit-line-clamp: 2; }
 /* What stands above a page's table keeps its distance. */
 .above-table { margin-block-end: 20px; }
 

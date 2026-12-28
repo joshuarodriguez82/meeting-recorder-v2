@@ -52,8 +52,21 @@ describe("what went wrong", () => {
       .toEqual(["Other people not recorded"]);
     expect(say({ capture_warning: "Other participants were not recorded for part of this meeting \u2014 it dropped out." }))
       .toEqual(["Other people partly missing"]);
-    expect(say({ finalize_status: "failed", processing_error: "429" })).toEqual(["Processing failed"]);
-    expect(say({ sync_warning: "Drift" })).toEqual([]);
+    expect(say({ finalize_status: "failed", processing_error: "429" })).toEqual(["Audio not saved", "Processing failed"]);
+    expect(say({ sync_warning: "Sync integrity: mic and system-audio tracks drifted ~2s apart." })).toEqual([]);
+  });
+
+  it("still names sound that is really missing, though the check calls it sync", () => {
+    const say = (sync_warning: string, more = {}) =>
+      problemLabels({ sync_warning, ...more }).map((n) => n.text);
+    const behind = "Sync integrity: mic captured 55 min of a 60-min window (~288s behind real time).";
+    expect(say(behind)).toEqual(["About 5 min of your microphone missing"]);
+    expect(say(behind.replace("288", "45"))).toEqual(["About 45 seconds of your microphone missing"]);
+    expect(say(behind.replace("288", "4"))).toEqual([]);
+    // Said once already.
+    expect(say(behind, { audio_integrity_warning: "Short" })).toEqual(["Some audio missing"]);
+    expect(say("Sync integrity: 3 block(s) of system audio could not be written in time and are silence."))
+      .toEqual(["Some system audio missing"]);
   });
 });
 

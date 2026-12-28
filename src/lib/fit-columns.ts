@@ -10,6 +10,8 @@ export type Column<T> = TableProps.ColumnDefinition<T> & {
   stays?: boolean;
   /** What stands under the name instead of the cell, "" for nothing. */
   brief?: (item: T) => ReactNode;
+  /** Never cut short: what it says is nowhere else in full. */
+  whole?: boolean;
 };
 
 /** Enough for "12/28/2026", or a short word and the arrow that sorts. */

@@ -6,7 +6,9 @@ import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import CollectionPreferences from "@cloudscape-design/components/collection-preferences";
 import Header from "@cloudscape-design/components/header";
+import FormField from "@cloudscape-design/components/form-field";
 import Pagination from "@cloudscape-design/components/pagination";
+import Select from "@cloudscape-design/components/select";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Table from "@cloudscape-design/components/table";
 import TextFilter from "@cloudscape-design/components/text-filter";
@@ -80,22 +82,42 @@ function useWidth() {
   return [ref, width] as const;
 }
 
-/** The cells there was no room for, in one line. */
+/** A cell for the line under the name, or nothing. */
+function brief<T>(c: Column<T>, item: T): ReactNode {
+  const value = c.brief ? c.brief(item) : c.cell(item);
+  if (!value || value === "-") return null;
+  if (typeof value !== "number") return value;
+  // A number alone says nothing: "1 open action", "2 open actions".
+  const what = String(c.header).toLowerCase();
+  return `${value} ${value === 1 ? what.replace(/s$/, "") : what}`;
+}
+
+/** The cells there was no room for. */
 function Moved<T>({ columns, item }: { columns: Column<T>[]; item: T }) {
-  const said = columns.map((c) => {
-    if (c.brief) return [c.id, c.brief(item)] as const;
-    const value = c.cell(item);
-    // A number alone says nothing.
-    return [c.id, typeof value === "number" ? `${value} ${String(c.header).toLowerCase()}` : value] as const;
-  }).filter(([, value]) => value && value !== "-");
-  return said.length > 0 && (
-    <Box variant="small" display="block">
-      <span className="moved">
-        {said.map(([key, value], i) => <Fragment key={key}>{i > 0 && " · "}{value}</Fragment>)}
-      </span>
-    </Box>
+  const said = columns.map((c) => ({ id: c.id, whole: c.whole, value: brief(c, item) }))
+    .filter((c) => c.value);
+  const short = said.filter((c) => !c.whole);
+  return (
+    <>
+      {said.filter((c) => c.whole).map((c) => <Box key={c.id} variant="small" display="block">{c.value}</Box>)}
+      {short.length > 0 && (
+        <Box variant="small" display="block">
+          <span className="moved">
+            {short.map((c, i) => <Fragment key={c.id}>{i > 0 && " · "}{c.value}</Fragment>)}
+          </span>
+        </Box>
+      )}
+    </>
   );
 }
+
+/** What it can be sorted by, for when a column with its arrow is gone. */
+const sorts = <T,>(columns: Column<T>[]) => columns
+  .filter((c) => c.sortingField || c.sortingComparator)
+  .flatMap((c) => [
+    { value: `${c.id}|up`, label: `${c.header}, ascending` },
+    { value: `${c.id}|down`, label: `${c.header}, descending` },
+  ]);
 
 /**
  * The app's table: find, filter, sort, pages with their numbers, and how
@@ -137,6 +159,11 @@ export function DataTable<T>({
   const [ref, width] = useWidth();
   const { shown: fitting, moved } = fitColumns(columns, width === null ? null
     : width - (embedded || !section ? 0 : FRAME) - (selection ? CHOOSE : 0));
+  const sortable = moved.length > 0 ? sorts(columns) : [];
+  const { sortingColumn, sortingDescending } = collectionProps;
+  const sortedBy = columns.find((c) => sortingColumn && (c.sortingComparator
+    ? c.sortingComparator === sortingColumn.sortingComparator
+    : c.sortingField && c.sortingField === sortingColumn.sortingField))?.id;
   const plain = plainWhenShort && !narrowed && total <= PAGE_SIZES[0];
 
   return (
@@ -149,7 +176,7 @@ export function DataTable<T>({
           ...(c.width === undefined && { minWidth: roomFor(c) }),
           cell: (item: T) => {
             const value = c.cell(item);
-            const text = typeof value === "string"
+            const text = typeof value === "string" && !c.whole
               ? <div className="cell-text" title={value.length > 40 ? value : undefined}>{value}</div> : value;
             return c.isRowHeader ? <>{text}<Moved columns={moved} item={item} /></> : text;
           },
@@ -210,12 +237,27 @@ export function DataTable<T>({
             title="Preferences"
             confirmLabel="Confirm"
             cancelLabel="Cancel"
-            preferences={{ pageSize }}
+            preferences={{ pageSize, custom: sortedBy && `${sortedBy}|${sortingDescending ? "down" : "up"}` }}
             pageSizePreference={{
               title: "Rows per page",
               options: PAGE_SIZES.map((n) => ({ value: n, label: counted(n, noun) })),
             }}
+            {...(sortable.length > 0 && {
+              customPreference: (value: string | undefined, set: (value: string) => void) => (
+                <FormField label="Sort by">
+                  <Select
+                    selectedOption={sortable.find((o) => o.value === value) ?? null}
+                    options={sortable}
+                    placeholder="Pick a column"
+                    onChange={({ detail }) => set(detail.selectedOption.value ?? "")}
+                  />
+                </FormField>
+              ),
+            })}
             onConfirm={({ detail }) => {
+              const [by, way] = String(detail.custom ?? "").split("|");
+              const column = columns.find((c) => c.id === by);
+              if (column) collection.setSorting({ sortingColumn: column, isDescending: way === "down" });
               const size = detail.pageSize ?? pageSize;
               setPageSize(size);
               savePageSize(id, size);

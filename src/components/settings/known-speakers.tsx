@@ -9,6 +9,7 @@ import SpaceBetween from "@cloudscape-design/components/space-between";
 import { api, type SpeakerProfile } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import type { Column } from "@/lib/fit-columns";
+import { counted } from "@/lib/table-prefs";
 import { toast } from "@/lib/notify";
 import { shortDate } from "@/lib/short-date";
 import { DataTable } from "@/components/common/data-table";
@@ -72,7 +73,7 @@ export function KnownSpeakers() {
     },
     { id: "meetings", header: "Meetings", width: 120, sortingField: "session_count", cell: (p) => p.session_count },
     {
-      id: "confirmed", header: "Confirmed", width: 130, brief: (p) => `confirmed ${p.confirmation_count} times`, sortingField: "confirmation_count",
+      id: "confirmed", header: "Confirmed", width: 130, brief: (p) => `confirmed ${counted(p.confirmation_count, ["time", "times"])}`, sortingField: "confirmation_count",
       cell: (p) => p.confirmation_count,
     },
     { id: "updated", header: "Updated", width: 160, sortingField: "updated_at", brief: (p) => `updated ${shortDate(p.updated_at)}`, cell: (p) => shortDate(p.updated_at) },

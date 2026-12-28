@@ -418,3 +418,14 @@ def test_scan_report_tells_a_copy_from_a_missing_meeting(tmp_path):
 
     rep = SessionService(str(root), extra_dirs=[str(archive)]).scan_report()
     assert (rep["total"], rep["skipped"], rep["copies"], rep["visible_in_app"]) == (6, 1, 2, 3)
+
+
+def test_scan_report_does_not_take_a_hidden_meeting_for_a_copy(tmp_path):
+    """Two files of different names with one id inside: only one of them
+    is listed, so the other one is missing, and that has to show."""
+    root = tmp_path / "recordings"
+    path = _write(root, "MM01")
+    (root / "session_MM02.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    rep = SessionService(str(root)).scan_report()
+    assert (rep["total"], rep["copies"], rep["visible_in_app"]) == (2, 0, 1)

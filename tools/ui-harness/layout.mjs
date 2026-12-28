@@ -44,7 +44,7 @@ const button = (name) => (page) => main(page).getByRole('button', { name }).firs
 const calendar = (page) => changeReply(page, '/calendar/upcoming*', () => [1, 2, 3, 4].map((n) => ({
   subject: n % 2 ? 'RE: Umbrella / Acme: contact center migration steering committee and budget review (monthly, hybrid)' : 'Weekly status',
   start: inMinutes(60 * n), end: inMinutes(60 * n + 30), location: 'Microsoft Teams Meeting; Building 4, Room 2.017 (Northwest)',
-  organizer: 'Doe, Jane [NORTH AMERICA]', attendees: ['jane.doe@example.com', 'a.very.long.address.of.someone@subsidiary.example.org'],
+  organizer: 'Doe, Jane [NORTH AMERICA]', attendees: ['jane.doe@example.com', 'a.very.long.address.of.someone@example.org'],
   duration: 30, source: n % 2 ? 'outlook' : 'extension', body: 'https://example.com/join/'.padEnd(160, 'x'),
 })));
 const live = async (page) => {

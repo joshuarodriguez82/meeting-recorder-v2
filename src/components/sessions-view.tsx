@@ -48,8 +48,7 @@ const SHOW: SelectProps.Option[] = [
 ];
 const ALL_CLIENTS: SelectProps.Option = { value: "", label: "Every client" };
 
-const hasProblem = (s: SessionSummary) =>
-  s.finalize_status === "failed" || problemLabels(s).length > 0;
+const hasProblem = (s: SessionSummary) => problemLabels(s).length > 0;
 
 // The same function each time: the table knows its sorted column by it.
 const byDate = (a: SessionSummary, b: SessionSummary) => {

@@ -40,8 +40,9 @@ The app uses [Cloudscape](https://cloudscape.design), the open-source design sys
 - `minWidth` is the least it needs, 120 by default. A date with a time needs 165.
 - `rank` says how important it is. The lowest rank moves first, from the right. The name and the actions never move.
 - `brief` is what stands under the name instead, when the cell alone would not be clear there.
+- `whole` keeps a text from being cut after three lines. Use it where no details view has the full text.
 
-A long text is cut after three lines. The details have all of it.
+While columns are moved, the table's preferences offer the order.
 
 ## Light and dark
 

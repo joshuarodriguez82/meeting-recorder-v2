@@ -316,6 +316,9 @@ function OpenLoops({ loops, onOpenSession }: {
                     header: "Due",
                     minWidth: 120,
                     rank: 1,
+                    brief: (c) => calendarDay(c.due_date_iso) && (
+                      <>due {calendarDay(c.due_date_iso)}{c.is_overdue && ", overdue"}</>
+                    ),
                     sortingField: "due_date_iso",
                     cell: (c) => (
                       <>{calendarDay(c.due_date_iso) || "-"}{c.is_overdue && <>{" "}<Badge color="red">Overdue</Badge></>}</>
@@ -342,7 +345,7 @@ function OpenLoops({ loops, onOpenSession }: {
                 searchPlaceholder="Find a decision"
                 searchText={(d) => `${d.title} ${d.decided} ${loopText(d)}`}
                 columns={loopColumns("Decision", (d) => d.title, "decisions", onOpenSession, [
-                  { id: "decided", header: "Decided", minWidth: 180, rank: 1, cell: (d) => d.decided || "-" },
+                  { id: "decided", header: "Decided", minWidth: 180, whole: true, rank: 1, cell: (d) => d.decided || "-" },
                 ])}
               />
             ),

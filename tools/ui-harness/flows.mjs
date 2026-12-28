@@ -728,7 +728,7 @@ const CHECKS = {
     await page.getByRole('button', { name: /every meeting/i }).click();
     await page.getByRole('option', { name: 'With a problem' }).click();
     await visible(page, '(2/64)');
-    await changeReply(page, '/sessions/*/full', (m) => ({ ...m, capture_warning: ONE_SIDED }));
+    await changeReply(page, '/sessions/demo*', (m) => ({ ...m, capture_warning: ONE_SIDED }));
     await page.getByRole('link', { name: 'Hooli executive readout' }).first().click();
     await visible(page, ONE_SIDED);
   },
@@ -741,6 +741,14 @@ const CHECKS = {
     await row.getByRole('button', { name: /^Actions for/ }).waitFor({ state: 'visible' });
     assert(!await page.getByRole('columnheader', { name: 'Client' }).count(), 'the client has a column still');
     assert(/Acme/.test((await row.getByRole('rowheader').innerText()).replace('Acme design workshop', '')), 'the client is nowhere');
+    // Its arrow is gone, so the order is in the preferences.
+    const first = () => page.locator('tbody tr').first().innerText();
+    const before = await first();
+    await page.getByRole('button', { name: 'Preferences' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: /Date, descending/ }).click();
+    await page.getByRole('option', { name: 'Date, ascending' }).click();
+    await page.getByRole('button', { name: 'Confirm' }).click();
+    await page.waitForFunction((was) => document.querySelector('tbody tr').innerText !== was, before);
     await page.setViewportSize({ width: 1600, height: 900 });
     await page.getByRole('columnheader', { name: 'Client' }).first().waitFor({ state: 'visible' });
   },

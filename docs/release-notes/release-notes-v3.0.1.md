@@ -44,9 +44,10 @@ Hub connection carry over. There is nothing to set up again.
 - **Tables ran off the page.** With long names, or with the scroll bar always
   shown, the last columns and the Actions menu were cut off. A table now
   measures its room. What does not fit moves to a small line under the name.
+  To sort by such a column, use the table's preferences.
 - **Long warnings filled the list.** Sessions says a problem in a few words,
   such as "About 6 min of audio missing". The meeting's details have the full
-  explanation. Tracks that ran a little apart are only named there.
+  explanation. Tracks that drifted a little apart are only named there.
 - **Meetings that are in two folders looked lost.** An archive with copies of
   your meetings set off a warning that some files are not shown. Copies are
   now counted as copies. The warning is for files that can't be read.

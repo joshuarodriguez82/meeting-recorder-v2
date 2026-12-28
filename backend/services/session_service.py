@@ -159,8 +159,10 @@ class SessionService:
         pass-through.
         """
         # `copies`: files of a meeting that was already counted, in another
-        # folder. The list shows each meeting once.
-        ids: set = set()
+        # folder. The list shows each meeting once. The name has to be the
+        # same too: another file with that id inside is a meeting that is
+        # not shown, which must not pass for a copy.
+        seen: set = set()
         report = {"roots": [], "total": 0, "skipped": 0, "copies": 0,
                   "skipped_detail": [], "unreachable_roots": [],
                   "primary_dir": str(self._recordings_dir),
@@ -186,9 +188,9 @@ class SessionService:
                     data = json.loads(read_text_hydrated(path))
                     if not isinstance(data, dict):
                         raise ValueError("root is not a JSON object")
-                    session_id = data.get("session_id") or path.stem
-                    report["copies"] += session_id in ids
-                    ids.add(session_id)
+                    this = (data.get("session_id"), path.name)
+                    report["copies"] += this in seen
+                    seen.add(this)
                 except CloudFileNotReadyError:
                     report["skipped"] += 1
                     report["skipped_detail"].append(
