@@ -11,6 +11,7 @@ describe("sources in a brief", () => {
         { kind: "document", name: "Acme SOW.docx" },
         { kind: "text", text: ". [Owner] signs." },
       ]);
+    expect(citedParts("[ab12CD @ 01:01]", new Set(["ab12CD"]))).toEqual([{ kind: "meeting", id: "ab12CD", at: "01:01" }]);
     expect(citedParts("Nothing here", new Set())).toEqual([{ kind: "text", text: "Nothing here" }]);
   });
 });

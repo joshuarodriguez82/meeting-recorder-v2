@@ -25,9 +25,10 @@ export interface DataTableProps<T> {
   rowId: (item: T) => string;
   columns: TableProps.ColumnDefinition<T>[];
   defaultSort?: { columnId: string; descending?: boolean };
-  /** Everything the find box looks through for a row. */
-  searchText: (item: T) => string;
-  searchPlaceholder: string;
+  /** Everything the find box looks through for a row. Without it there
+   *  is no find box. */
+  searchText?: (item: T) => string;
+  searchPlaceholder?: string;
   /** The view's own filters, beside the find box. */
   filters?: ReactNode;
   /** What those filters are set to, "" for nothing; `onClearFilters`
@@ -72,7 +73,7 @@ export function DataTable<T>({
   } = useCollection(items, {
     filtering: {
       filteringFunction: (item, text) =>
-        searchText(item).toLowerCase().includes(text.trim().toLowerCase()),
+        !searchText || searchText(item).toLowerCase().includes(text.trim().toLowerCase()),
     },
     pagination: { pageSize },
     sorting: sortColumn
@@ -123,14 +124,16 @@ export function DataTable<T>({
           {title}
         </Header>
       )}
-      filter={!plain && (
+      filter={!plain && (searchText || filters) && (
         <SpaceBetween direction="horizontal" size="xs">
-          <TextFilter
-            {...filterProps}
-            filteringPlaceholder={searchPlaceholder}
-            filteringAriaLabel={searchPlaceholder}
-            countText={counted(filteredItemsCount, noun)}
-          />
+          {searchText && (
+            <TextFilter
+              {...filterProps}
+              filteringPlaceholder={searchPlaceholder}
+              filteringAriaLabel={searchPlaceholder}
+              countText={counted(filteredItemsCount, noun)}
+            />
+          )}
           {filters}
         </SpaceBetween>
       )}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { latestProject, suggestClient } from "./suggest-client";
+import { latestProject, suggestClient, taggedBefore } from "./suggest-client";
 
 const met = (client: string, attendees: string[], project = "", started_at = "2026-01-01") =>
   ({ client, attendees, project, started_at });
@@ -28,5 +28,15 @@ describe("the client of a calendar meeting", () => {
       met("Acme", [], "Old", "2025-02-01")];
     expect(latestProject("Acme", past)).toBe("Pilot");
     expect(latestProject("Zorg", past)).toBe("");
+  });
+
+  it("is the one of the last meeting with that name", () => {
+    const named = (display_name: string, client: string, project = "") => ({ ...met(client, [], project), display_name });
+    const past = [named("Acme design workshop with everyone", "Globex"), named("Acme design workshop", ""),
+      named("Acme Design Workshop", "Acme", "Pilot"), named("", "Zorg")];
+    expect(taggedBefore("Updated! Acme design workshop", past)).toEqual({ client: "Acme", project: "Pilot" });
+    expect(taggedBefore("Acme design workshop with", past)?.client).toBe("Globex");
+    expect(taggedBefore("Budget", past)).toBeNull();
+    expect(taggedBefore(" ", past)).toBeNull();
   });
 });

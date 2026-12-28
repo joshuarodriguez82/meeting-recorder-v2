@@ -146,6 +146,36 @@ def seed(recordings: Path, count: int = 64) -> None:
         service.save(session)
 
 
+def seed_briefing(recordings: Path) -> None:
+    """Today's briefing, as it is stored after an import."""
+    from services.daily_briefing_service import DailyBriefingService
+    DailyBriefingService(recordings).save_parsed({
+        "top_priority": {
+            "title": "Send Acme the call flow export",
+            "detail": "The migration team is waiting for it.",
+            "why": "The design workshop is tomorrow."},
+        "needs_response": [
+            {"title": "Confirm the test numbers", "who": "Jane Roe",
+             "detail": "She asked twice in the project chat.",
+             "due": "Today", "source": "Teams"},
+            {"title": "Approve the change window", "who": "John Doe",
+             "source": "Email"},
+        ],
+        "agenda": [
+            {"title": "Acme design workshop", "time": "9:00 AM",
+             "duration": "1h", "role": "host", "meeting_type": "discovery",
+             "client": "Acme", "attendees": ["Jane Roe"],
+             "notes": "Bring the queue list."},
+            {"title": "Globex weekly status", "time": "11:00 AM",
+             "duration": "30m", "role": "attendee", "status": "cancelled",
+             "meeting_type": "status", "client": "Globex"},
+        ],
+        "schedule_notes": ["No break between 1 PM and 4 PM."],
+        "fyi": [{"title": "Initech renewed for a year",
+                 "detail": "Signed on Monday.", "category": "client"}],
+    }, raw_text="Made up for the browser checks.")
+
+
 def main() -> None:
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 17645
     with tempfile.TemporaryDirectory(prefix="mr-ui-") as tmp:
@@ -165,6 +195,7 @@ def main() -> None:
         from _app_import import import_app
         app = import_app()
         seed(Path(tmp) / "recordings")
+        seed_briefing(Path(tmp) / "recordings")
 
         import uvicorn
         print(f"real backend on http://127.0.0.1:{port} (pid {os.getpid()})",

@@ -955,18 +955,6 @@ export async function computeItemHash(text: string): Promise<string> {
 // One retrieved chunk that the QA endpoint sent the LLM as context.
 // Same shape as a semantic search hit, with the addition that the QA
 // view renders these in a sources panel under the streamed answer.
-export interface QASource {
-  session_id: string;
-  display_name: string;
-  started_at: string;
-  client: string;
-  project: string;
-  start_s: number;
-  end_s: number;
-  text: string;
-  similarity: number;
-}
-
 // /search/semantic returns a union of two hit shapes (see
 // backend/services/search_service.py SearchService.search, ~line 265):
 // a session-transcript-chunk hit, or a Knowledge Folder document-chunk
@@ -1734,7 +1722,7 @@ export const api = {
   qaStream: (
     body: { query: string; top_k?: number; client?: string; project?: string },
     handlers: {
-      onSources: (sources: QASource[]) => void;
+      onSources: (sources: SemanticSearchResult[]) => void;
       onText: (text: string) => void;
       onDone: () => void;
       onError: (msg: string) => void;
@@ -2508,8 +2496,6 @@ export const api = {
   // briefing per calendar date. Re-import preserves any action items
   // already checked off this morning.
   getTodayBriefing: () => request<DailyBriefing | Record<string, never>>("/briefing/today"),
-  getBriefingByDate: (date: string) =>
-    request<DailyBriefing | Record<string, never>>(`/briefing/${encodeURIComponent(date)}`),
   importBriefing: (text: string, date?: string) =>
     request<DailyBriefing>("/briefing/import", {
       method: "POST",
@@ -2519,25 +2505,6 @@ export const api = {
     request<DailyBriefing>(
       `/briefing/${encodeURIComponent(date)}/actions/${encodeURIComponent(actionId)}`,
       { method: "PATCH", body: JSON.stringify({ done }) }),
-  // Outlook Web sync — drives the user's installed Chrome (channel='chrome')
-  // against the persistent profile at <recordings_dir>/web-session/ to
-  // scrape today's calendar from outlook.office.com, then runs the
-  // resulting text through the same LLM parser the manual import uses.
-  //
-  // signInToOutlookWeb POSTs and BLOCKS until the user closes the
-  // headed Chrome window (up to ~10 minutes; the backend bails after
-  // that deadline). Callers should show a "Sign-in window opened —
-  // close it when done" hint and not race a second sign-in or sync
-  // while this is in flight (backend returns 409 if another sync/
-  // signin overlaps).
-  //
-  // syncBriefingFromOutlookWeb returns the stored DailyBriefing or
-  // throws ApiError with status===423 when the session expired —
-  // callers should catch that case and prompt sign-in.
-  signInToOutlookWeb: () =>
-    request<{ ok: true }>("/briefing/signin", { method: "POST" }),
-  syncBriefingFromOutlookWeb: () =>
-    request<DailyBriefing>("/briefing/sync", { method: "POST" }),
 
   // Domain terminology glossary — biases transcription toward the user's
   // jargon and corrects known mis-hears. Seeded server-side with a
@@ -2695,6 +2662,8 @@ export interface BriefingAgendaItem {
   id: string;
   title: string;
   time: string;
+  /** "" where the invite had no exact time. */
+  end_iso?: string;
   duration: string;
   role: string; // host | attendee | optional | ""
   meeting_type: string; // discovery | sow | status | technical | demo | internal | general | ""

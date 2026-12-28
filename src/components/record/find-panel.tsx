@@ -8,9 +8,10 @@ import Header from "@cloudscape-design/components/header";
 import Input from "@cloudscape-design/components/input";
 import SegmentedControl from "@cloudscape-design/components/segmented-control";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import { api, type QASource } from "@/lib/api";
+import { api, type SemanticSearchResult } from "@/lib/api";
 import { clock } from "@/lib/elapsed";
 import { askContext, findParts, type LiveSegment } from "@/lib/live-transcript";
+import { citedInline, SourceList, sourceNames } from "@/components/common/cited";
 import { Prose } from "@/components/common/prose";
 import { Status } from "@/components/common/status";
 import { voices, Who } from "./transcript-panel";
@@ -39,7 +40,7 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
   const [found, setFound] = useState("");
   const [asked, setAsked] = useState("");
   const [answer, setAnswer] = useState("");
-  const [sources, setSources] = useState<QASource[]>([]);
+  const [sources, setSources] = useState<SemanticSearchResult[]>([]);
   const [state, setState] = useState<"idle" | "streaming" | "done">("idle");
   const [error, setError] = useState<string | null>(null);
   const request = useRef<{ abort: () => void } | null>(null);
@@ -143,7 +144,7 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
           <>
             {!asked && <Box color="text-body-secondary">{PLACE[where].hint}</Box>}
             {asked && <Box fontWeight="bold">{asked}</Box>}
-            {answer && <Prose markdown={answer} />}
+            {answer && <Prose markdown={answer} inline={citedInline(sourceNames(sources))} />}
             {streaming && (
               <Status type="loading">
                 {where === "ask" ? "Reading the call" : "Searching your meetings"}
@@ -151,16 +152,7 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
             )}
             {error && <Status type="error">{error}</Status>}
             {sources.length > 0 && (
-              <div>
-                <Box variant="awsui-key-label">Sources</Box>
-                <ul className="plain-list">
-                  {sources.map((s) => (
-                    <li key={`${s.session_id}-${s.start_s}`}>
-                      {s.display_name || "Untitled"}, at {clock(s.start_s)}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <SourceList sources={sources} />
             )}
           </>
         )}

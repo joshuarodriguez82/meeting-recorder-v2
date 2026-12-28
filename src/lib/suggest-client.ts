@@ -1,4 +1,5 @@
 import type { SessionSummary } from "./api";
+import { canonicalSubject } from "./upcoming";
 
 type Past = Pick<SessionSummary, "client" | "project" | "attendees" | "started_at">;
 
@@ -44,4 +45,19 @@ export function suggestClient(attendees: readonly string[], past: readonly Past[
 export function latestProject(client: string, past: readonly Past[]): string {
   return past.filter((s) => s.client === client && s.project)
     .sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""))[0]?.project ?? "";
+}
+
+/** What the last meeting of this name was tagged with. A series keeps
+ *  its name, and an invite is sometimes a little longer than before. */
+export function taggedBefore(
+  subject: string, past: readonly (Pick<SessionSummary, "display_name"> & Past)[],
+): { client: string; project: string } | null {
+  const wanted = canonicalSubject(subject);
+  if (!wanted) return null;
+  const tagged = past.filter((s) => s.client || s.project)
+    .map((s) => ({ s, name: canonicalSubject(s.display_name) }))
+    .filter(({ name }) => name);
+  const found = tagged.find(({ name }) => name === wanted)
+    ?? tagged.find(({ name }) => name.includes(wanted) || wanted.includes(name));
+  return found ? { client: found.s.client, project: found.s.project } : null;
 }

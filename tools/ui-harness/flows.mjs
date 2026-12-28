@@ -351,12 +351,32 @@ async function answers(page, events) {
   });
   return asked;
 }
-const pickScope = async (page, name) => {
-  await mainPart(page).getByRole('combobox').filter({ hasText: 'All clients' }).click();
-  await page.getByRole('option', { name }).first().click();
-};
+const pickScope = (page, name) => narrow(page, 'Client', name);
 const byMeaning = (page) => mainPart(page).getByRole('button', { name: /^(Semantic|Meaning)$/ }).click();
-const inTranscripts = (page) => mainPart(page).getByRole('button', { name: 'Search inside transcripts' }).last().click();
+const inTranscripts = (page) => mainPart(page).getByRole('button', { name: 'Search inside transcripts' }).click();
+
+/** What a brief comes back as. */
+const BRIEF = {
+  brief: '## Where we are\nBilling goes **first** [DOC: Acme SOW.docx].\n\n- Ask who approves the change window.',
+  related_count: 8, document_count: 1,
+  referenced_documents: [{ doc_name: 'Acme SOW.docx', doc_path: '/Users/you/Drive/Acme/Acme SOW.docx', chunk_count: 2 }],
+};
+async function openPrep(page, meetings = []) {
+  await changeReply(page, '/calendar/upcoming*', () => meetings);
+  await open(page);
+  await goTo(page, 'Prep Brief');
+}
+const pickForBrief = (page, label, name) => narrow(page, label, name);
+const subject = (page) => mainPart(page).getByRole('textbox', { name: 'Meeting' });
+const writeBrief = (page) => mainPart(page).getByRole('button', { name: 'Write brief' }).click();
+
+/** Today, which is only there when Settings says so. */
+async function openToday(page) {
+  await changeReply(page, '/settings', (s) => ({ ...s, today_view_enabled: true }));
+  await open(page);
+  await goTo(page, 'Today');
+}
+const tickToday = (page, title) => mainPart(page).getByRole('checkbox', { name: title }).click();
 
 /** A machine with sound devices and a calendar, which this one is not. */
 async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
@@ -1613,10 +1633,10 @@ const CHECKS = {
     await openKnowledge(page, 'how long until we know?');
     await mainPart(page).getByRole('button', { name: 'Answer', exact: true }).click();
     await visible(mainPart(page), /two weeks/);
-    await visible(mainPart(page), /Acme SOW\.docx/);
+    await visible(mainPart(page), 'Acme SOW.docx, a document');
     same(asked.length, 1, 'asked');
     same(asked[0].query, 'how long until we know?', 'asked');
-    await mainPart(page).getByRole('button', { name: /01:01/ }).or(mainPart(page).getByRole('link', { name: /01:01/ })).last().click();
+    await mainPart(page).getByRole('link', { name: 'Acme design workshop, 01:01' }).or(mainPart(page).getByRole('button', { name: 'Acme design workshop, 01:01' })).first().click();
     await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
   },
 
@@ -1625,6 +1645,108 @@ const CHECKS = {
     await openKnowledge(page, 'how long until we know?');
     await mainPart(page).getByRole('button', { name: 'Answer', exact: true }).click();
     await visible(mainPart(page), /the service is busy/);
+  },
+
+  async 'prep: a meeting from the calendar is known from the last time'(page) {
+    const sent = await catchCalls(page, 'POST', '/prep-brief', BRIEF);
+    await openPrep(page, [invite({ subject: 'Acme design workshop' })]);
+    await pickForBrief(page, 'From your calendar', /Acme design workshop/);
+    same(await subject(page).inputValue(), 'Acme design workshop', 'the subject');
+    await mainPart(page).getByRole('textbox', { name: 'Anything to add?' }).fill('Their CFO joined.');
+    await writeBrief(page);
+    await visible(mainPart(page), /Billing goes/);
+    await visible(mainPart(page), /2 excerpts/);
+    same(sent, [{ subject: 'Acme design workshop', client: 'Acme', project: 'Pilot', user_context: 'Their CFO joined.' }], 'sent');
+  },
+
+  async 'prep: the client says which meetings are read'(page) {
+    const sent = await catchCalls(page, 'POST', '/prep-brief', BRIEF);
+    await openPrep(page);
+    await pickForBrief(page, 'Client', 'Globex');
+    await visible(mainPart(page), 'Globex weekly status');
+    assert(!(await mainPart(page).getByText('Acme design workshop').count()), 'a meeting of another client shows');
+    await pickForBrief(page, 'Project', 'Phase 1');
+    // The other client has no such project.
+    await pickForBrief(page, 'Client', 'Acme');
+    await visible(mainPart(page), 'Acme design workshop');
+    await subject(page).fill('Steering call');
+    await writeBrief(page);
+    await visible(mainPart(page), /Billing goes/);
+    same([sent[0].client, sent[0].project], ['Acme', ''], 'read');
+  },
+
+  async 'prep: a brief that is not written says why, and nothing typed is lost'(page) {
+    await failCalls(page, '/prep-brief');
+    await openPrep(page);
+    await subject(page).fill('Steering call');
+    await writeBrief(page);
+    await visible(page, /the folder is not there/);
+    same(await subject(page).inputValue(), 'Steering call', 'the subject');
+  },
+
+  async 'today: the whole briefing shows'(page) {
+    await openToday(page);
+    for (const said of ['Send Acme the call flow export', /design workshop is tomorrow/, 'Confirm the test numbers', /Jane Roe/, 'Bring the queue list.', /cancelled/i, 'No break between 1 PM and 4 PM.', 'Initech renewed for a year', 'Signed on Monday.']) {
+      await visible(mainPart(page), said);
+    }
+  },
+
+  async 'today: what is answered is ticked, and stays so'(page) {
+    await openToday(page);
+    await tickToday(page, 'Approve the change window');
+    await visible(mainPart(page), /1 done|Done/);
+    await page.reload();
+    await goTo(page, 'Today');
+    await visible(mainPart(page), /1 done|Done/);
+    // As it was, for the checks after this one.
+    await tickToday(page, 'Approve the change window');
+    await visible(mainPart(page), /^2 open/);
+  },
+
+  async 'today: a tick that is not saved comes off again'(page) {
+    // Another check ticks one for real at the same time.
+    await changeReply(page, '/briefing/today', (b) => ({
+      ...b, needs_response: b.needs_response.map((a) => ({ ...a, done_at: null })),
+    }));
+    await openToday(page);
+    await visible(mainPart(page), /2 open/);
+    await page.route(`${API}/briefing/*/actions/*`, (route) => (route.request().method() === 'OPTIONS'
+      ? route.fallback() : route.fulfill({ status: 500, json: { detail: 'the folder is not there' }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } })));
+    await tickToday(page, 'Confirm the test numbers');
+    await visible(page, /not saved|Couldn't update/);
+    await visible(mainPart(page), /2 open/);
+  },
+
+  async 'today: with no briefing yet, one can be pasted'(page) {
+    let briefing = null;
+    await changeReply(page, '/briefing/today', (b) => { briefing = b; return {}; });
+    await openToday(page);
+    await mainPart(page).getByRole('button', { name: 'Import briefing' }).click();
+    const sent = await catchCalls(page, 'POST', '/briefing/import', briefing);
+    await page.getByRole('dialog').getByRole('textbox').fill('My day, as text');
+    await page.getByRole('dialog').getByRole('button', { name: /import/i }).click();
+    await visible(mainPart(page), 'Send Acme the call flow export');
+    same(sent.map((b) => b.text), ['My day, as text'], 'sent');
+  },
+
+  async 'today: one that cannot be read is not said to be missing'(page) {
+    let broken = true;
+    await page.route(`${API}/briefing/today`, (route) => (broken
+      ? route.fulfill({ status: 503, json: { detail: 'locked' }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } })
+      : route.fallback()));
+    await openToday(page);
+    await visible(mainPart(page), /still saved/);
+    assert(!(await page.getByRole('button', { name: 'Import briefing' }).count()), 'an import is offered');
+    broken = false;
+    await visible(mainPart(page), 'Send Acme the call flow export');
+  },
+
+  async 'today: a recording that runs is a click away'(page) {
+    await changeReply(page, '/recording/status', recording({ auto_record_subject: 'Acme design workshop' }));
+    await openToday(page);
+    await visible(mainPart(page), /Recording/);
+    await mainPart(page).getByRole('button', { name: /Record/ }).or(mainPart(page).getByRole('link', { name: /Record/ })).first().click();
+    await visible(mainPart(page), /Stop/);
   },
 
   async 'clients: two spellings are one client, and one without meetings is there too'(page) {

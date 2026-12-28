@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Badge from "@cloudscape-design/components/badge";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import FormField from "@cloudscape-design/components/form-field";
@@ -9,12 +8,12 @@ import Link from "@cloudscape-design/components/link";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Textarea from "@cloudscape-design/components/textarea";
 import { api, type Meeting, type SessionSummary } from "@/lib/api";
-import { citedParts } from "@/lib/citations";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { shortDate } from "@/lib/short-date";
 import { latestProject, suggestClient } from "@/lib/suggest-client";
-import { counted } from "@/lib/table-prefs";
+import { citedInline } from "@/components/common/cited";
 import { CopyButton } from "@/components/common/copy-button";
+import { DocumentsUsed, readFrom } from "@/components/common/documents-used";
 import { Prose } from "@/components/common/prose";
 import { Status } from "@/components/common/status";
 import { SidePanel } from "@/components/shell/side-panel";
@@ -82,19 +81,9 @@ export function BriefPanel({ asked, sessions, recording, onClose, onOpenSession,
   }, []);
 
   const meetings = useMemo(
-    () => new Map((brief?.referenced_sessions ?? []).map((s) => [s.session_id, s])), [brief]);
-  const known = useMemo(() => new Set(meetings.keys()), [meetings]);
+    () => new Map((brief?.referenced_sessions ?? []).map((s) => [s.session_id, s.display_name])), [brief]);
   const documents = brief?.referenced_documents ?? [];
-  const inline = (text: string) => citedParts(text, known).map((p, i) => {
-    if (p.kind === "text") return p.text;
-    if (p.kind === "document") return <Badge key={i}>{p.name}</Badge>;
-    const name = meetings.get(p.id)?.display_name || p.id;
-    return (
-      <Link key={i} href="#" onFollow={(e) => { e.preventDefault(); onOpenSession(p.id); }}>
-        {name}
-      </Link>
-    );
-  });
+  const inline = citedInline(meetings, onOpenSession);
 
   return (
     <SidePanel title={`Brief: ${meeting.subject}`} request={asked} onClose={onClose}>
@@ -120,23 +109,10 @@ export function BriefPanel({ asked, sessions, recording, onClose, onOpenSession,
           <>
             <Prose markdown={brief.markdown} inline={inline} />
             <Box variant="small" display="block">
-              From {counted(known.size, ["past meeting", "past meetings"])}
-              {documents.length > 0
-                && ` and ${counted(documents.length, ["document", "documents"])}`}
+              From {readFrom(meetings.size, documents.length)}
               {brief.last_meeting_at && `. The last meeting was on ${shortDate(brief.last_meeting_at)}`}.
             </Box>
-            {documents.length > 0 && (
-              <div>
-                <Box variant="awsui-key-label">Documents used</Box>
-                <ul className="plain-list">
-                  {documents.map((d) => (
-                    <li key={d.doc_path || d.doc_name} title={d.doc_path || undefined}>
-                      {d.doc_name}, {counted(d.chunk_count, ["excerpt", "excerpts"])}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+            <DocumentsUsed documents={documents} />
           </>
         )}
         <FormField

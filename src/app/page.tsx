@@ -49,8 +49,8 @@ const NAV_COLLAPSED_KEY = "navCollapsed";
 
 /** Views that draw their own page title, as their screen needs it. */
 const OWN_HEADER = new Set<string>([
-  "clients", "commitments", "decisions", "engagements", "follow-ups", "insights",
-  "record", "sessions",
+  "clients", "commitments", "decisions", "engagements", "follow-ups", "insights", "knowledge-base",
+  "prep-brief", "record", "sessions", "today",
 ]);
 
 export default function Home() {
@@ -660,7 +660,7 @@ export default function Home() {
       )}
       {nav === "knowledge-base" && (
         <ViewErrorBoundary viewName="Knowledge Base">
-          <KnowledgeView onOpenSession={openSession} />
+          <KnowledgeView sessions={sessions} onOpenSession={openSession} />
         </ViewErrorBoundary>
       )}
       {nav === "clients" && (
@@ -680,7 +680,7 @@ export default function Home() {
       )}
       {nav === "prep-brief" && (
         <ViewErrorBoundary viewName="Prep Brief">
-          <PrepBriefView sessions={sessions} meetings={meetings} />
+          <PrepBriefView sessions={sessions} meetings={meetings} onOpenSession={openSession} />
         </ViewErrorBoundary>
       )}
       {nav === "settings" && (
