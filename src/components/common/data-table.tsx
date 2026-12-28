@@ -85,7 +85,8 @@ export function DataTable<T>({
     collection.setCurrentPage(1);
   }
   const searching = !!filterProps.filteringText;
-  const narrowed = searching || !!filterKey;
+  // With no rows at all it is not the filters that hide them.
+  const narrowed = total > 0 && (searching || !!filterKey);
   const shown = searching ? filteredItemsCount : items.length;
   const plain = plainWhenShort && !narrowed && total <= PAGE_SIZES[0];
 

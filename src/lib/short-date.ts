@@ -14,3 +14,11 @@ export function daysAgo(iso: string, now = new Date()): string {
   if (days <= 0) return "today";
   return days === 1 ? "1 day ago" : `${days} days ago`;
 }
+
+/** "2026-10-05" as that day here. `new Date` reads it as midnight in
+ *  London, which is the day before in America. "" for none. */
+export function calendarDay(iso: string | null | undefined, locale?: string): string {
+  const [, y, m, d] = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "") ?? [];
+  if (!y) return "";
+  return new Date(Number(y), Number(m) - 1, Number(d)).toLocaleDateString(locale);
+}

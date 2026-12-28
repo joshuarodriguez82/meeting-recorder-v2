@@ -218,6 +218,86 @@ async function projectForm(page, name, what) {
 const folderBox = (page, title) => page.getByRole('textbox', { name: /Designated/i.test(title) ? 'Copy to' : 'Read from' });
 const saveFolder = (page, title) => page.getByRole('button', { name: /Designated/i.test(title) ? 'Save the designated folder' : 'Save the knowledge folder' }).click();
 
+// A promise somebody made, by the shape of Commitment.to_dict and what
+// list_all adds to it.
+const promise = (over = {}) => ({
+  commitment_id: 'c1', session_id: 'demo0000', owner: 'Jane Roe', side: 'customer',
+  description: 'Send the call volumes', quote: 'We will get you the call volumes.', timestamp_seconds: 61,
+  due_date_iso: '2026-10-05', created_at: '2026-10-01T09:00:00', status: 'awaiting', resolved_at: '',
+  resolved_note: '', is_overdue: true, session_display_name: 'Acme design workshop',
+  session_started_at: '2026-10-01T09:00:00', session_client: 'Acme', session_project: 'Pilot', ...over,
+});
+/** Commitments, answered as the backend would: narrowed by what is asked. */
+async function openCommitments(page, all) {
+  const list = all.map((c) => ({ ...c }));
+  const sent = [];
+  const reply = (route, json) => route.fulfill({
+    status: 200, json,
+    headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+  });
+  await page.route(`${API}/commitments**`, (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    return reply(route, { commitments: list.filter((c) =>
+      (!q.get('client') || c.session_client === q.get('client'))
+      && (!q.get('side') || c.side === q.get('side'))
+      && (!q.get('status') || (q.get('status') === 'active' ? 'awaiting' : q.get('status')) === c.status)) });
+  });
+  await page.route(`${API}/commitments/*`, (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const id = new URL(route.request().url()).pathname.split('/').at(-1);
+    const c = list.find((x) => x.commitment_id === id);
+    sent.push([id, route.request().postDataJSON().status]);
+    Object.assign(c, { status: sent.at(-1)[1], is_overdue: false });
+    return reply(route, c);
+  });
+  await open(page);
+  await goTo(page, 'Commitments');
+  return sent;
+}
+/** Every change sent to `path` is refused. */
+const failCalls = (page, path) => page.route(`${API}${path}`, (route) => (
+  route.request().method() === 'GET' ? route.fallback() : route.fulfill({
+    status: 500, json: { detail: 'the folder is not there' },
+    headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+  })));
+const PROMISES = [
+  promise(),
+  promise({ commitment_id: 'c2', owner: 'Sam Doe', side: 'internal', description: 'Send the revised diagram', quote: '', due_date_iso: '2027-03-01', is_overdue: false, session_client: 'Globex', session_display_name: 'Globex weekly status', session_id: 'demo0001' }),
+  promise({ commitment_id: 'c3', owner: 'John Roe', description: 'Share the holiday calendar', status: 'delivered', resolved_at: '2026-10-02T09:00:00', is_overdue: false }),
+];
+
+/** Follow-Ups, on a few meetings only. */
+async function openFollowUps(page, notes = {}, speakers) {
+  await changeReply(page, '/sessions', (all) => all.slice(0, 2).map((m) => ({
+    ...m, action_items: notes[m.session_id] ?? m.action_items, speakers: speakers ?? m.speakers,
+  })));
+  const sent = await catchCalls(page, 'PATCH', '/sessions/*/item-status', { follow_ups: {}, decisions: {} });
+  await open(page);
+  await goTo(page, 'Follow-Ups');
+  return sent;
+}
+
+// The way to each part of the lists of things to do.
+const narrow = async (page, label, option) => {
+  await mainPart(page).locator('button[aria-haspopup=listbox]').and(page.getByRole('button', { name: new RegExp(`^${label}`) })).click();
+  await page.getByRole('option', { name: option }).first().click();
+};
+const showStatus = (page, name) => narrow(page, 'Status', name);
+const showOwner = (page, name) => narrow(page, 'Owner', name);
+const inPanel = (page) => page.locator('.panel-body');
+const panelStatus = async (page, name) => {
+  await inPanel(page).getByRole('button', { name: /^Status/ }).click();
+  await page.getByRole('option', { name }).first().click();
+};
+async function tick(page, name) {
+  await mainPart(page).getByRole('link', { name }).or(mainPart(page).getByRole('button', { name, exact: true })).first().click();
+  await panelStatus(page, 'Done');
+}
+async function toMeeting(page, name) {
+  await mainPart(page).getByText(name, { exact: true }).first().click();
+  await page.getByRole('button', { name: 'Open meeting' }).click();
+}
+
 /** A machine with sound devices and a calendar, which this one is not. */
 async function setUpRecord(page, { meetings = [invite()], probe = { ok: true } } = {}) {
   await changeReply(page, '/audio/devices*', () => ({
@@ -1123,6 +1203,166 @@ const CHECKS = {
     assert(hit, 'the notes cover the Stop button');
   },
 
+  async 'follow-ups: what is open shows, and is ticked off'(page) {
+    const sent = await openFollowUps(page, {
+      demo0000: '- [ ] **Jane Doe**: Send the export (due: Friday)\n- [x] **John Roe**: Confirm the numbers', demo0001: '',
+    });
+    await visible(mainPart(page), /^Send the export$/);
+    assert(!(await mainPart(page).getByText('Confirm the numbers').filter({ visible: true }).count()), 'what is done shows as open');
+    await visible(page, /1 open|\(1\)|\(1\/2\)/);
+    await tick(page, 'Send the export');
+    await mainPart(page).getByRole('row', { name: /Send the export/ }).waitFor({ state: 'hidden' });
+    const hash = createHash('sha1').update('jane doe|send the export').digest('hex');
+    same(sent, [{ type: 'follow_up', item_hash: hash, done: true }], 'sent');
+    await showStatus(page, 'Done');
+    await visible(mainPart(page), /^Confirm the numbers$/);
+    await visible(mainPart(page), /^Send the export$/);
+  },
+
+  async 'follow-ups: one with two owners is found under each'(page) {
+    await openFollowUps(page, { demo0000: '- [ ] **Richard Poe / Jane Doe**: Book the review\n- [ ] **John Roe**: Confirm the numbers', demo0001: '' });
+    await showOwner(page, /Jane Doe/);
+    await visible(mainPart(page), /^Book the review$/);
+    await mainPart(page).getByText('Confirm the numbers').first().waitFor({ state: 'hidden' });
+  },
+
+  async 'follow-ups: a speaker given a name later owns what the tag owned'(page) {
+    await openFollowUps(page, { demo0000: '- [ ] **SPEAKER_03**: Book the review', demo0001: '' }, { SPEAKER_03: 'Jane Noh' });
+    await visible(mainPart(page), 'Jane Noh');
+  },
+
+  async 'follow-ups: names of one person are put together'(page) {
+    let groups = [{ group_id: 'g1', suggested_canonical: 'Jane Doe', members: [
+      { key: 'jane doe', display: 'Jane Doe', count: 5 }, { key: 'jane d', display: 'Jane D', count: 1 }, { key: 'janet doe', display: 'Janet Doe', count: 1 }] }];
+    await changeReply(page, '/owners/suggestions', () => ({ groups }));
+    await changeReply(page, '/owners/aliases', () => ({ aliases: [{ id: 'a1', canonical: 'Sam', members: ['sam poe', 'samuel'] }] }));
+    const merged = await catchCalls(page, 'POST', '/owners/aliases', { id: 'a2', canonical: 'Jane', members: [] });
+    const changed = await catchCalls(page, 'PATCH', '/owners/aliases/a1', {});
+    const rejected = await catchCalls(page, 'POST', '/owners/suggestions/reject', { ok: true });
+    await openFollowUps(page);
+    await page.getByRole('button', { name: /Manage owners|Group names/ }).click();
+    const dialog = page.getByRole('dialog').last();
+    await visible(dialog, /Janet Doe/);
+    await dialog.getByText(/^Janet Doe/).first().click();
+    await dialog.getByRole('button', { name: /^Merge$/ }).click();
+    await visible(page, /Merged into|now one person/);
+    same(merged, [{ canonical: 'Jane Doe', members: ['jane doe', 'jane d'] }], 'merged');
+    await dialog.getByRole('button', { name: /split .*(out|off)|remove samuel/i }).last().click();
+    for (let i = 0; i < 40 && !changed.length; i++) await page.waitForTimeout(100);
+    same(changed, [{ remove_members: ['samuel'] }], 'split off');
+    await dialog.getByRole('button', { name: /not the same person/i }).click();
+    for (let i = 0; i < 40 && rejected.length < 2; i++) await page.waitForTimeout(100);
+    same(rejected, [{ a: 'jane doe', b: 'jane d' }, { a: 'jane doe', b: 'janet doe' }], 'turned down');
+    groups = [];
+  },
+
+  async 'follow-ups: names are put together by hand, and a group renamed'(page) {
+    let aliases = [{ id: 'a1', canonical: 'Sam', members: ['sam poe', 'samuel'] }];
+    await changeReply(page, '/owners/aliases', () => ({ aliases }));
+    await openFollowUps(page, {
+      demo0000: '- [ ] **J. Doe**: Book the review\n- [ ] **Jane Doe**: Send the export\n- [ ] **Jane Doe**: Call them\n- [ ] **Samuel**: Wait', demo0001: '',
+    });
+    const made = await catchCalls(page, 'POST', '/owners/aliases', { id: 'a2' });
+    const changed = await catchCalls(page, 'PATCH', '/owners/aliases/a1', {});
+    await page.getByRole('button', { name: 'Manage owners' }).click();
+    const dialog = page.getByRole('dialog').last();
+    await dialog.getByRole('textbox', { name: 'Shown as' }).fill('Samuel Poe');
+    await dialog.getByRole('button', { name: 'Rename Sam' }).click();
+    for (let i = 0; i < 40 && !changed.length; i++) await page.waitForTimeout(100);
+    same(changed, [{ canonical: 'Samuel Poe' }], 'renamed');
+    await dialog.getByRole('button', { name: /^Names/ }).click();
+    assert(!(await page.getByRole('option', { name: /samuel/i }).count()), 'one of a group is offered');
+    await page.getByRole('option', { name: /J\. Doe/ }).click();
+    await page.getByRole('option', { name: /Jane Doe/ }).click();
+    await page.keyboard.press('Escape');
+    aliases = [...aliases, { id: 'a2', canonical: 'Jane Doe', members: ['jane doe', 'j. doe'] }];
+    await dialog.getByRole('button', { name: 'Merge these' }).click();
+    await visible(page, /Merged into "Jane Doe"/);
+    same(made, [{ canonical: 'Jane Doe', members: ['jane doe', 'j. doe'] }], 'made');
+    await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+    await showOwner(page, /Jane Doe/);
+    await visible(mainPart(page), 'Book the review');
+    await visible(mainPart(page), 'Call them');
+    await mainPart(page).getByText('Wait', { exact: true }).waitFor({ state: 'hidden' });
+  },
+
+  async 'follow-ups: one that is not saved is open again, and says so'(page) {
+    await openFollowUps(page, { demo0000: '- [ ] **Jane Doe**: Send the export', demo0001: '' });
+    await failCalls(page, '**/item-status');
+    await tick(page, 'Send the export');
+    await visible(page, /It was not saved/);
+    await mainPart(page).getByRole('row', { name: /Send the export/ }).waitFor({ state: 'visible' });
+  },
+
+  async 'follow-ups: one leads to the actions of its meeting'(page) {
+    await openFollowUps(page, { demo0000: '- [ ] **Jane Doe**: Send the export', demo0001: '' });
+    await toMeeting(page, 'Send the export', /^Acme design workshop$/);
+    await page.getByRole('tab', { name: 'Actions', selected: true }).waitFor({ state: 'visible' });
+  },
+
+  async 'commitments: what is still awaited shows, with what was said'(page) {
+    await openCommitments(page, PROMISES);
+    await visible(mainPart(page), /Send the call volumes/);
+    await visible(mainPart(page), /overdue/i);
+    assert(!(await mainPart(page).getByText(/holiday calendar/).count()), 'a delivered one shows');
+    await mainPart(page).getByText(/Send the call volumes/).first().click();
+    await visible(page, /We will get you the call volumes/);
+    await page.getByRole('button', { name: 'Open meeting' }).click();
+    await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
+  },
+
+  async 'commitments: one is delivered, and can be taken back'(page) {
+    const sent = await openCommitments(page, PROMISES);
+    await mainPart(page).getByText(/Send the call volumes/).first().click();
+    await panelStatus(page, 'Delivered');
+    await visible(mainPart(page), /Send the revised diagram/);
+    await showStatus(page, 'Delivered');
+    await mainPart(page).getByText(/holiday calendar/).first().click();
+    await panelStatus(page, 'Awaiting');
+    for (let i = 0; i < 40 && sent.length < 2; i++) await page.waitForTimeout(100);
+    same(sent, [['c1', 'delivered'], ['c3', 'awaiting']], 'sent');
+  },
+
+  async 'commitments: one that is not saved stays as it was, and says so'(page) {
+    await openCommitments(page, PROMISES);
+    await failCalls(page, '/commitments/c1');
+    await mainPart(page).getByText(/Send the call volumes/).first().click();
+    await panelStatus(page, 'Delivered');
+    await visible(page, /The status was not saved/);
+    await mainPart(page).getByRole('row', { name: /Send the call volumes/ }).waitFor({ state: 'visible' });
+  },
+
+  async 'commitments: the day it is due is the day that was said'(page) {
+    await openCommitments(page, PROMISES);
+    await visible(mainPart(page), '10/5/2026');
+  },
+
+  async 'commitments: only the customer, only one client'(page) {
+    await openCommitments(page, PROMISES);
+    await visible(mainPart(page), /Send the revised diagram/);
+    await narrow(page, 'Side', /^Customer/);
+    await mainPart(page).getByText(/Send the revised diagram/).first().waitFor({ state: 'hidden' });
+    await narrow(page, 'Side', /^Internal/);
+    await visible(mainPart(page), /Send the revised diagram/);
+    await narrow(page, 'Client', 'Globex');
+    await visible(mainPart(page), /Send the revised diagram/);
+  },
+
+  async 'commitments: with none yet it says where they come from'(page) {
+    await openCommitments(page, []);
+    await visible(mainPart(page), /No commitments yet/);
+  },
+
+  async 'commitments: a list that cannot be read says so'(page) {
+    await page.route(`${API}/commitments**`, (route) => route.fulfill({
+      status: 500, json: { detail: 'the folder is not there' },
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }));
+    await open(page);
+    await goTo(page, 'Commitments');
+    await visible(page, /the folder is not there/);
+  },
+
   async 'clients: two spellings are one client, and one without meetings is there too'(page) {
     await changeReply(page, '/sessions', (all) => all.map((m, i) =>
       (m.client === 'Acme' ? { ...m, client: i ? 'ACME ' : 'Acme' } : m)));
@@ -2023,7 +2263,10 @@ const CHECKS = {
 const EXPECTED = [/net::ERR_FAILED/, /Failed to load resource/];
 
 async function run(browser, name, check) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+  // Behind London, where a day read as a moment is the day before.
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 860 }, locale: 'en-US', timezoneId: 'America/Denver',
+  });
   const errors = [];
   try {
     await serveApp(context);
