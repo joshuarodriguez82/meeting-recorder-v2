@@ -88,14 +88,14 @@ function where(s: Screen): string {
 }
 
 /** Asked when there is more than one display. */
-export function ScreenChoice({ choice, capture, dismissChoice }: Pick<
-  Screenshots, "choice" | "capture" | "dismissChoice">) {
+export function ScreenChoice({ choice, choose, dismissChoice }: Pick<
+  Screenshots, "choice" | "choose" | "dismissChoice">) {
   return (
     <Modal visible={!!choice} onDismiss={dismissChoice} header="Which display?">
       <SpaceBetween size="s">
         <Box>The picture is added to this meeting, and the AI sees it when it writes the summary.</Box>
         {choice?.screens.map((s, i) => (
-          <Button key={i} fullWidth onClick={() => void capture(choice.dir, s)}>
+          <Button key={i} fullWidth onClick={() => choose(s)}>
             Display {i + 1}{s.name ? ` (${s.name})` : ""}: {Math.round(s.width)} × {Math.round(s.height)}, {where(s)}
           </Button>
         ))}

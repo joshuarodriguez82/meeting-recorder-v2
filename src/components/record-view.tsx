@@ -127,9 +127,9 @@ export function RecordView({
 
   // One request at a time: a second click got an error for a recording
   // that was fine.
-  const [starting, setStarting] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const start = async () => {
-    setStarting(true);
+    setSwitching(true);
     form.starting();
     const { details, invite: from } = form;
     try {
@@ -159,12 +159,17 @@ export function RecordView({
       form.notStarted();
       toast.error(`The recording did not start: ${message(e)}`);
     } finally {
-      setStarting(false);
+      setSwitching(false);
     }
   };
   const stop = async () => {
-    await form.flush();
-    await onStop();
+    setSwitching(true);
+    try {
+      await form.flush();
+      await onStop();
+    } finally {
+      setSwitching(false);
+    }
   };
 
   const use = (m: Meeting) => {
@@ -178,7 +183,7 @@ export function RecordView({
   };
 
   const fields = <DetailsFields form={form} clients={clients} projectsByClient={projectsByClient} />;
-  const live = useMemo(() => transcript.enabled !== false && (
+  const live = useMemo(() => transcript.enabled && (
     <TranscriptPanel segments={transcript.segments} connected={transcript.connected} />
   ), [transcript]);
 
@@ -202,7 +207,7 @@ export function RecordView({
                 {screenshots.shots.length ? `Screenshot (${screenshots.shots.length})` : "Screenshot"}
               </Button>
               <Button loading={recap.busy} onClick={() => void recap.make()}>Recap</Button>
-              <Button variant="primary" loading={stopping} onClick={() => void stop()}>Stop</Button>
+              <Button variant="primary" loading={stopping || switching} onClick={() => void stop()}>Stop</Button>
             </SpaceBetween>
           )}
         >
@@ -216,9 +221,12 @@ export function RecordView({
         {recording ? (
           <SpaceBetween size="l">
             {status?.capture_warning && (
-              <Alert type="error" header={captureWarningTitle(status.capture_warning_code)}>
-                {status.capture_warning}
-              </Alert>
+              // Read out at once: Cloudscape's own is not.
+              <div role="alert">
+                <Alert type="error" header={captureWarningTitle(status.capture_warning_code)}>
+                  {status.capture_warning}
+                </Alert>
+              </div>
             )}
             {(status?.warnings ?? []).map((w) => (
               <Alert key={w.code} type="warning">{w.message}</Alert>
@@ -261,7 +269,7 @@ export function RecordView({
                 <Header
                   variant="h2"
                   actions={(
-                    <Button variant="primary" iconName="microphone" loading={starting} onClick={() => void start()}>
+                    <Button variant="primary" iconName="microphone" loading={switching} onClick={() => void start()}>
                       Start recording
                     </Button>
                   )}
@@ -318,13 +326,15 @@ export function RecordView({
           }}
         />
       )}
-      <CallNotes
-        open={notes}
-        onClose={() => setNotes(null)}
-        recording={recording}
-        elapsedS={elapsed}
-        sessionId={form.activeId}
-      />
+      {recording && form.activeId && (
+        <CallNotes
+          key={form.activeId}
+          sessionId={form.activeId}
+          open={notes}
+          onClose={() => setNotes(null)}
+          elapsedS={elapsed}
+        />
+      )}
       <ScreenChoice {...screenshots} />
     </ContentLayout>
   );

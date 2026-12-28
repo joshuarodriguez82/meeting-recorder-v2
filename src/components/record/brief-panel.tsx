@@ -73,6 +73,7 @@ export function BriefPanel({ asked, sessions, recording, onClose, onOpenSession,
       if (mine === turn.current) setBusy(false);
     }
   };
+  const again = (extra: string) => { setBusy(true); void write(extra); };
   const first = useRef(write);
   useEffect(() => {
     const turns = turn;
@@ -104,19 +105,19 @@ export function BriefPanel({ asked, sessions, recording, onClose, onOpenSession,
         </Box>
         {busy && <Status type="loading">Reading past meetings and writing the brief</Status>}
         {error && !busy && <Status type="error">The brief was not written: {error}</Status>}
+        <SpaceBetween direction="horizontal" size="xs">
+          <Button
+            disabled={recording}
+            disabledReason="A recording is in progress"
+            onClick={() => onUse(meeting, scope.client, scope.project)}
+          >
+            Use for recording
+          </Button>
+          {error && !busy && <Button iconName="refresh" onClick={() => again(context)}>Try again</Button>}
+          {brief && !busy && !error && <CopyButton text={brief.markdown} />}
+        </SpaceBetween>
         {brief && !busy && !error && (
           <>
-            <SpaceBetween direction="horizontal" size="xs">
-              <Button
-                variant="primary"
-                disabled={recording}
-                disabledReason="A recording is in progress"
-                onClick={() => onUse(meeting, scope.client, scope.project)}
-              >
-                Use for recording
-              </Button>
-              <CopyButton text={brief.markdown} />
-            </SpaceBetween>
             <Prose markdown={brief.markdown} inline={inline} />
             <Box variant="small" display="block">
               From {counted(known.size, ["past meeting", "past meetings"])}
@@ -153,7 +154,7 @@ export function BriefPanel({ asked, sessions, recording, onClose, onOpenSession,
             />
             <Button
               disabled={busy || !context.trim()}
-              onClick={() => { setBusy(true); void write(context); }}
+              onClick={() => again(context)}
             >
               Write it again
             </Button>

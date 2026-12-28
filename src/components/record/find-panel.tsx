@@ -108,9 +108,11 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
             placeholder={PLACE[where].placeholder}
             clearAriaLabel="Clear"
           />
+          {/* Two buttons and not one that changes: that one would still
+              send the form with the click that stopped it. */}
           {streaming
-            ? <Button formAction="none" onClick={stop}>Stop</Button>
-            : <Button formAction="submit" disabled={!query.trim()}>{where === "find" ? "Find" : "Ask"}</Button>}
+            ? <Button key="stop" formAction="none" onClick={stop}>Stop</Button>
+            : <Button key="ask" formAction="submit" disabled={!query.trim()}>{where === "find" ? "Find" : "Ask"}</Button>}
         </form>
         {where === "find" ? (
           <>

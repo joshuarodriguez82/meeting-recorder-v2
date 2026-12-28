@@ -5,8 +5,9 @@ import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Textarea, { type TextareaProps } from "@cloudscape-design/components/textarea";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { insertStamp } from "@/lib/insert-stamp";
+import { toast } from "@/lib/notify";
 import { Status } from "@/components/common/status";
 import { SidePanel } from "@/components/shell/side-panel";
 
@@ -17,15 +18,17 @@ const SAVE_AFTER_MS = 600;
  * summary and the Co-Pilot read them.
  *
  * They go to the recording in progress and not to its file, because
- * stopping writes the recording over that file.
+ * stopping writes the recording over that file. One of these is for one
+ * recording, and is there for as long as it runs, open or not. The
+ * backend is asked by its id: a recording is over there before this
+ * screen hears of it, and another one can have begun.
  */
-export function CallNotes({ open, onClose, recording, elapsedS, sessionId }: {
+export function CallNotes({ sessionId, open, onClose, elapsedS }: {
+  sessionId: string;
   /** A new object each time they are asked for. */
   open: object | null;
   onClose: () => void;
-  recording: boolean;
   elapsedS: number;
-  sessionId: string | null;
 }) {
   const [text, setText] = useState("");
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -36,8 +39,6 @@ export function CallNotes({ open, onClose, recording, elapsedS, sessionId }: {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const field = useRef<TextareaProps.Ref>(null);
   const box = useRef<HTMLDivElement>(null);
-  const session = useRef(sessionId);
-  useEffect(() => { if (sessionId) session.current = sessionId; }, [sessionId]);
 
   const save = useCallback(async () => {
     const value = pending.current;
@@ -45,20 +46,35 @@ export function CallNotes({ open, onClose, recording, elapsedS, sessionId }: {
     pending.current = null;
     setState("saving");
     try {
-      const { notes } = await api.saveRecordingNotes(value, base.current);
+      const { notes } = await api.saveRecordingNotes(value, base.current, sessionId)
+        .catch(async (e) => {
+          // Over: it goes to the saved meeting.
+          if (!(e instanceof ApiError && e.status === 409)) throw e;
+          await api.patchSession(sessionId, { notes: value });
+          return { notes: value };
+        });
       base.current = notes;
       if (notes !== value && pending.current === null) setText(notes);
       setState("saved");
-    } catch {
+    } catch (e) {
       pending.current ??= value;
       setState("error");
+      throw e;
     }
-  }, []);
+  }, [sessionId]);
+  const trySave = useCallback(() => { save().catch(() => { /* said by "error" */ }); }, [save]);
 
-  const shown = recording && !!open;
+  // What is not saved yet when the recording ends, or this screen closes.
+  useEffect(() => () => {
+    clearTimeout(timer.current);
+    save().catch((e) => toast.error("The last call notes were not saved", {
+      description: e instanceof Error ? e.message : String(e),
+    }));
+  }, [save]);
+
+  const shown = !!open;
   useEffect(() => {
     if (!shown) return;
-    field.current?.focus();
     let live = true;
     api.recordingNotes()
       .then(({ notes }) => {
@@ -70,32 +86,18 @@ export function CallNotes({ open, onClose, recording, elapsedS, sessionId }: {
     return () => {
       live = false;
       clearTimeout(timer.current);
-      void save();
+      trySave();
     };
-  }, [shown, save]);
-
-  // Stopped with something not saved yet: it goes to the saved meeting.
-  useEffect(() => {
-    if (!recording) return;
-    return () => {
-      clearTimeout(timer.current);
-      const value = pending.current;
-      pending.current = null;
-      base.current = "";
-      setText("");
-      setState("idle");
-      if (value !== null && session.current) {
-        api.patchSession(session.current, { notes: value }).catch(() => {});
-      }
-    };
-  }, [recording]);
+  }, [shown, trySave]);
+  // Asked for again while they are open.
+  useEffect(() => { if (open) field.current?.focus(); }, [open]);
 
   const change = (value: string) => {
     setText(value);
     pending.current = value;
     setState("idle");
     clearTimeout(timer.current);
-    timer.current = setTimeout(save, SAVE_AFTER_MS);
+    timer.current = setTimeout(trySave, SAVE_AFTER_MS);
   };
 
   const stamp = () => {
@@ -118,6 +120,7 @@ export function CallNotes({ open, onClose, recording, elapsedS, sessionId }: {
         <div ref={box}>
           <Textarea
             ref={field}
+            autoFocus
             ariaLabel="Call notes"
             rows={18}
             value={text}

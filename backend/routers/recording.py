@@ -849,6 +849,9 @@ class RecordingNotesRequest(BaseModel):
     #: `base` is kept after the user's version instead of being wiped by
     #: their next keystroke.
     base: Optional[str] = None
+    #: The recording they were typed in. The window hears of a stop a
+    #: moment later, and another recording can have begun by then.
+    session_id: Optional[str] = None
 
 
 @routes.get("/recording/notes")
@@ -867,6 +870,8 @@ async def save_recording_notes(req: RecordingNotesRequest):
     if len(req.notes or "") > 200_000:
         raise HTTPException(status_code=400, detail="Notes are too long.")
     session = _active_recording_session()
+    if req.session_id and req.session_id != session.session_id:
+        raise HTTPException(status_code=409, detail="That recording is over.")
     session.notes = merge_recording_notes(session.notes, req.base, req.notes)
     return {"notes": session.notes}
 

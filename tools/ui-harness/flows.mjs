@@ -774,6 +774,121 @@ const CHECKS = {
     await page.getByRole('button', { name: 'Open meeting' }).waitFor({ state: 'visible' });
   },
 
+  async 'record: notes typed as a recording ends go to that meeting and no other'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    let now = 'live0001';
+    await changeReply(page, '/recording/status', (s) =>
+      (now ? recording({ session_id: now })(s) : { ...s, is_recording: false }));
+    const headers = { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' };
+    const sent = [];
+    let over = false;
+    // Over in the backend first. The screen hears of it at its next poll.
+    await page.route(`${API}/recording/notes`, (route) => {
+      if (route.request().method() !== 'PUT') return route.fallback();
+      sent.push(['PUT', route.request().postDataJSON()]);
+      return over ? route.fulfill({ status: 409, headers, json: { detail: 'Not recording' } })
+        : route.fulfill({ status: 200, headers, json: { notes: route.request().postDataJSON().notes } });
+    });
+    await page.route(`${API}/sessions/live0001`, (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      sent.push(['PATCH', route.request().postDataJSON()]);
+      return route.fulfill({ status: 200, headers, json: { ok: true } });
+    });
+    await open(page);
+    await page.getByRole('button', { name: 'Call notes' }).click();
+    over = true;
+    // Typed without a click: opening the notes is enough.
+    await page.waitForTimeout(400);
+    await page.keyboard.type('Legal signs off');
+    await page.waitForTimeout(900);
+    now = null;
+    await page.getByRole('button', { name: 'Start recording' }).waitFor({ state: 'visible' });
+    await page.waitForTimeout(500);
+    const kept = sent.filter(([m, b]) => m === 'PATCH' && b.notes);
+    assert(kept.length === 1 && kept[0][1].notes === 'Legal signs off', JSON.stringify(sent));
+    sent.length = 0;
+    over = false;
+    now = 'live0002';
+    await page.getByRole('button', { name: 'Call notes' }).click();
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(500);
+    assert(!sent.some(([m]) => m === 'PUT'), `the next meeting got ${JSON.stringify(sent)}`);
+  },
+
+  async 'record: stopping an answer stops it and asks nothing again'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    let asked = 0;
+    await page.route(`${API}/qa/**`, (route) => { asked += 1; /* never answers */ });
+    await open(page);
+    await page.getByText('Ask about this call', { exact: true }).click();
+    await page.getByPlaceholder(/what was said/).fill('Who signs off?');
+    await page.keyboard.press('Enter');
+    const form = page.locator('form').filter({ has: page.getByPlaceholder(/what was said/) });
+    await form.getByRole('button', { name: 'Stop' }).click();
+    await form.getByRole('button', { name: 'Ask', exact: true }).waitFor({ state: 'visible' });
+    await page.waitForTimeout(300);
+    assert(asked === 1, `it was asked ${asked} times`);
+  },
+
+  async 'record: a second click on Stop is not a second stop'(page) {
+    await setUpRecord(page);
+    await setUpCall(page);
+    await page.route(`${API}/sessions/live0001`, (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      return undefined; // Slow to save.
+    });
+    const stops = await catchCalls(page, 'POST', '/recording/stop', { session_id: 'live0001' });
+    await open(page);
+    const name = page.getByLabel('Meeting name').first();
+    await page.waitForFunction((el) => el.value === 'Acme design review', await name.elementHandle());
+    await name.fill('Acme sign-off');
+    const stop = page.getByRole('main').getByRole('button', { name: /^Stop/ });
+    await stop.click();
+    await stop.click({ force: true });
+    await page.waitForTimeout(3500);
+    assert(stops.length === 1, `stop was sent ${stops.length} times`);
+  },
+
+  async 'record: a brief that failed can be tried again, and the meeting still used'(page) {
+    await setUpRecord(page);
+    let tries = 0;
+    await page.route(`${API}/prep-brief/from-meeting`, (route) => {
+      tries += 1;
+      return route.fulfill({
+        status: tries === 1 ? 500 : 200,
+        headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+        json: tries === 1 ? { detail: 'The model is busy.' } : {
+          markdown: '## Hot topics', referenced_sessions: [], related_count: 0,
+          identified_client: '', identified_project: '', last_meeting_at: null,
+        },
+      });
+    });
+    await open(page);
+    await page.getByRole('button', { name: 'More for Acme design review' }).click();
+    await page.getByRole('menuitem', { name: 'Write a brief' }).click();
+    await visible(page, /The brief was not written/);
+    await page.getByRole('button', { name: 'Use for recording' }).waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await visible(page, 'Hot topics');
+  },
+
+  async 'record: no live transcript shows for those who have it off'(page) {
+    await setUpRecord(page);
+    await setUpCall(page, { settings: { live_transcription_enabled: false } });
+    let go;
+    const wait = new Promise((done) => { go = done; });
+    await page.route(`${API}/settings`, async (route) => { await wait; return route.fallback(); });
+    await open(page);
+    await visible(page, 'Look something up');
+    await page.waitForTimeout(500);
+    const flashed = await page.getByRole('heading', { name: 'Live transcript' }).count();
+    go();
+    assert(!flashed, 'it was there before Settings answered');
+  },
+
   async 'recording: stop is in reach on every view and stops once'(page) {
     await changeReply(page, '/recording/status', recording());
     const stops = await catchCalls(page, 'POST', '/recording/stop', { session_id: 'live0001' });

@@ -63,7 +63,6 @@ export function useScreenshots(recording: boolean) {
   // The desktop shell takes it: macOS gives the permission to the app,
   // not to the backend it starts.
   const capture = useCallback(async (dir: string, s: Screen | undefined) => {
-    setChoice(null);
     setBusy(true);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -124,7 +123,14 @@ export function useScreenshots(recording: boolean) {
     return () => { live = false; clearInterval(timer); };
   }, [recording, capture]);
 
-  return { busy, shots, folder, choice, take, capture, dismissChoice: () => setChoice(null) };
+  return {
+    busy, shots, folder, choice, take,
+    choose: (s: Screen) => {
+      if (choice) void capture(choice.dir, s);
+      setChoice(null);
+    },
+    dismissChoice: () => setChoice(null),
+  };
 }
 
 export type Screenshots = ReturnType<typeof useScreenshots>;

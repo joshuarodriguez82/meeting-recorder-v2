@@ -216,6 +216,21 @@ def test_notes_need_a_recording(recording):
     assert e.value.status_code == 409
 
 
+def test_notes_for_a_recording_that_is_over_stay_out_of_the_next(recording):
+    """The window hears of a stop a moment later, and by then another
+    recording can have begun."""
+    session, _, _ = recording
+    session.notes = "This call"
+    with pytest.raises(server.HTTPException) as e:
+        asyncio.run(server.save_recording_notes(server.RecordingNotesRequest(
+            notes="The call before", base="", session_id="S-before")))
+    assert e.value.status_code == 409
+    assert session.notes == "This call"
+    saved = asyncio.run(server.save_recording_notes(server.RecordingNotesRequest(
+        notes="This call, too", base="This call", session_id=session.session_id)))
+    assert saved == {"notes": "This call, too"}
+
+
 def test_renaming_during_the_call_survives_stop(recording, monkeypatch):
     """The record screen renames and tags the meeting mid-call through
     PATCH /sessions/{id}, which wrote only the file on disk — and Stop

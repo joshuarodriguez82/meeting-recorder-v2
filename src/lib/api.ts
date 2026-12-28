@@ -1342,10 +1342,11 @@ export const api = {
   // `base` is what the panel last loaded or saved, so a Co-Pilot "Save
   // to my notes" appended meanwhile is kept, not overwritten.
   recordingNotes: () => request<{ notes: string }>("/recording/notes"),
-  saveRecordingNotes: (notes: string, base: string) =>
+  /** 409 when that recording is over, whatever records now. */
+  saveRecordingNotes: (notes: string, base: string, sessionId: string) =>
     request<{ notes: string }>("/recording/notes", {
       method: "PUT",
-      body: JSON.stringify({ notes, base }),
+      body: JSON.stringify({ notes, base, session_id: sessionId }),
     }),
 
   // Co-Pilot mode + meeting-type libraries. Editable persona/modifier
