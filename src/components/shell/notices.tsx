@@ -56,6 +56,8 @@ export function Notices() {
     <div
       ref={layer}
       className="notices"
+      role="region"
+      aria-label="Messages"
       onMouseEnter={toast.pause}
       onMouseLeave={toast.resume}
       onFocus={toast.pause}

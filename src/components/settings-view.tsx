@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import SpaceBetween from "@cloudscape-design/components/space-between";
@@ -17,9 +17,12 @@ import { useLoaded } from "@/lib/use-loaded";
 import { HubConnection } from "@/components/settings/hub-connection";
 import { IntegrationsTab } from "@/components/settings/integrations-tab";
 import { RecordingTab } from "@/components/settings/recording-tab";
+import { isSettingsTab, SETTINGS_TABS, type SettingsTab } from "@/lib/settings-tabs";
 import { SetupTab } from "@/components/settings/setup-tab";
 
 interface Props {
+  /** The tab to open on, from a link. */
+  startTab?: string;
   /** Some settings change the app's own frame, such as the Today page. */
   onSaved?: () => void;
   sessions?: SessionSummary[];
@@ -41,13 +44,13 @@ export function SettingsView(props: Props) {
   );
 }
 
-function Form({ loaded, onSaved, sessions, clients, onOpenSession }: Props & { loaded: Settings }) {
+function Form({ loaded, startTab, onSaved, sessions, clients, onOpenSession }: Props & { loaded: Settings }) {
   const [settings, setSettings] = useState(loaded);
   const [saved, setSaved] = useState(loaded);
   const [saving, setSaving] = useState(false);
   // Goes up with every save. The archive's numbers follow it.
   const [saves, setSaves] = useState(0);
-  const [tab, setTab] = useState("setup");
+  const [tab, setTab] = useState<SettingsTab>(isSettingsTab(startTab) ? startTab : "setup");
   // The hub keeps its own form, since its token goes to the keychain.
   const hubSave = useRef<(() => Promise<string | null>) | null>(null);
   const registerHubSave = useCallback(
@@ -93,37 +96,37 @@ function Form({ loaded, onSaved, sessions, clients, onOpenSession }: Props & { l
   };
 
   const props = { settings, update };
+  const content: Record<SettingsTab, ReactNode> = {
+    setup: <SetupTab {...props} savedAt={saves} />,
+    integrations: (
+      <SpaceBetween size="l">
+        <HubConnection
+          onRegisterSave={registerHubSave}
+          sessions={sessions}
+          clients={clients}
+          onOpenSession={onOpenSession}
+          onSessionsChanged={onSaved}
+        />
+        {tab === "integrations" && <IntegrationsTab {...props} />}
+      </SpaceBetween>
+    ),
+    recording: <RecordingTab {...props} />,
+    data: <DataTab {...props} />,
+    appearance: <AppearanceTab />,
+  };
   return (
     <div className="settings">
       <Tabs
         ariaLabel="Settings"
         activeTabId={tab}
-        onChange={({ detail }) => setTab(detail.activeTabId)}
-        tabs={[
-          { id: "setup", label: "Setup", content: <SetupTab {...props} savedAt={saves} /> },
-          {
-            id: "integrations",
-            label: "Templates & Integrations",
-            // The hub's form stays, so that what was typed is not lost and
-            // Save settings can save it from any tab.
-            contentRenderStrategy: "eager",
-            content: (
-              <SpaceBetween size="l">
-                <HubConnection
-                  onRegisterSave={registerHubSave}
-                  sessions={sessions}
-                  clients={clients}
-                  onOpenSession={onOpenSession}
-                  onSessionsChanged={onSaved}
-                />
-                {tab === "integrations" && <IntegrationsTab {...props} />}
-              </SpaceBetween>
-            ),
-          },
-          { id: "recording", label: "Recording & Co-Pilot", content: <RecordingTab {...props} /> },
-          { id: "data", label: "Data & Diagnostics", content: <DataTab {...props} /> },
-          { id: "appearance", label: "Appearance", content: <AppearanceTab /> },
-        ]}
+        onChange={({ detail }) => setTab(detail.activeTabId as SettingsTab)}
+        tabs={SETTINGS_TABS.map((t) => ({
+          ...t,
+          content: content[t.id],
+          // The hub's form stays, so that what was typed is not lost and
+          // Save settings can save it from any tab.
+          ...(t.id === "integrations" ? { contentRenderStrategy: "eager" as const } : {}),
+        }))}
       />
       {/* Appearance applies as you click, so it has nothing to save. */}
       {(tab !== "appearance" || changed) && (

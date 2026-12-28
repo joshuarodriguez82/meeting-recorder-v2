@@ -27,7 +27,8 @@ import { StartScreen } from "@/components/shell/start-screen";
 import { TopBar } from "@/components/shell/top-bar";
 import { InsightsView } from "@/components/insights-view";
 import { TodayView } from "@/components/today-view";
-import { OnboardingTour, onboardingDismissed } from "@/components/onboarding-tour";
+import { OnboardingTour } from "@/components/onboarding-tour";
+import { tourSeen } from "@/lib/tour";
 import { RecordView } from "@/components/record-view";
 import { SettingsView } from "@/components/settings-view";
 import { SessionsView } from "@/components/sessions-view";
@@ -49,7 +50,7 @@ const NAV_COLLAPSED_KEY = "navCollapsed";
 
 /** Views that draw their own page title, as their screen needs it. */
 const OWN_HEADER = new Set<string>([
-  "clients", "commitments", "decisions", "engagements", "follow-ups", "insights", "knowledge-base",
+  "clients", "commitments", "decisions", "engagements", "follow-ups", "help", "insights", "knowledge-base",
   "prep-brief", "record", "sessions", "today",
 ]);
 
@@ -120,6 +121,7 @@ export default function Home() {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [meetingsLoading, setMeetingsLoading] = useState(false);
 
+  const [settingsTab, setSettingsTab] = useState<string | undefined>(undefined);
   /** Whether the open meeting may go: what was typed there goes too. */
   const mayLeave = async () => !unsaved.current || confirmDialog(
     "This meeting has changes that are not saved. Leave without saving them?",
@@ -128,12 +130,14 @@ export default function Home() {
     if (id === details?.id || await mayLeave()) setDetails({ id, tab });
   };
   const closeDetails = async () => { if (await mayLeave()) setDetails(null); };
-  /** Go to another view from the menu. A meeting's details stay behind. */
-  const navigate = async (id: string) => {
+  /** Go to another view. A meeting's details stay behind. Settings opens
+   *  on its first tab, or on the one that a link names. */
+  const navigate = async (id: string, tab?: string) => {
     if (id !== nav && details) {
       if (!(await mayLeave())) return;
       setDetails(null);
     }
+    setSettingsTab(tab);
     setNav(id);
   };
 
@@ -406,7 +410,7 @@ export default function Home() {
         if (!onboardingCheckedRef.current) {
           onboardingCheckedRef.current = true;
           const noKey = !settings.is_configured;
-          if (noKey && s.length === 0 && !onboardingDismissed()) {
+          if (noKey && s.length === 0 && !tourSeen()) {
             setOnboardingOpen(true);
           }
         }
@@ -687,6 +691,7 @@ export default function Home() {
       {nav === "settings" && (
         <ViewErrorBoundary viewName="Settings">
           <SettingsView
+            startTab={settingsTab}
             onSaved={reloadSessions}
             sessions={sessions}
             clients={existingClients}
@@ -696,7 +701,10 @@ export default function Home() {
       )}
       {nav === "help" && (
         <ViewErrorBoundary viewName="Usage Guide">
-          <UsageGuideView onLaunchSetup={() => setOnboardingOpen(true)} />
+          <UsageGuideView
+            onLaunchSetup={() => setOnboardingOpen(true)}
+            onPage={(id, tab) => void navigate(id, tab)}
+          />
         </ViewErrorBoundary>
       )}
     </>
@@ -789,11 +797,12 @@ export default function Home() {
         )}
       />
 
-      <OnboardingTour
-        open={onboardingOpen}
-        onClose={() => setOnboardingOpen(false)}
-        onNavigate={(id) => { setOnboardingOpen(false); setNav(id); }}
-      />
+      {onboardingOpen && (
+        <OnboardingTour
+          onClose={() => setOnboardingOpen(false)}
+          onPage={(id, tab) => void navigate(id, tab)}
+        />
+      )}
     </I18nProvider>
   );
 }

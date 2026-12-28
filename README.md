@@ -2,7 +2,7 @@
 
 AI-powered meeting recorder — transcribes meetings, identifies speakers, and extracts summaries, action items, requirements, and decisions. Runs natively on **Windows** and **macOS**.
 
-**Native desktop app** built with Tauri + Rust for the shell, Next.js + React + shadcn/ui for the UI, and a Python FastAPI sidecar wrapping all the heavy lifting (Whisper, Pyannote, Claude).
+**Native desktop app** built with Tauri + Rust for the shell, Next.js + React + [Cloudscape](docs/design/README.md) for the UI, and a Python FastAPI sidecar wrapping all the heavy lifting (Whisper, Pyannote, Claude).
 
 ## Download (Windows)
 
@@ -116,7 +116,7 @@ Mac feature parity vs. Windows:
 ┌────────────────────────────────────────────────────────┐
 │   Tauri shell (Rust) — Windows .exe / macOS .app       │
 │  ┌──────────────────────────────────────────────────┐  │
-│  │  Next.js + React + Tailwind + shadcn             │  │
+│  │  Next.js + React + Cloudscape                    │  │
 │  │  ↳ Live transcript panel (SSE, during recording) │  │
 │  │  ↳ Cross-meeting Q&A with citations (SSE)        │  │
 │  └──────────────────────────────────────────────────┘  │
@@ -426,18 +426,20 @@ meeting-recorder-v2/
 │   │   ├── commitments-view.tsx      # Who promised what
 │   │   ├── engagement-view.tsx       # Per-client register + Excel export
 │   │   ├── knowledge-view.tsx        # Search + on-demand cited answers (one tab)
-│   │   ├── knowledge-results.tsx     # Session / document result rows
-│   │   ├── knowledge-answer.tsx      # Streamed answer thread + citations
 │   │   ├── clients-view.tsx          # Per-client dashboard
 │   │   ├── prep-brief-view.tsx       # Meeting prep brief generator
 │   │   ├── settings-view.tsx         # Settings: the tabs and the save button
 │   │   ├── settings/                 # A file per card: AI Context Hub, templates, known speakers…
 │   │   ├── usage-guide-view.tsx      # In-app help
 │   │   ├── calendar-monitor.tsx      # Background meeting notifications
-│   │   └── ui/                       # shadcn/ui primitives
+│   │   ├── onboarding-tour.tsx       # What to set up first
+│   │   ├── shell/                    # Top bar, menu, messages, side panel
+│   │   ├── common/                   # Parts that more than one page uses
+│   │   └── record/, meeting/, …      # A folder per page, for its larger parts
 │   └── lib/
 │       ├── api.ts                    # FastAPI client
-│       └── utils.ts
+│       ├── guide.ts, tour.ts         # The text of the guide and the tour
+│       └── nav.ts                    # The pages and their names
 ├── src-tauri/                        # Rust shell
 │   ├── src/lib.rs                    # Spawns Python sidecar on startup
 │   ├── tauri.conf.json               # App metadata + bundler config

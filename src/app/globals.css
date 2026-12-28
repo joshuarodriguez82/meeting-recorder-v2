@@ -1,177 +1,64 @@
-@import "tailwindcss";
-@import "tw-animate-css";
-@import "shadcn/tailwind.css";
-
-@custom-variant dark (&:is(.dark *));
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: "Open Sans", "Helvetica Neue", Roboto, Arial, sans-serif;
-  --font-mono: var(--font-geist-mono);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
-  --shadow-card: var(--card-shadow);
-  --shadow-card-hover: var(--card-shadow-hover);
-  /* Brand + AI tokens (see :root). `bg-brand`, `text-ai`, `bg-ai-soft`… */
-  --color-brand: var(--brand);
-  --color-brand-foreground: var(--brand-foreground);
-  --color-ai: var(--ai);
-  --color-ai-soft: var(--ai-soft);
-  --color-ai-foreground: var(--ai-foreground);
-}
-
-/* The colours of the screens that have not moved to Cloudscape yet, set
-   to Cloudscape's own so the two sit side by side. This block, Tailwind
-   and components/ui go once the last screen has moved. */
+/* What Cloudscape leaves to the page. Its parts bring their own look;
+   the rest of this file is for the few that are ours. */
 :root {
-  /* Native controls (date pickers, scrollbars) follow this, not our
-     variables. */
+  /* Native controls follow this. */
   color-scheme: light;
-  --brand: #161d26;
-  --brand-foreground: #ffffff;
-  --ai: #7300e5;
-  --ai-soft: rgb(115 0 229 / 0.07);
-  --ai-foreground: #5c00b8;
-  --background: #ffffff;
-  --foreground: #0f141a;
-  --card: #ffffff;
-  --card-foreground: #0f141a;
-  --popover: #ffffff;
-  --popover-foreground: #0f141a;
-  --primary: #006ce0;
-  --primary-foreground: #ffffff;
-  --secondary: #f3f3f7;
-  --secondary-foreground: #0f141a;
-  --muted: #f6f6f9;
-  --muted-foreground: #424650;
-  --accent: #f0fbff;
-  --accent-foreground: #002b66;
-  --destructive: #db0000;
-  --border: #c6c6cd;
-  --input: #8c8c94;
-  --ring: #006ce0;
-  --chart-1: #688ae8;
-  --chart-2: #c33d69;
-  --chart-3: #2ea597;
-  --chart-4: #8456ce;
-  --chart-5: #e07941;
-  --radius: 0.75rem;
-  --card-shadow: none;
-  --card-shadow-hover: none;
-  --glow: 0 108 224;
-  --hero-end: #002b66;
-  --hero-kicker: #75cfff;
+  --text: #0f141a;
+  --text-quiet: #424650;
+  --surface: #ffffff;
+  /* The shade of the page, which Cloudscape has no lasting name for. */
+  --page: #fcfcfd;
+  --track: #f6f6f9;
+  --line: #c6c6cd;
+  --link: #006ce0;
+  --level: #879596;
+  --level-good: #00802f;
+  --level-bad: #db0000;
+  --found: #ffe347;
+  --voice: #424650;
+  --voice-0: #6237a7;
+  --voice-1: #00687a;
+  --voice-2: #0b7a2f;
+  --voice-3: #b0084d;
+  --voice-4: #a82a0c;
+  --voice-5: #7a5c00;
 }
-
 .dark {
   color-scheme: dark;
-  --ai: #bf80ff;
-  --ai-soft: rgb(191 128 255 / 0.12);
-  --ai-foreground: #d3a8ff;
-  --background: #161d26;
-  --foreground: #ebebf0;
-  --card: #161d26;
-  --card-foreground: #ebebf0;
-  --popover: #1b232d;
-  --popover-foreground: #ebebf0;
-  --primary: #42b4ff;
-  --primary-foreground: #0f141a;
-  --secondary: #232b37;
-  --secondary-foreground: #ebebf0;
-  --muted: #1b232d;
-  --muted-foreground: #a4a4ad;
-  --accent: #001129;
-  --accent-foreground: #b8e7ff;
-  --destructive: #ff7a7a;
-  --border: #424650;
-  --input: #656871;
-  --ring: #42b4ff;
+  --text: #ebebf0;
+  --text-quiet: #a4a4ad;
+  --surface: #161d26;
+  --page: #161d26;
+  --track: #1b232d;
+  --line: #424650;
+  --link: #42b4ff;
+  --level: #8c99ad;
+  --level-good: #2bb534;
+  --level-bad: #ff7a7a;
+  --found: #665800;
+  --voice: #c6c6cd;
+  --voice-0: #bf80ff;
+  --voice-1: #4cc8d9;
+  --voice-2: #5cd17a;
+  --voice-3: #ff8fb8;
+  --voice-4: #ff9d57;
+  --voice-5: #e0be42;
 }
 
-/* Status banners written for light mode (bg-amber-50 + text-amber-900
-   and friends) would be pale slabs in dark. Rather than chase each one,
-   dark mode remaps that family to a tinted fill, a light-on-dark text
-   shade and a translucent border — so every banner, including ones
-   added later, reads correctly. Unlayered, so it wins over utilities. */
-.dark :is(.bg-amber-50, .bg-amber-100) { background-color: rgb(245 158 11 / 0.12); }
-.dark :is(.text-amber-700, .text-amber-800, .text-amber-900) { color: #fcd34d; }
-.dark :is(.border-amber-200, .border-amber-300) { border-color: rgb(245 158 11 / 0.35); }
-.dark :is(.bg-red-50, .bg-red-100) { background-color: rgb(239 68 68 / 0.12); }
-.dark :is(.text-red-700, .text-red-800, .text-red-900) { color: #fca5a5; }
-.dark :is(.border-red-200, .border-red-300) { border-color: rgb(239 68 68 / 0.35); }
-.dark :is(.bg-emerald-50, .bg-emerald-100) { background-color: rgb(16 185 129 / 0.12); }
-.dark :is(.text-emerald-700, .text-emerald-800, .text-emerald-900) { color: #6ee7b7; }
-.dark :is(.border-emerald-200, .border-emerald-300) { border-color: rgb(16 185 129 / 0.35); }
-.dark :is(.bg-green-50, .bg-green-100) { background-color: rgb(34 197 94 / 0.12); }
-.dark :is(.text-green-700, .text-green-800, .text-green-900) { color: #86efac; }
-.dark :is(.border-green-200, .border-green-300) { border-color: rgb(34 197 94 / 0.35); }
-.dark :is(.bg-blue-50, .bg-blue-100) { background-color: rgb(59 130 246 / 0.12); }
-.dark :is(.text-blue-700, .text-blue-800, .text-blue-900) { color: #93c5fd; }
-.dark :is(.border-blue-200, .border-blue-300) { border-color: rgb(59 130 246 / 0.35); }
-.dark :is(.bg-orange-50, .bg-orange-100) { background-color: rgb(249 115 22 / 0.12); }
-.dark :is(.text-orange-700, .text-orange-800, .text-orange-900) { color: #fdba74; }
-.dark :is(.border-orange-200, .border-orange-300) { border-color: rgb(249 115 22 / 0.35); }
-.dark :is(.bg-yellow-50, .bg-yellow-100) { background-color: rgb(234 179 8 / 0.12); }
-.dark :is(.text-yellow-700, .text-yellow-800, .text-yellow-900) { color: #fde047; }
-.dark :is(.border-yellow-200, .border-yellow-300) { border-color: rgb(234 179 8 / 0.35); }
-.dark :is(.bg-slate-50, .bg-slate-100) { background-color: rgb(100 116 139 / 0.12); }
-.dark :is(.text-slate-700, .text-slate-800, .text-slate-900) { color: #cbd5e1; }
-.dark :is(.border-slate-200, .border-slate-300) { border-color: rgb(100 116 139 / 0.35); }
-.dark :is(.bg-gray-50, .bg-gray-100) { background-color: rgb(107 114 128 / 0.12); }
-.dark :is(.text-gray-700, .text-gray-800, .text-gray-900) { color: #d1d5db; }
-.dark :is(.border-gray-200, .border-gray-300) { border-color: rgb(107 114 128 / 0.35); }
-.dark .bg-white { background-color: var(--card); }
-
-@layer base {
-  /* Tailwind collapses tables, which takes away the room Cloudscape's
-     have at their sides. */
-  table { border-collapse: separate; border-spacing: 0; }
-  * {
-    @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground font-normal;
-  }
-  html {
-    @apply font-sans;
-  }
-  h1, h2, h3, h4, h5, h6 {
-    @apply font-semibold;
-    letter-spacing: -0.015em;
-    text-wrap: balance;
-  }
-  /* Digits that line up in columns: durations, counts, timestamps. */
-  .tabular-nums, time {
-    font-variant-numeric: tabular-nums;
-  }
+*, ::before, ::after { box-sizing: border-box; }
+body {
+  background: var(--surface);
+  color: var(--text);
+  font-family: "Open Sans", "Helvetica Neue", Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
 }
+:where(p, h2, h3, pre) { margin: 0; }
+code, pre { font-family: Monaco, Menlo, Consolas, "Courier Prime", Courier, monospace; font-size: 12px; }
+img, audio { display: block; max-inline-size: 100%; }
+table { border-spacing: 0; }
+/* Digits that line up in columns. */
+time { font-variant-numeric: tabular-nums; }
 
 /* The app's own frame. */
 #top-bar {
@@ -240,9 +127,11 @@ a:has(> * > .nav-count) {
 .prose-table { overflow-x: auto; }
 .prose-table table { border-collapse: collapse; }
 .prose-table :is(th, td) {
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   padding: 6px 10px;
   text-align: start;
+  /* A short column must not break its words. */
+  overflow-wrap: break-word;
   vertical-align: top;
 }
 .transcript > div {
@@ -260,7 +149,7 @@ a:has(> * > .nav-count) {
   gap: 12px;
   align-items: flex-start;
   padding-block: 12px;
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--line);
 }
 .rows > li > div { flex: 1; min-inline-size: 0; }
 .inline-edit { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -272,8 +161,10 @@ a:has(> * > .nav-count) {
 .thumb {
   display: block;
   inline-size: 100%;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 8px;
+  padding: 0;
+  background: none;
   overflow: hidden;
   cursor: zoom-in;
 }
@@ -293,16 +184,16 @@ a:has(> * > .nav-count) {
   block-size: 8px;
   border-radius: 4px;
   overflow: hidden;
-  background: var(--muted);
+  background: var(--track);
 }
 .meter > [role="meter"] > div {
   block-size: 100%;
   border-radius: 4px;
-  background: light-dark(#879596, #8c99ad);
+  background: var(--level);
   transition: inline-size 200ms ease-out;
 }
-.meter[data-state="flowing"] > [role="meter"] > div { background: light-dark(#00802f, #2bb534); }
-.meter[data-state="dead"] > [role="meter"] > div { background: light-dark(#db0000, #ff7a7a); }
+.meter[data-state="flowing"] > [role="meter"] > div { background: var(--level-good); }
+.meter[data-state="dead"] > [role="meter"] > div { background: var(--level-bad); }
 /* Side by side when there is room for both. */
 .side-by-side {
   display: grid;
@@ -323,15 +214,15 @@ a:has(> * > .nav-count) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 52px;
 }
-.turn time { font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
-.who { font-weight: 700; color: light-dark(#424650, #c6c6cd); }
-.who[data-voice="you"] { color: light-dark(#006ce0, #42b4ff); }
-.who[data-voice="room"], .who[data-voice="4"] { color: light-dark(#a82a0c, #ff9d57); }
-.who[data-voice="0"] { color: light-dark(#6237a7, #bf80ff); }
-.who[data-voice="1"] { color: light-dark(#00687a, #4cc8d9); }
-.who[data-voice="2"] { color: light-dark(#0b7a2f, #5cd17a); }
-.who[data-voice="3"] { color: light-dark(#b0084d, #ff8fb8); }
-.who[data-voice="5"] { color: light-dark(#7a5c00, #e0be42); }
+.turn time { font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; color: var(--text-quiet); }
+.who { font-weight: 700; color: var(--voice); }
+.who[data-voice="you"] { color: var(--link); }
+.who[data-voice="room"], .who[data-voice="4"] { color: var(--voice-4); }
+.who[data-voice="0"] { color: var(--voice-0); }
+.who[data-voice="1"] { color: var(--voice-1); }
+.who[data-voice="2"] { color: var(--voice-2); }
+.who[data-voice="3"] { color: var(--voice-3); }
+.who[data-voice="5"] { color: var(--voice-5); }
 .board { margin: 0; padding: 0; list-style: none; }
 .board > li {
   display: flex;
@@ -339,15 +230,39 @@ a:has(> * > .nav-count) {
   align-items: flex-start;
   justify-content: space-between;
   padding-block: 4px;
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--line);
 }
 .board > li > div:first-child { flex: 1; min-inline-size: 0; padding-block: 4px; }
 .ask-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .found { max-block-size: 320px; overflow-y: auto; }
-.found mark { background: light-dark(#ffe347, #665800); color: inherit; }
+.found mark { background: var(--found); color: inherit; }
 .path { overflow-wrap: anywhere; }
 .no-outline:focus { outline: none; }
-a.path { color: var(--primary); text-decoration: underline; }
+/* Said by a screen reader, not shown. */
+.read-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.guide {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+@media (max-width: 860px) { .guide { grid-template-columns: minmax(0, 1fr); } }
+.guide .prose-text { max-width: 76ch; }
+.prompt { white-space: pre-wrap; max-width: 76ch; }
+.tour-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+a.path { color: var(--link); text-decoration: underline; }
 .row-actions { display: flex; gap: 8px; align-items: center; }
 .pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 .strip { display: flex; gap: 8px; overflow-x: auto; padding-block-end: 4px; }
@@ -357,8 +272,6 @@ a.path { color: var(--primary); text-decoration: underline; }
 /* Settings. The tabs stay in reach under the frame's own bars, whose
    height this is, and so does the button that saves. */
 .settings {
-  /* The page's own shade, which Cloudscape has no name for that lasts. */
-  --page: light-dark(#fcfcfd, #161d26);
   max-inline-size: 960px;
 }
 .settings > div:first-child > div:first-child {
@@ -377,14 +290,14 @@ a.path { color: var(--primary); text-decoration: underline; }
   justify-content: flex-end;
   padding-block: 10px;
   margin-block-start: 20px;
-  border-block-start: 1px solid var(--border);
+  border-block-start: 1px solid var(--line);
   background: var(--page);
 }
 .number-box { max-inline-size: 120px; }
 /* How much of the most, with the number beside it. */
 .time-bar { display: flex; align-items: center; gap: 12px; }
 .time-bar > div { flex: 1; min-inline-size: 60px; }
-.time-bar > div > div { block-size: 12px; border-radius: 2px; background: var(--primary); }
+.time-bar > div > div { block-size: 12px; border-radius: 2px; background: var(--link); }
 .time-bar > span { min-inline-size: 72px; font-variant-numeric: tabular-nums; }
 .kept-lines { white-space: pre-wrap; overflow-wrap: anywhere; }
 .narrow-field { max-inline-size: 320px; }
@@ -402,7 +315,7 @@ a.path { color: var(--primary); text-decoration: underline; }
   margin: 0;
   padding: 12px;
   overflow: auto;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -414,7 +327,7 @@ a.path { color: var(--primary); text-decoration: underline; }
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
-  color: var(--muted-foreground);
+  color: var(--text-quiet);
 }
 
 /* While files are dragged over the window. */
@@ -425,11 +338,11 @@ a.path { color: var(--primary); text-decoration: underline; }
   display: grid;
   place-items: center;
   pointer-events: none;
-  background: color-mix(in srgb, var(--background) 80%, transparent);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
 }
 .drop-here > div {
   padding: 32px 48px;
-  border: 2px dashed var(--primary);
+  border: 2px dashed var(--link);
   border-radius: 16px;
   text-align: center;
 }

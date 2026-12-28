@@ -15,7 +15,7 @@ interface Props {
  * `minutesBefore` of starting, fires BOTH a native Windows Action Center
  * toast (via the browser Notification API — routes through WebView2 to
  * the real Windows toast system so it surfaces even when the app is
- * minimized/behind other windows) AND an in-app sonner toast as a
+ * minimized/behind other windows) AND a message in the app as a
  * fallback inside the current window.
  */
 async function fireNativeNotification(

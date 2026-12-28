@@ -41,7 +41,7 @@ function useModels(id: ProviderId, choice: AiChoice, scope: Scope): Model[] {
 }
 
 const ABOUT: Record<ProviderId, ReactNode> = {
-  anthropic: "The best results. Each meeting costs a few cents.",
+  anthropic: "The best results. A meeting usually costs a cent or less with Haiku.",
   groq: "Free with generous limits, and very fast.",
   gemini: "Free, with a daily limit that is fine for one person.",
   openrouter: "The free models allow about 50 requests a day.",

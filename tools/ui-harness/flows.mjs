@@ -2716,7 +2716,71 @@ const CHECKS = {
       headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
     }));
     await page.goto(`${APP}/`);
-    await page.getByRole('dialog').waitFor({ state: 'visible', timeout: 10000 });
+    const tour = page.getByRole('dialog');
+    await tour.waitFor({ state: 'visible', timeout: 10000 });
+    // A press beside it leaves it open: it would not come by itself again.
+    await page.mouse.click(5, 500);
+    await visible(tour, 'Welcome to Meeting Recorder');
+    await inDialog(page, 'Skip the tour');
+    await tour.waitFor({ state: 'hidden' });
+    await page.reload();
+    await navigation(page).waitFor({ state: 'visible' });
+    await page.waitForTimeout(800);
+    assert(!(await tour.count()), 'the tour is back');
+  },
+
+  async 'tour: goes through its steps, and to the page where one is done'(page) {
+    await open(page);
+    await goTo(page, 'Usage Guide');
+    await page.getByRole('button', { name: 'Show the setup tour' }).click();
+    const tour = page.getByRole('dialog');
+    await visible(tour, 'Step 1 of 7');
+    for (let i = 0; i < 5; i += 1) await inDialog(page, 'Next');
+    await visible(tour, 'Step 6 of 7');
+    await inDialog(page, 'Back');
+    await visible(tour, 'Step 5 of 7');
+    await inDialog(page, 'Next');
+    await inDialog(page, 'Set it up');
+    await tour.waitFor({ state: 'hidden' });
+    await page.getByRole('tab', { name: 'Templates & Integrations', selected: true }).waitFor({ state: 'visible' });
+  },
+
+  async 'guide: a topic is found by its words, and links to another and to Settings'(page) {
+    await open(page);
+    await goTo(page, 'Usage Guide');
+    await page.getByPlaceholder('Find in the guide').fill('noisy accents');
+    await visible(mainPart(page), '1 topic');
+    await mainPart(page).getByRole('link', { name: 'Better or faster transcripts' }).click();
+    const topic = page.getByRole('region', { name: 'Better or faster transcripts' });
+    await visible(topic, /^Turbo$/);
+    await page.getByPlaceholder('Find in the guide').fill('');
+    await mainPart(page).getByRole('link', { name: 'Set up the app' }).click();
+    await page.getByRole('region', { name: 'Set up the app' }).getByRole('link', { name: 'Choose an AI service' }).click();
+    await page.getByRole('region', { name: 'Choose an AI service' }).waitFor({ state: 'visible' });
+    same(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Choose an AI service', 'the focus is on');
+    await mainPart(page).getByRole('link', { name: 'Free up space' }).click();
+    await page.getByRole('region', { name: 'Free up space' }).getByRole('link', { name: 'Settings' }).click();
+    await page.getByRole('tab', { name: 'Data & Diagnostics', selected: true }).waitFor({ state: 'visible' });
+    // From the menu it opens on the first tab, not on the last link's.
+    await goTo(page, 'Record');
+    await goTo(page, 'Settings');
+    await page.getByRole('tab', { name: 'Setup', selected: true }).waitFor({ state: 'visible' });
+  },
+
+  async 'broken page: only that page is replaced, and it can be tried again'(page) {
+    let broken = true;
+    await page.route(`${API}/commitments**`, (route) => route.fulfill({
+      status: 200, json: { commitments: broken ? [null] : [] },
+      headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' },
+    }));
+    await open(page);
+    await goTo(page, 'Commitments');
+    await page.getByRole('alert').filter({ hasText: 'Commitments could not be shown' }).waitFor({ state: 'visible' });
+    broken = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await visible(mainPart(page), /No commitments yet/);
+    await goTo(page, 'Sessions');
+    await visible(mainPart(page), 'Acme design workshop');
   },
 };
 
@@ -2740,7 +2804,8 @@ async function run(browser, name, check) {
     });
     try {
       await check(page);
-      assert(!errors.length, `errors in the page: ${errors.slice(0, 3).join(' | ').slice(0, 400)}`);
+      // React logs what a broken page threw.
+      assert(name.startsWith('broken page:') || !errors.length, `errors in the page: ${errors.slice(0, 3).join(' | ').slice(0, 400)}`);
     } catch (e) {
       if (process.env.SHOTS) {
         await page.screenshot({ path: join(process.env.SHOTS, `${name.replace(/\W+/g, '-')}.png`) });
