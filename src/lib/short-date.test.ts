@@ -6,6 +6,14 @@ it("leaves out this year, and nothing else", () => {
   const plain = (s: string) => s.replace(/\s/g, " ");
   expect(plain(shortDate("2026-12-28T10:00:00", now, "en-US"))).toBe("Dec 28, 10:00 AM");
   expect(plain(shortDate("2025-12-28T10:00:00", now, "en-US"))).toBe("Dec 28, 2025, 10:00 AM");
+  // Safari's engine says "Dec 28 at 10:00 AM" when asked for both at once.
+  const both = Date.prototype.toLocaleString;
+  Date.prototype.toLocaleString = () => "Dec 28 at 10:00 AM";
+  try {
+    expect(plain(shortDate("2026-12-28T10:00:00", now, "en-US"))).toBe("Dec 28, 10:00 AM");
+  } finally {
+    Date.prototype.toLocaleString = both;
+  }
   expect(shortDate("", now)).toBe("-");
   expect(shortDate(null, now)).toBe("-");
 });

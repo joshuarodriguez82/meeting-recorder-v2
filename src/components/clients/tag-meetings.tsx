@@ -6,10 +6,10 @@ import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
 import Modal from "@cloudscape-design/components/modal";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import { api, type SessionSummary } from "@/lib/api";
 import { pluralMeetings } from "@/lib/client-admin";
 import { meetingsOf } from "@/lib/client-roster";
+import type { Column } from "@/lib/fit-columns";
 import { toast } from "@/lib/notify";
 import { shortDate } from "@/lib/short-date";
 import { Alerted } from "@/components/common/alerted";
@@ -43,7 +43,7 @@ function Choose<T extends Row>({
   /** Null while there is no list to show; `children` says why. */
   items: T[] | null;
   start?: string[];
-  columns: TableProps.ColumnDefinition<T>[];
+  columns: Column<T>[];
   empty: string;
   children?: ReactNode;
 }) {
@@ -106,13 +106,13 @@ function Choose<T extends Row>({
   );
 }
 
-const NAME: TableProps.ColumnDefinition<Row> = {
+const NAME: Column<Row> = {
   id: "name", header: "Meeting", isRowHeader: true, sortingField: "name", minWidth: 220, cell: (m) => m.name,
 };
-const DATE: TableProps.ColumnDefinition<Row> = {
-  id: "date", header: "Date", sortingField: "date", minWidth: 150, cell: (m) => shortDate(m.date),
+const DATE: Column<Row> = {
+  id: "date", header: "Date", sortingField: "date", minWidth: 165, cell: (m) => shortDate(m.date),
 };
-const now = (header: string): TableProps.ColumnDefinition<Row> => ({
+const now = (header: string): Column<Row> => ({
   id: "now", header, sortingField: "now", cell: (m) => m.now || "-",
 });
 const WITH_CLIENT = [NAME, DATE, now("Client now")];
@@ -159,7 +159,7 @@ interface Suggestion extends Row {
   reason: string;
 }
 
-const SUGGESTED: TableProps.ColumnDefinition<Suggestion>[] = [
+const SUGGESTED: Column<Suggestion>[] = [
   {
     ...NAME,
     cell: (m) => (
@@ -168,8 +168,8 @@ const SUGGESTED: TableProps.ColumnDefinition<Suggestion>[] = [
         <Box variant="small" display="block">{m.reason}</Box>
       </>
     ),
-  } as TableProps.ColumnDefinition<Suggestion>,
-  DATE as TableProps.ColumnDefinition<Suggestion>,
+  } as Column<Suggestion>,
+  DATE as Column<Suggestion>,
   {
     id: "confidence", header: "Match", sortingField: "confidence", width: 110,
     cell: (m) => (

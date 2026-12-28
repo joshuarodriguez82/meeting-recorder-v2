@@ -16,25 +16,11 @@
 //   node tools/ui-harness/flows.mjs recording  # those whose name matches
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, extname, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { API, APP, ROOT, browse, changeReply, goTo, navigation, open, serveApp } from './served.mjs';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const OUT = join(ROOT, 'out');
-const APP = 'http://tauri.localhost';
-const API = 'http://127.0.0.1:17645';
-const CSP = JSON.parse(readFileSync(join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
-  .app.security.csp;
-const TYPES = {
-  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
-  '.woff2': 'font/woff2', '.woff': 'font/woff', '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon', '.png': 'image/png', '.json': 'application/json',
-  '.txt': 'text/plain',
-};
-
-export const VIEWS = [
+const VIEWS = [
   'Record', 'Sessions', 'Follow-Ups', 'Commitments', 'Decisions',
   'Knowledge Base', 'Clients', 'Engagements', 'Insights', 'Prep Brief',
   'Settings', 'Usage Guide',
@@ -43,35 +29,9 @@ export const VIEWS = [
 // Where the title differs from the menu's word for it.
 const TITLES = { 'Follow-Ups': 'follow[- ]ups', 'Usage Guide': 'usage guide|help' };
 
-async function serveApp(context) {
-  await context.route(`${APP}/**`, (route) => {
-    const path = decodeURIComponent(new URL(route.request().url()).pathname);
-    let file = normalize(join(OUT, path));
-    if (!file.startsWith(OUT)) return route.fulfill({ status: 403 });
-    if (existsSync(file) && statSync(file).isDirectory()) file = join(file, 'index.html');
-    if (!existsSync(file)) return route.fulfill({ status: 404 });
-    const body = readFileSync(file);
-    const headers = { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' };
-    if (extname(file) === '.html') {
-      // Tauri adds a hash for each inline script it finds at build time.
-      const hashes = [...body.toString().matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
-        .map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
-      headers['content-security-policy'] =
-        CSP.replace("script-src 'self'", `script-src 'self' ${hashes.join(' ')}`);
-    }
-    return route.fulfill({ status: 200, headers, body });
-  });
-}
-
-/** The real reply to `path`, with some fields changed. */
-async function changeReply(page, path, change) {
-  await page.route(`${API}${path}`, async (route) => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    const reply = await route.fetch();
-    const json = await reply.json();
-    return route.fulfill({ response: reply, json: change(json) });
-  });
-}
+const seen = (scope, text) => scope.getByText(text).filter({ visible: true }).first();
+const visible = (scope, text, timeout = 8000) =>
+  seen(scope, text).waitFor({ state: 'visible', timeout });
 
 /** Answer `path` without reaching the backend, and count the calls. */
 async function catchCalls(page, method, path, json = {}) {
@@ -91,19 +51,6 @@ const recording = (over = {}) => (status) => ({
   ...status, is_recording: true, session_id: 'live0001',
   started_at: new Date(Date.now() - 65_000).toISOString(), ...over,
 });
-
-const seen = (scope, text) => scope.getByText(text).filter({ visible: true }).first();
-const visible = (scope, text, timeout = 8000) =>
-  seen(scope, text).waitFor({ state: 'visible', timeout });
-
-const navigation = (page) => page.locator('nav, aside').filter({ hasText: 'Usage Guide' }).first();
-
-async function open(page) {
-  await page.goto(`${APP}/`);
-  await navigation(page).getByText('Sessions', { exact: true }).first()
-    .waitFor({ state: 'visible', timeout: 15000 });
-}
-const goTo = (page, view) => navigation(page).getByText(view, { exact: true }).first().click();
 
 async function openMeeting(page, name) {
   await open(page);
@@ -762,19 +709,48 @@ const CHECKS = {
   },
 
   async 'sessions: a meeting with a problem says so, and can be found'(page) {
+    const ONE_SIDED = 'Other participants were not recorded — system audio never started. Only your '
+      + 'microphone was captured, so the transcript, summary and action items cover your side of the conversation only.';
     await changeReply(page, '/sessions', (all) => all.map((s) => ({
       ...s,
       ...(s.display_name === 'Hooli executive readout'
-        ? { capture_warning: 'Only your microphone was captured.' } : {}),
+        ? { capture_warning: ONE_SIDED } : {}),
+      // Measured, and of no consequence.
+      ...(s.display_name === 'Acme design workshop'
+        ? { sync_warning: 'Sync integrity: mic and system-audio tracks drifted ~2s apart.' } : {}),
       ...(s.display_name === 'Initech discovery call' ? { has_summary: false } : {}),
     })));
     await open(page);
     await goTo(page, 'Sessions');
-    await visible(page, 'Only your microphone was captured.');
+    await visible(page, 'Other people not recorded');
     await visible(page, 'No summary');
+    assert(!await page.getByText(/Only your microphone|drifted/).count(), 'the whole warning is in the list');
     await page.getByRole('button', { name: /every meeting/i }).click();
     await page.getByRole('option', { name: 'With a problem' }).click();
     await visible(page, '(2/64)');
+    await changeReply(page, '/sessions/*/full', (m) => ({ ...m, capture_warning: ONE_SIDED }));
+    await page.getByRole('link', { name: 'Hooli executive readout' }).first().click();
+    await visible(page, ONE_SIDED);
+  },
+
+  async 'tables: what there is no room for stands under the name'(page) {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await open(page);
+    await goTo(page, 'Sessions');
+    const row = page.locator('tbody tr').filter({ hasText: 'Acme design workshop' }).first();
+    await row.getByRole('button', { name: /^Actions for/ }).waitFor({ state: 'visible' });
+    assert(!await page.getByRole('columnheader', { name: 'Client' }).count(), 'the client has a column still');
+    assert(/Acme/.test((await row.getByRole('rowheader').innerText()).replace('Acme design workshop', '')), 'the client is nowhere');
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.getByRole('columnheader', { name: 'Client' }).first().waitFor({ state: 'visible' });
+  },
+
+  async 'sessions: a meeting in two folders is no lost one'(page) {
+    await changeReply(page, '/sessions/diagnostics', (d) => ({ ...d, total: d.total + 10, copies: 10 }));
+    await open(page);
+    await goTo(page, 'Sessions');
+    await visible(page, /74 files in 1 folder, 64 shown, 10 are copies/);
+    assert(!await page.getByRole('button', { name: 'Copy details' }).count(), 'copies raise an alarm');
   },
 
   async 'sessions: the folders are explained when the list is short'(page) {
@@ -2825,12 +2801,7 @@ async function run(browser, name, check) {
 
 const wanted = process.argv[2] ?? '';
 const names = Object.keys(CHECKS).filter((n) => n.includes(wanted));
-const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? '/opt/pw-browsers/chromium',
-  // Chromium asks before a page may call 127.0.0.1. The page here is the
-  // app itself, and the shell's webview does not ask.
-  args: ['--disable-features=LocalNetworkAccessChecks'],
-});
+const browser = await browse();
 let failed = 0;
 const queue = [...names];
 await Promise.all(Array.from({ length: 4 }, async () => {

@@ -18,6 +18,13 @@ describe("the check of the meeting folders", () => {
     expect(r.summary).toBe("3 files in 2 folders, 3 shown");
   });
 
+  it("is quiet about a meeting that is in two folders", () => {
+    const r = folderReport({ ...fine, total: 5, copies: 2 });
+    expect(r.alert).toBeNull();
+    expect(r.summary).toBe("5 files in 2 folders, 3 shown, 2 are copies");
+    expect(folderReport({ ...fine, total: 6, copies: 2 }).alert).toBe("warning");
+  });
+
   it("speaks up when a file is not shown, skipped, or out of reach", () => {
     expect(folderReport({ ...fine, visible_in_app: 1 }).alert).toBe("warning");
     const skipped = folderReport({

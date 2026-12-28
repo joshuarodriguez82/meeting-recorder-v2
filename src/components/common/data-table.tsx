@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { useCollection } from "@cloudscape-design/collection-hooks";
 import Box from "@cloudscape-design/components/box";
 import Button from "@cloudscape-design/components/button";
@@ -8,8 +8,9 @@ import CollectionPreferences from "@cloudscape-design/components/collection-pref
 import Header from "@cloudscape-design/components/header";
 import Pagination from "@cloudscape-design/components/pagination";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import Table, { type TableProps } from "@cloudscape-design/components/table";
+import Table from "@cloudscape-design/components/table";
 import TextFilter from "@cloudscape-design/components/text-filter";
+import { fitColumns, roomFor, type Column } from "@/lib/fit-columns";
 import { counted, loadPageSize, PAGE_SIZES, savePageSize } from "@/lib/table-prefs";
 
 export interface DataTableProps<T> {
@@ -23,7 +24,7 @@ export interface DataTableProps<T> {
   items: T[];
   total?: number;
   rowId: (item: T) => string;
-  columns: TableProps.ColumnDefinition<T>[];
+  columns: Column<T>[];
   defaultSort?: { columnId: string; descending?: boolean };
   /** Everything the find box looks through for a row. Without it there
    *  is no find box. */
@@ -54,6 +55,46 @@ export interface DataTableProps<T> {
   embedded?: boolean;
   /** Rows can be chosen, on every page. */
   selection?: { ids: ReadonlySet<string>; onChange: (ids: Set<string>) => void; nameOf: (item: T) => string };
+}
+
+/** What of the width is the frame's and the check boxes'. */
+const FRAME = 44;
+const CHOOSE = 56;
+
+/** How wide it is, known before it is first painted. */
+function useWidth() {
+  const [width, setWidth] = useState<number | null>(null);
+  const ref = useCallback((box: HTMLDivElement | null) => {
+    if (!box) return;
+    let frame = 0;
+    const measure = () => setWidth(box.clientWidth);
+    measure();
+    // Drawn anew within the observer's own turn, it would observe again.
+    const seen = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    seen.observe(box);
+    return () => { cancelAnimationFrame(frame); seen.disconnect(); };
+  }, []);
+  return [ref, width] as const;
+}
+
+/** The cells there was no room for, in one line. */
+function Moved<T>({ columns, item }: { columns: Column<T>[]; item: T }) {
+  const said = columns.map((c) => {
+    if (c.brief) return [c.id, c.brief(item)] as const;
+    const value = c.cell(item);
+    // A number alone says nothing.
+    return [c.id, typeof value === "number" ? `${value} ${String(c.header).toLowerCase()}` : value] as const;
+  }).filter(([, value]) => value && value !== "-");
+  return said.length > 0 && (
+    <Box variant="small" display="block">
+      <span className="moved">
+        {said.map(([key, value], i) => <Fragment key={key}>{i > 0 && " · "}{value}</Fragment>)}
+      </span>
+    </Box>
+  );
 }
 
 /**
@@ -93,100 +134,114 @@ export function DataTable<T>({
   // With no rows at all it is not the filters that hide them.
   const narrowed = total > 0 && (searching || !!filterKey);
   const shown = searching ? filteredItemsCount : items.length;
+  const [ref, width] = useWidth();
+  const { shown: fitting, moved } = fitColumns(columns, width === null ? null
+    : width - (embedded || !section ? 0 : FRAME) - (selection ? CHOOSE : 0));
   const plain = plainWhenShort && !narrowed && total <= PAGE_SIZES[0];
 
   return (
-    <Table<T>
-      {...collectionProps}
-      items={page}
-      columnDefinitions={columns}
-      trackBy={rowId}
-      variant={embedded ? "embedded" : section ? "container" : "full-page"}
-      stickyHeader={!section && !embedded}
-      footer={footer}
-      wrapLines
-      loading={loading}
-      loadingText={`Loading ${noun[1]}`}
-      {...(selection ? {
-        selectionType: "multi" as const,
-        // All of them, also those on another page or not found by the search.
-        selectedItems: items.filter((i) => selection.ids.has(rowId(i))),
-        onSelectionChange: ({ detail }) => selection.onChange(new Set(detail.selectedItems.map(rowId))),
-        ariaLabels: {
-          selectionGroupLabel: `Choose ${noun[1]}`,
-          allItemsSelectionLabel: () => `Choose every ${noun[0]} on this page`,
-          itemSelectionLabel: (_, item) => selection.nameOf(item),
-        },
-      } : { selectedItems: page.filter((i) => rowId(i) === activeId) })}
-      header={(
-        <Header
-          variant={embedded ? "h3" : section ? "h2" : "h1"}
-          description={description}
-          counter={narrowed ? `(${shown}/${total})` : `(${total})`}
-          actions={actions}
-        >
-          {title}
-        </Header>
-      )}
-      filter={!plain && (searchText || filters) && (
-        <SpaceBetween direction="horizontal" size="xs">
-          {searchText && (
-            <TextFilter
-              {...filterProps}
-              filteringPlaceholder={searchPlaceholder}
-              filteringAriaLabel={searchPlaceholder}
-              countText={counted(filteredItemsCount, noun)}
-            />
-          )}
-          {filters}
-        </SpaceBetween>
-      )}
-      pagination={!plain && (
-        <Pagination
-          {...paginationProps}
-          ariaLabels={{
-            nextPageLabel: "Next page",
-            previousPageLabel: "Previous page",
-            pageLabel: (n) => `Page ${n}`,
-          }}
-        />
-      )}
-      preferences={!plain && (
-        <CollectionPreferences
-          title="Preferences"
-          confirmLabel="Confirm"
-          cancelLabel="Cancel"
-          preferences={{ pageSize }}
-          pageSizePreference={{
-            title: "Rows per page",
-            options: PAGE_SIZES.map((n) => ({ value: n, label: counted(n, noun) })),
-          }}
-          onConfirm={({ detail }) => {
-            const size = detail.pageSize ?? pageSize;
-            setPageSize(size);
-            savePageSize(id, size);
-          }}
-        />
-      )}
-      empty={(
-        <Box textAlign="center" padding={{ vertical: "l" }}>
-          <SpaceBetween size="s">
-            <Box color="text-body-secondary">
-              {narrowed ? `No ${noun[1]} match.` : empty}
-            </Box>
-            {narrowed && (
-              <Button
-                onClick={() => {
-                  collection.setFiltering("");
-                  onClearFilters?.();
-                }}
-              >
-                Show all
-              </Button>
+    <div ref={ref} className="data-table">
+      <Table<T>
+        {...collectionProps}
+        items={page}
+        columnDefinitions={fitting.map((c) => ({
+          ...c,
+          ...(c.width === undefined && { minWidth: roomFor(c) }),
+          cell: (item: T) => {
+            const value = c.cell(item);
+            const text = typeof value === "string"
+              ? <div className="cell-text" title={value.length > 40 ? value : undefined}>{value}</div> : value;
+            return c.isRowHeader ? <>{text}<Moved columns={moved} item={item} /></> : text;
+          },
+        }))}
+        trackBy={rowId}
+        variant={embedded ? "embedded" : section ? "container" : "full-page"}
+        stickyHeader={!section && !embedded}
+        footer={footer}
+        wrapLines
+        loading={loading}
+        loadingText={`Loading ${noun[1]}`}
+        {...(selection ? {
+          selectionType: "multi" as const,
+          // All of them, also those on another page or not found by the search.
+          selectedItems: items.filter((i) => selection.ids.has(rowId(i))),
+          onSelectionChange: ({ detail }) => selection.onChange(new Set(detail.selectedItems.map(rowId))),
+          ariaLabels: {
+            selectionGroupLabel: `Choose ${noun[1]}`,
+            allItemsSelectionLabel: () => `Choose every ${noun[0]} on this page`,
+            itemSelectionLabel: (_, item) => selection.nameOf(item),
+          },
+        } : { selectedItems: page.filter((i) => rowId(i) === activeId) })}
+        header={(
+          <Header
+            variant={embedded ? "h3" : section ? "h2" : "h1"}
+            description={description}
+            counter={narrowed ? `(${shown}/${total})` : `(${total})`}
+            actions={actions}
+          >
+            {title}
+          </Header>
+        )}
+        filter={!plain && (searchText || filters) && (
+          <SpaceBetween direction="horizontal" size="xs">
+            {searchText && (
+              <TextFilter
+                {...filterProps}
+                filteringPlaceholder={searchPlaceholder}
+                filteringAriaLabel={searchPlaceholder}
+                countText={counted(filteredItemsCount, noun)}
+              />
             )}
+            {filters}
           </SpaceBetween>
-        </Box>
-      )}
-    />
+        )}
+        pagination={!plain && (
+          <Pagination
+            {...paginationProps}
+            ariaLabels={{
+              nextPageLabel: "Next page",
+              previousPageLabel: "Previous page",
+              pageLabel: (n) => `Page ${n}`,
+            }}
+          />
+        )}
+        preferences={!plain && (
+          <CollectionPreferences
+            title="Preferences"
+            confirmLabel="Confirm"
+            cancelLabel="Cancel"
+            preferences={{ pageSize }}
+            pageSizePreference={{
+              title: "Rows per page",
+              options: PAGE_SIZES.map((n) => ({ value: n, label: counted(n, noun) })),
+            }}
+            onConfirm={({ detail }) => {
+              const size = detail.pageSize ?? pageSize;
+              setPageSize(size);
+              savePageSize(id, size);
+            }}
+          />
+        )}
+        empty={(
+          <Box textAlign="center" padding={{ vertical: "l" }}>
+            <SpaceBetween size="s">
+              <Box color="text-body-secondary">
+                {narrowed ? `No ${noun[1]} match.` : empty}
+              </Box>
+              {narrowed && (
+                <Button
+                  onClick={() => {
+                    collection.setFiltering("");
+                    onClearFilters?.();
+                  }}
+                >
+                  Show all
+                </Button>
+              )}
+            </SpaceBetween>
+          </Box>
+        )}
+      />
+    </div>
   );
 }

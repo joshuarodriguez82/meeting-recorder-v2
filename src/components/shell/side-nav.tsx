@@ -9,6 +9,7 @@ import SideNavigation, {
 } from "@cloudscape-design/components/side-navigation";
 import { formatBytes } from "@/lib/api";
 import { NAV_GROUPS, NAV_SUPPORT, TODAY, type NavView } from "@/lib/nav";
+import { counted } from "@/lib/table-prefs";
 
 export interface StorageUse {
   total_bytes: number;
@@ -83,8 +84,8 @@ export function SideNav({
         <Box variant="small" padding={{ horizontal: "xl", bottom: "l" }} display="block">
           {storage && (
             <div>
-              {formatBytes(storage.total_bytes)} used by {storage.session_count} meetings
-              {" "}({storage.wav_count} with audio)
+              {formatBytes(storage.total_bytes)} of recordings,{" "}
+              {counted(storage.wav_count, ["audio file", "audio files"])}
             </div>
           )}
           {version && <div>Version {version}</div>}

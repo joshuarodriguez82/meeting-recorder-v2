@@ -10,12 +10,12 @@ import Header from "@cloudscape-design/components/header";
 import Link from "@cloudscape-design/components/link";
 import Select from "@cloudscape-design/components/select";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import Tabs from "@cloudscape-design/components/tabs";
 import { api, formatDuration, type SessionSummary } from "@/lib/api";
 import { pluralMeetings } from "@/lib/client-admin";
 import { meetingsOf } from "@/lib/client-roster";
 import { parseDecisions } from "@/lib/decisions";
+import type { Column } from "@/lib/fit-columns";
 import { followUpId, type FollowUp } from "@/lib/follow-ups";
 import { meetingProgress } from "@/lib/meeting-state";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
@@ -116,36 +116,36 @@ export function ClientPage({
   const meetingLink = (id: string, name: string, at?: Parameters<OpenMeeting>[1]) => (
     <Link href="#" onFollow={(e) => { e.preventDefault(); onOpenSession(id, at); }}>{name}</Link>
   );
-  const meetingColumns: TableProps.ColumnDefinition<SessionSummary>[] = [
+  const meetingColumns: Column<SessionSummary>[] = [
     {
       id: "name", header: "Meeting", isRowHeader: true, sortingField: "display_name", minWidth: 210,
       cell: (s) => meetingLink(s.session_id, s.display_name),
     },
-    { id: "date", header: "Date", sortingField: "started_at", minWidth: 160, cell: (s) => shortDate(s.started_at) },
+    { id: "date", header: "Date", sortingField: "started_at", minWidth: 165, rank: 1, cell: (s) => shortDate(s.started_at) },
     { id: "length", header: "Length", sortingField: "duration_s", cell: (s) => formatDuration(s.duration_s) },
-    { id: "project", header: "Project", sortingField: "project", cell: (s) => s.project || "-" },
+    { id: "project", header: "Project", sortingField: "project", minWidth: 130, cell: (s) => s.project || "-" },
     {
-      id: "progress", header: "Progress", minWidth: 160,
+      id: "progress", header: "Progress", minWidth: 165, rank: 2,
       cell: (s) => {
         const p = meetingProgress(s);
         return <Status type={p.type}>{p.text}</Status>;
       },
     },
   ];
-  const actionColumns: TableProps.ColumnDefinition<FollowUp>[] = [
+  const actionColumns: Column<FollowUp>[] = [
     {
       id: "description", header: "Action", isRowHeader: true, sortingField: "description", minWidth: 240,
       cell: (f) => f.description,
     },
-    { id: "owner", header: "Owner", sortingField: "owner", minWidth: 120, cell: (f) => f.owner || "-" },
-    { id: "due", header: "Due", sortingField: "due", cell: (f) => f.due || "-" },
+    { id: "owner", header: "Owner", sortingField: "owner", minWidth: 140, rank: 2, cell: (f) => f.owner || "-" },
+    { id: "due", header: "Due", sortingField: "due", minWidth: 130, rank: 1, brief: (f) => f.due && `due ${f.due}`, cell: (f) => f.due || "-" },
     {
       id: "meeting", header: "Meeting", sortingField: "meeting", minWidth: 180,
       cell: (f) => meetingLink(f.sessionId, f.meeting, "actions"),
     },
-    { id: "date", header: "Date", sortingField: "startedAt", minWidth: 150, cell: (f) => shortDate(f.startedAt) },
+    { id: "date", header: "Date", sortingField: "startedAt", minWidth: 165, cell: (f) => shortDate(f.startedAt) },
   ];
-  const decisionColumns: TableProps.ColumnDefinition<Decision>[] = [
+  const decisionColumns: Column<Decision>[] = [
     {
       id: "title", header: "Decision", isRowHeader: true, sortingField: "title", minWidth: 260,
       cell: (d) => (
@@ -159,9 +159,9 @@ export function ClientPage({
       id: "meeting", header: "Meeting", sortingField: "meeting", minWidth: 180,
       cell: (d) => meetingLink(d.sessionId, d.meeting, "decisions"),
     },
-    { id: "date", header: "Date", sortingField: "startedAt", minWidth: 150, cell: (d) => shortDate(d.startedAt) },
+    { id: "date", header: "Date", sortingField: "startedAt", minWidth: 165, cell: (d) => shortDate(d.startedAt) },
   ];
-  const projectColumns: TableProps.ColumnDefinition<Project>[] = [
+  const projectColumns: Column<Project>[] = [
     {
       id: "name", header: "Project", isRowHeader: true, sortingField: "name", minWidth: 200,
       cell: (p) => (
@@ -169,10 +169,10 @@ export function ClientPage({
       ),
     },
     { id: "meetings", header: "Meetings", sortingField: "meetings", cell: (p) => p.meetings },
-    { id: "seconds", header: "Recorded", sortingField: "seconds", cell: (p) => formatDuration(p.seconds) },
-    { id: "latest", header: "Last meeting", sortingField: "latest", minWidth: 160, cell: (p) => shortDate(p.latest) },
+    { id: "seconds", header: "Recorded", sortingField: "seconds", brief: (p) => `${formatDuration(p.seconds)} recorded`, cell: (p) => formatDuration(p.seconds) },
+    { id: "latest", header: "Last meeting", sortingField: "latest", minWidth: 165, rank: 1, brief: (p) => `last ${shortDate(p.latest)}`, cell: (p) => shortDate(p.latest) },
     {
-      id: "actions", header: "Actions", width: 80,
+      id: "actions", header: "Actions", width: 95,
       cell: (p) => (
         <ButtonDropdown
           variant="inline-icon"

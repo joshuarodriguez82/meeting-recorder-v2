@@ -9,12 +9,12 @@ import KeyValuePairs from "@cloudscape-design/components/key-value-pairs";
 import Link from "@cloudscape-design/components/link";
 import Select, { type SelectProps } from "@cloudscape-design/components/select";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import Tabs from "@cloudscape-design/components/tabs";
 import {
   api, formatDuration, type InsightsRow, type InsightsSummary, type OpenActionItem,
   type OpenDecision, type SessionSummary, type StaleCommitment,
 } from "@/lib/api";
+import type { Column } from "@/lib/fit-columns";
 import type { MeetingTab, OpenMeeting } from "@/lib/meeting-tabs";
 import { navView } from "@/lib/nav";
 import { calendarDay } from "@/lib/short-date";
@@ -263,8 +263,8 @@ interface Loop { session_id: string; session_client: string; session_display_nam
 /** The first column leads to the meeting, on the tab the row is from. */
 function loopColumns<T extends Loop>(
   what: string, text: (row: T) => string, tab: MeetingTab, open: OpenMeeting,
-  own: TableProps.ColumnDefinition<T>[],
-): TableProps.ColumnDefinition<T>[] {
+  own: Column<T>[],
+): Column<T>[] {
   return [
     {
       id: "text",
@@ -276,8 +276,8 @@ function loopColumns<T extends Loop>(
       ),
     },
     ...own,
-    { id: "client", header: "Client", sortingField: "session_client", cell: (r) => r.session_client || "-" },
-    { id: "meeting", header: "Meeting", sortingField: "session_display_name", cell: (r) => r.session_display_name },
+    { id: "client", header: "Client", minWidth: 130, sortingField: "session_client", cell: (r) => r.session_client || "-" },
+    { id: "meeting", header: "Meeting", minWidth: 180, sortingField: "session_display_name", cell: (r) => r.session_display_name },
     { id: "date", header: "Date", sortingField: "session_started_at", cell: (r) => day(r.session_started_at) },
   ];
 }
@@ -310,10 +310,12 @@ function OpenLoops({ loops, onOpenSession }: {
                 searchPlaceholder="Find a commitment"
                 searchText={(c) => `${c.description} ${c.owner} ${loopText(c)}`}
                 columns={loopColumns("Commitment", (c) => c.description, "actions", onOpenSession, [
-                  { id: "owner", header: "Owner", sortingField: "owner", cell: (c) => c.owner || "-" },
+                  { id: "owner", header: "Owner", minWidth: 140, rank: 1, sortingField: "owner", cell: (c) => c.owner || "-" },
                   {
                     id: "due",
                     header: "Due",
+                    minWidth: 120,
+                    rank: 1,
                     sortingField: "due_date_iso",
                     cell: (c) => (
                       <>{calendarDay(c.due_date_iso) || "-"}{c.is_overdue && <>{" "}<Badge color="red">Overdue</Badge></>}</>
@@ -340,7 +342,7 @@ function OpenLoops({ loops, onOpenSession }: {
                 searchPlaceholder="Find a decision"
                 searchText={(d) => `${d.title} ${d.decided} ${loopText(d)}`}
                 columns={loopColumns("Decision", (d) => d.title, "decisions", onOpenSession, [
-                  { id: "decided", header: "Decided", cell: (d) => d.decided || "-" },
+                  { id: "decided", header: "Decided", minWidth: 180, rank: 1, cell: (d) => d.decided || "-" },
                 ])}
               />
             ),
@@ -362,8 +364,8 @@ function OpenLoops({ loops, onOpenSession }: {
                 searchPlaceholder="Find a follow-up"
                 searchText={(a) => `${a.description} ${a.owner} ${loopText(a)}`}
                 columns={loopColumns("Follow-up", (a) => a.description, "actions", onOpenSession, [
-                  { id: "owner", header: "Owner", sortingField: "owner", cell: (a) => a.owner || "-" },
-                  { id: "due", header: "Due", cell: (a) => a.due || "-" },
+                  { id: "owner", header: "Owner", minWidth: 140, rank: 1, sortingField: "owner", cell: (a) => a.owner || "-" },
+                  { id: "due", header: "Due", minWidth: 130, rank: 1, brief: (a) => a.due && `due ${a.due}`, cell: (a) => a.due || "-" },
                 ])}
               />
             ),

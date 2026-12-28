@@ -175,12 +175,13 @@ export function DecisionsView({ sessions, onOpenSession }: Props) {
           {
             id: "status",
             header: "Status",
+            rank: 2,
             sortingField: "status",
             cell: (d) => <Badge color={STATUS[d.status].color}>{STATUS[d.status].label}</Badge>,
           },
-          { id: "client", header: "Client", sortingField: "client", cell: (d) => d.client || "-" },
-          { id: "owner", header: "Owner", sortingField: "owner", cell: (d) => d.owner || "-" },
-          { id: "meeting", header: "Meeting", sortingField: "meeting", cell: (d) => d.meeting },
+          { id: "client", header: "Client", minWidth: 130, rank: 1, sortingField: "client", cell: (d) => d.client || "-" },
+          { id: "owner", header: "Owner", minWidth: 140, sortingField: "owner", cell: (d) => d.owner || "-" },
+          { id: "meeting", header: "Meeting", minWidth: 180, sortingField: "meeting", cell: (d) => d.meeting },
           { id: "date", header: "Date", sortingField: "startedAt", cell: (d) => day(d.startedAt) },
         ]}
       />

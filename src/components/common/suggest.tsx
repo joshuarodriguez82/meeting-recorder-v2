@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 /** A field that takes anything, and offers what was used before. */
 export function Suggest({
-  label, value, onChange, options, description, placeholder = "Type a new one or pick one",
+  label, value, onChange, options, description, placeholder = "Type or pick one",
   disabled = false,
 }: {
   label: string;

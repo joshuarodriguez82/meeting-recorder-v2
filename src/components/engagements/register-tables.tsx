@@ -5,10 +5,11 @@ import Badge, { type BadgeProps } from "@cloudscape-design/components/badge";
 import KeyValuePairs from "@cloudscape-design/components/key-value-pairs";
 import Link from "@cloudscape-design/components/link";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import Tabs from "@cloudscape-design/components/tabs";
 import type { EngagementRecord, EngagementRegister } from "@/lib/api";
 import { isOver, lastRaised, said } from "@/lib/engagement";
+import type { Column } from "@/lib/fit-columns";
+import { counted } from "@/lib/table-prefs";
 import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { DataTable } from "@/components/common/data-table";
 import { SidePanel } from "@/components/shell/side-panel";
@@ -179,7 +180,7 @@ export function RegisterTables({ register, onOpenSession }: {
   );
 }
 
-function columnsOf(k: Kind, ask: (id: string) => void): TableProps.ColumnDefinition<Row>[] {
+function columnsOf(k: Kind, ask: (id: string) => void): Column<Row>[] {
   return [
     {
       id: "text",
@@ -198,12 +199,14 @@ function columnsOf(k: Kind, ask: (id: string) => void): TableProps.ColumnDefinit
       id: f.key,
       header: f.label,
       sortingField: f.key,
+      minWidth: 130,
+      brief: (r: Row) => text(r, f.key) && `${f.label.toLowerCase()}: ${f.show?.(r) ?? text(r, f.key)}`,
       cell: (r: Row) => (text(r, f.key) ? f.show?.(r) ?? text(r, f.key) : "-"),
     })),
     ...(k.open === undefined ? [] : [{
-      id: "status", header: "Status", sortingField: "status", cell: (r: Row) => <StatusBadge of={r} />,
+      id: "status", header: "Status", rank: 2, sortingField: "status", cell: (r: Row) => <StatusBadge of={r} />,
     }]),
-    { id: "meetings", header: "Meetings", sortingComparator: byMeetings, cell: (r) => r.occurrences.length },
-    { id: "last", header: "Last raised", sortingComparator: byRaised, cell: (r) => day(lastRaised(r)) },
+    { id: "meetings", header: "Meetings", sortingComparator: byMeetings, brief: (r) => counted(r.occurrences.length, ["meeting", "meetings"]), cell: (r) => r.occurrences.length },
+    { id: "last", header: "Last raised", sortingComparator: byRaised, brief: (r) => `last raised ${day(lastRaised(r))}`, cell: (r) => day(lastRaised(r)) },
   ];
 }

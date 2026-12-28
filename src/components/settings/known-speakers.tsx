@@ -6,9 +6,9 @@ import Button from "@cloudscape-design/components/button";
 import Checkbox from "@cloudscape-design/components/checkbox";
 import Input from "@cloudscape-design/components/input";
 import SpaceBetween from "@cloudscape-design/components/space-between";
-import type { TableProps } from "@cloudscape-design/components/table";
 import { api, type SpeakerProfile } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
+import type { Column } from "@/lib/fit-columns";
 import { toast } from "@/lib/notify";
 import { shortDate } from "@/lib/short-date";
 import { DataTable } from "@/components/common/data-table";
@@ -39,9 +39,9 @@ export function KnownSpeakers() {
     }
   };
 
-  const columns: TableProps.ColumnDefinition<SpeakerProfile>[] = [
+  const columns: Column<SpeakerProfile>[] = [
     {
-      id: "pick", header: "Merge", width: 90,
+      id: "pick", header: "Merge", width: 90, stays: true,
       cell: (p) => (
         <Checkbox
           ariaLabel={`Select ${p.display_name}`}
@@ -72,12 +72,12 @@ export function KnownSpeakers() {
     },
     { id: "meetings", header: "Meetings", width: 120, sortingField: "session_count", cell: (p) => p.session_count },
     {
-      id: "confirmed", header: "Confirmed", width: 130, sortingField: "confirmation_count",
+      id: "confirmed", header: "Confirmed", width: 130, brief: (p) => `confirmed ${p.confirmation_count} times`, sortingField: "confirmation_count",
       cell: (p) => p.confirmation_count,
     },
-    { id: "updated", header: "Updated", width: 160, sortingField: "updated_at", cell: (p) => shortDate(p.updated_at) },
+    { id: "updated", header: "Updated", width: 160, sortingField: "updated_at", brief: (p) => `updated ${shortDate(p.updated_at)}`, cell: (p) => shortDate(p.updated_at) },
     {
-      id: "actions", header: "Actions", width: 90,
+      id: "actions", header: "Actions", width: 95,
       cell: (p) => (
         <Button
           variant="inline-icon" iconName="remove"

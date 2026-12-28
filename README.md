@@ -487,4 +487,4 @@ meeting-recorder-v2/
 
 ## License
 
-MIT License.
+[MIT](LICENSE).

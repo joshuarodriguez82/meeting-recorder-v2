@@ -136,13 +136,14 @@ export function FollowUpsView({ sessions, onOpenSession }: Props) {
           {
             id: "status",
             header: "Status",
+            rank: 2,
             sortingField: "done",
             cell: (f) => <Badge color={f.done ? "green" : "blue"}>{f.done ? "Done" : "Open"}</Badge>,
           },
-          { id: "owner", header: "Owner", sortingField: "owner", cell: (f) => f.owner || "-" },
-          { id: "due", header: "Due", sortingField: "due", cell: (f) => f.due || "-" },
-          { id: "client", header: "Client", sortingField: "client", cell: (f) => f.client || "-" },
-          { id: "meeting", header: "Meeting", sortingField: "meeting", cell: (f) => f.meeting },
+          { id: "owner", header: "Owner", minWidth: 140, rank: 1, sortingField: "owner", cell: (f) => f.owner || "-" },
+          { id: "due", header: "Due", minWidth: 130, sortingField: "due", brief: (f) => f.due && `due ${f.due}`, cell: (f) => f.due || "-" },
+          { id: "client", header: "Client", minWidth: 130, sortingField: "client", cell: (f) => f.client || "-" },
+          { id: "meeting", header: "Meeting", minWidth: 180, sortingField: "meeting", cell: (f) => f.meeting },
           { id: "date", header: "Date", sortingField: "startedAt", cell: (f) => day(f.startedAt) || "-" },
         ]}
       />

@@ -1163,6 +1163,8 @@ export interface SessionsDiagnostics {
   // skipped for being unreadable/un-hydrated/non-dict.
   total: number;
   skipped: number;
+  // Files of a meeting that is in another folder too, and listed once.
+  copies?: number;
   // Capped server-side at 50 entries — see scan_report()'s docstring.
   skipped_detail: SessionsDiagnosticsSkip[];
   unreachable_roots: SessionsDiagnosticsUnreachableRoot[];

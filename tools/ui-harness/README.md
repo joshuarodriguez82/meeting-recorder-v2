@@ -133,6 +133,27 @@ SHOTS=/some/folder node tools/ui-harness/flows.mjs   # a picture of each failure
 
 Run it after `npm run build`, or it checks the build before.
 
+## layout.mjs: whether everything fits
+
+Opens every page, tab, panel and dialog at three window sizes, with
+scrollbars that take their room, on a library that is as awkward as a
+real one: long names, long warnings, many people to one action, copies in
+an archive folder. It reports tables wider than their page, very tall
+rows, words cut or broken, hints that do not fit their field, boxes that
+touch and controls that lie on each other. Tidy test data and hidden
+scrollbars show none of that.
+
+```sh
+npm run build
+UI_HARNESS_LONG=1 python tools/ui-harness/app_backend.py &
+node tools/ui-harness/layout.mjs                  # everything
+node tools/ui-harness/layout.mjs Sessions usual   # one page, one size
+SHOTS=/some/folder node tools/ui-harness/layout.mjs   # a picture of each
+```
+
+`flows.mjs` needs the plain library, so start the backend again without
+`UI_HARNESS_LONG` for it.
+
 ## Not wired into CI
 
 Deliberately. A real-browser layout check is exactly the kind of test

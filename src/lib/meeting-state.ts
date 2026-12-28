@@ -6,6 +6,7 @@ import { formatDuration, type SessionSummary } from "@/lib/api";
 export type MeetingState = Partial<Pick<SessionSummary,
   "finalize_status" | "finalize_started_at" | "finalize_error"
   | "finalize_aec_requested" | "capture_warning" | "audio_integrity_warning"
+  | "audio_actual_duration_s" | "audio_expected_duration_s"
   | "processing_error" | "sync_warning">>;
 
 export interface StateNote {
@@ -63,6 +64,27 @@ export function meetingProblems(s: MeetingState): StateNote[] {
     },
     s.audio_integrity_warning && { type: "warning", text: s.audio_integrity_warning },
     s.sync_warning && { type: "info", text: s.sync_warning },
+  ];
+  return notes.filter((n): n is StateNote => !!n);
+}
+
+/**
+ * The same in a few words, for a list. Tracks that ran a little apart are
+ * a measurement, not a problem: only the details say it.
+ */
+export function problemLabels(s: MeetingState): StateNote[] {
+  const lost = Math.round(
+    ((s.audio_expected_duration_s ?? 0) - (s.audio_actual_duration_s ?? 0)) / 60);
+  const notes: (StateNote | null | "" | undefined)[] = [
+    s.capture_warning && {
+      type: "error",
+      text: s.capture_warning.includes("for part of") ? "Other people partly missing" : "Other people not recorded",
+    },
+    s.processing_error && { type: "error", text: "Processing failed" },
+    s.audio_integrity_warning && {
+      type: "warning",
+      text: s.audio_actual_duration_s && lost > 0 ? `About ${lost} min of audio missing` : "Some audio missing",
+    },
   ];
   return notes.filter((n): n is StateNote => !!n);
 }
