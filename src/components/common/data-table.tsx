@@ -12,7 +12,7 @@ import Select from "@cloudscape-design/components/select";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import Table from "@cloudscape-design/components/table";
 import TextFilter from "@cloudscape-design/components/text-filter";
-import { fitColumns, roomFor, type Column } from "@/lib/fit-columns";
+import { fitColumns, roomFor, steadyWidth, type Column } from "@/lib/fit-columns";
 import { counted, loadPageSize, PAGE_SIZES, savePageSize } from "@/lib/table-prefs";
 
 export interface DataTableProps<T> {
@@ -69,7 +69,7 @@ function useWidth() {
   const ref = useCallback((box: HTMLDivElement | null) => {
     if (!box) return;
     let frame = 0;
-    const measure = () => setWidth(box.clientWidth);
+    const measure = () => setWidth((was) => steadyWidth(was, box.clientWidth));
     measure();
     // Drawn anew within the observer's own turn, it would observe again.
     const seen = new ResizeObserver(() => {
@@ -232,7 +232,7 @@ export function DataTable<T>({
             }}
           />
         )}
-        preferences={!plain && (
+        preferences={(!plain || sortable.length > 0) && (
           <CollectionPreferences
             title="Preferences"
             confirmLabel="Confirm"

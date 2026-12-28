@@ -148,7 +148,8 @@ function faults() {
   }
   for (const row of all('tbody tr')) {
     const h = row.getBoundingClientRect().height;
-    if (h > 160) say('tall row', row, ` ${Math.round(h)}px`);
+    // A small window may take more lines for a text that is not cut.
+    if (h > (innerWidth < 1000 ? 200 : 160)) say('tall row', row, ` ${Math.round(h)}px`);
   }
   // Cut off without a sign of it, and hints that do not fit their field.
   const pen = document.createElement('canvas').getContext('2d');
@@ -235,6 +236,20 @@ function faults() {
   return [...out];
 }
 
+/** Runs in the page. Whether it settles: a scrollbar that comes and
+ *  goes can make a table change its columns for ever. */
+async function restless() {
+  const heads = () => `${document.querySelectorAll('thead th').length} of ${document.documentElement.scrollHeight}`;
+  let was = heads(); let changes = 0;
+  for (let end = performance.now() + 600; performance.now() < end;) {
+    await new Promise(requestAnimationFrame);
+    const is = heads();
+    if (is !== was) changes += 1;
+    was = is;
+  }
+  return changes > 1 ? [`does not settle: its columns changed ${changes} times`] : [];
+}
+
 const wanted = process.argv[2] ?? '';
 const sizes = process.argv[3]?.split(',') ?? Object.keys(SIZES);
 const browser = await browse({ scrollbars: true });
@@ -256,7 +271,7 @@ await Promise.all(Array.from({ length: 5 }, async () => {
       page.setDefaultTimeout(8000);
       await SCENES[name](page);
       await page.waitForTimeout(700);
-      found = await page.evaluate(faults);
+      found = [...await page.evaluate(restless), ...await page.evaluate(faults)];
       await page.unrouteAll({ behavior: 'ignoreErrors' });
     } catch (e) {
       found = [`could not be opened: ${e.message.split('\n')[0].slice(0, 200)}`];

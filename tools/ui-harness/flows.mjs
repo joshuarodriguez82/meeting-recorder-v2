@@ -749,6 +749,8 @@ const CHECKS = {
     await page.getByRole('option', { name: 'Date, ascending' }).click();
     await page.getByRole('button', { name: 'Confirm' }).click();
     await page.waitForFunction((was) => document.querySelector('tbody tr').innerText !== was, before);
+    await page.locator('th').getByText('Progress', { exact: true }).filter({ visible: true }).first().click();
+    await page.locator('th[aria-sort=ascending]').filter({ hasText: 'Progress' }).first().waitFor({ state: 'attached' });
     await page.setViewportSize({ width: 1600, height: 900 });
     await page.getByRole('columnheader', { name: 'Client' }).first().waitFor({ state: 'visible' });
   },

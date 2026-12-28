@@ -20,6 +20,18 @@ const LEAST = 120;
 /** The least a column needs. */
 export const roomFor = <T>(c: Column<T>): number => Number(c.width ?? c.minWidth ?? LEAST);
 
+/** More than any scrollbar takes. */
+const SCROLLBAR = 24;
+
+/**
+ * The width to go by, now that it is `next`. With fewer columns the rows
+ * can be shorter and the page's scrollbar go away. That room must not
+ * bring a column back, or the scrollbar returns, and so on for ever.
+ */
+export function steadyWidth(prev: number | null, next: number): number {
+  return prev !== null && next > prev && next - prev < SCROLLBAR ? prev : next;
+}
+
 /**
  * A table as wide as its columns want runs off the page, and what is at
  * its end cannot be seen. The least important columns move under the

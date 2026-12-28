@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitColumns, type Column } from "./fit-columns";
+import { fitColumns, steadyWidth, type Column } from "./fit-columns";
 
 const column = (id: string, more: Partial<Column<object>> = {}): Column<object> =>
   ({ id, header: id, cell: () => id, ...more });
@@ -15,6 +15,15 @@ const at = (width: number | null) => {
   const { shown, moved } = fitColumns(columns, width);
   return [shown.map((c) => c.id).join(" "), moved.map((c) => c.id).join(" ")];
 };
+
+it("does not take the room of a scrollbar that went away", () => {
+  expect(steadyWidth(null, 632)).toBe(632);
+  expect(steadyWidth(632, 617)).toBe(617);
+  expect(steadyWidth(617, 632)).toBe(617);
+  // A window made wider bit by bit gets there.
+  expect([620, 630, 640].reduce(steadyWidth, 617)).toBe(617);
+  expect([620, 630, 640, 650].reduce(steadyWidth, 617)).toBe(650);
+});
 
 describe("the columns of a table", () => {
   it("are all there when they fit, and before the width is known", () => {

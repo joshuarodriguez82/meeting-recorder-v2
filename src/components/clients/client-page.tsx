@@ -134,7 +134,7 @@ export function ClientPage({
   ];
   const actionColumns: Column<FollowUp>[] = [
     {
-      id: "description", header: "Action", isRowHeader: true, sortingField: "description", minWidth: 240,
+      id: "description", header: "Action", isRowHeader: true, whole: true, sortingField: "description", minWidth: 240,
       cell: (f) => f.description,
     },
     { id: "owner", header: "Owner", sortingField: "owner", minWidth: 140, rank: 2, cell: (f) => f.owner || "-" },

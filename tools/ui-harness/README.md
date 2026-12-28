@@ -140,7 +140,7 @@ scrollbars that take their room, on a library that is as awkward as a
 real one: long names, long warnings, many people to one action, copies in
 an archive folder. It reports tables wider than their page, very tall
 rows, words cut or broken, hints that do not fit their field, boxes that
-touch and controls that lie on each other. Tidy test data and hidden
+touch, controls that lie on each other and pages that do not settle. Tidy test data and hidden
 scrollbars show none of that.
 
 ```sh

@@ -56,6 +56,9 @@ const byDate = (a: SessionSummary, b: SessionSummary) => {
   return dateRank(a, now) - dateRank(b, now);
 };
 
+const byProgress = (a: SessionSummary, b: SessionSummary) =>
+  meetingProgress(a).text.localeCompare(meetingProgress(b).text);
+
 /** Files dropped on the window. The desktop webview gives their paths,
  *  and only through its own event. */
 function useDroppedFiles(onDrop: (paths: string[]) => void): boolean {
@@ -258,8 +261,7 @@ export function SessionsView({
               header: "Progress",
               minWidth: 165,
               rank: 2,
-              sortingComparator: (a, b) =>
-                meetingProgress(a).text.localeCompare(meetingProgress(b).text),
+              sortingComparator: byProgress,
               cell: (s) => {
                 const p = meetingProgress(s);
                 return <Status type={p.type}>{p.text}</Status>;
