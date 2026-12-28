@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, type SpeakerProfile } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

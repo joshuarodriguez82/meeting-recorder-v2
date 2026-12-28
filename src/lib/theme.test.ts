@@ -1,24 +1,24 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ACCENTS, DEFAULT_THEME, isDark, parseTheme } from "./theme";
+import {
+  DARK_CLASS, DEFAULT_THEME, isDark, parseTheme, THEME_STORAGE_KEY,
+} from "./theme";
 
-describe("appearance preferences", () => {
-  it("defaults to light teal, the look the app has always had", () => {
-    expect(DEFAULT_THEME).toEqual({ mode: "light", accent: "teal" });
-    expect(parseTheme(null)).toEqual(DEFAULT_THEME);
-    expect(parseTheme("not json")).toEqual(DEFAULT_THEME);
+describe("appearance", () => {
+  it("is light until chosen otherwise", () => {
+    expect(DEFAULT_THEME).toEqual({ mode: "light" });
+    for (const raw of [null, "", "not json", "null", "[]", '{"mode":"sepia"}']) {
+      expect(parseTheme(raw), String(raw)).toEqual(DEFAULT_THEME);
+    }
   });
 
-  it("keeps what it knows and drops what it doesn't", () => {
-    expect(parseTheme('{"mode":"dark","accent":"ember"}'))
-      .toEqual({ mode: "dark", accent: "ember" });
-    // A value from a newer build must not break this one.
-    expect(parseTheme('{"mode":"sepia","accent":"neon"}')).toEqual(DEFAULT_THEME);
-    expect(parseTheme('{"mode":"system"}')).toEqual({ mode: "system", accent: "teal" });
+  it("keeps the mode saved by a version that had colour themes", () => {
+    expect(parseTheme('{"mode":"dark","accent":"ember"}')).toEqual({ mode: "dark" });
+    expect(parseTheme('{"mode":"system"}')).toEqual({ mode: "system" });
   });
 
-  it("resolves system against the OS", () => {
+  it("resolves system against the computer", () => {
     expect(isDark("system", true)).toBe(true);
     expect(isDark("system", false)).toBe(false);
     expect(isDark("dark", false)).toBe(true);
@@ -26,21 +26,15 @@ describe("appearance preferences", () => {
   });
 });
 
-describe("the pre-paint script and the stylesheet agree with theme.ts", () => {
-  const root = join(__dirname, "..", "..");
-  const init = readFileSync(join(root, "public", "theme-init.js"), "utf8");
-  const css = readFileSync(join(root, "src", "app", "globals.css"), "utf8");
+describe("the script that runs before first paint", () => {
+  const init = readFileSync(join(process.cwd(), "public", "theme-init.js"), "utf8");
 
-  it("knows every colour theme", () => {
-    for (const a of ACCENTS.filter((x) => x.id !== "teal")) {
-      expect(init).toContain(`"${a.id}"`);
-      expect(css).toContain(`:root[data-accent="${a.id}"]:not(.dark)`);
-      expect(css).toContain(`.dark[data-accent="${a.id}"]`);
-    }
-    expect(init).toContain('"mr-theme"');
+  it("uses the same key and class as theme.ts", () => {
+    expect(init).toContain(`"${THEME_STORAGE_KEY}"`);
+    expect(init).toContain(`"${DARK_CLASS}"`);
   });
 
-  it("only goes dark for dark, or system on a dark OS", () => {
+  it("goes dark for dark, or for system on a dark computer, and only then", () => {
     expect(init).toMatch(/t\.mode === "dark"/);
     expect(init).toMatch(/t\.mode === "system"/);
   });

@@ -12,7 +12,7 @@ import {
 import {
   changedDetails, mergeDetails, type SessionDetails,
 } from "@/lib/session-details";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import {
   Calendar as CalendarIcon,
   Sparkles,

@@ -131,7 +131,7 @@ export function LiveNotesDrawer({
       {open && (
         <aside
           aria-label="Call notes"
-          className="fixed inset-y-0 right-0 z-50 flex w-[min(26rem,100vw)] flex-col border-l bg-background shadow-2xl"
+          className="fixed inset-y-0 right-0 z-[3000] flex w-[min(26rem,100vw)] flex-col border-l bg-background shadow-2xl"
         >
           <div className="flex items-center gap-2 border-b px-4 py-3">
             <NotebookPen className="h-4 w-4 text-primary" />

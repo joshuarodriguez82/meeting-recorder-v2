@@ -96,17 +96,43 @@ const seen = (scope, text) => scope.getByText(text).filter({ visible: true }).fi
 const visible = (scope, text, timeout = 8000) =>
   seen(scope, text).waitFor({ state: 'visible', timeout });
 
+const navigation = (page) => page.locator('nav, aside').filter({ hasText: 'Usage Guide' }).first();
+
 async function open(page) {
   await page.goto(`${APP}/`);
   await navigation(page).getByText('Sessions', { exact: true }).first()
     .waitFor({ state: 'visible', timeout: 15000 });
 }
-const navigation = (page) => page.locator('nav, aside').filter({ hasText: 'Usage Guide' }).first();
 const goTo = (page, view) => navigation(page).getByText(view, { exact: true }).first().click();
 
 function assert(ok, message) { if (!ok) throw new Error(message); }
 
 const CHECKS = {
+  async 'tables: pages with numbers, and a page size that is remembered'(page) {
+    await open(page);
+    await goTo(page, 'Decisions');
+    const rows = page.locator('table tbody tr');
+    const count = async (n) => {
+      await page.waitForFunction((want) =>
+        document.querySelectorAll('table tbody tr').length === want, n);
+    };
+    await count(25);
+    const first = await rows.first().innerText();
+    await page.getByRole('button', { name: 'Page 2', exact: true }).click();
+    await page.waitForFunction((text) =>
+      document.querySelector('table tbody tr').innerText !== text, first);
+    await page.getByRole('button', { name: 'Preferences' }).click();
+    await page.getByRole('radio', { name: /^10 / }).check();
+    await page.getByRole('button', { name: 'Confirm' }).click();
+    await count(10);
+    await page.reload();
+    await goTo(page, 'Decisions');
+    await count(10);
+    await page.getByPlaceholder('Find a decision').fill('hooli');
+    await visible(page, /\(\d+\/\d+\)/);
+    assert(!/acme/i.test(await page.locator('table tbody').innerText()), 'the find box did not narrow the rows');
+  },
+
   async 'every view opens without an error'(page) {
     await open(page);
     for (const view of VIEWS) {

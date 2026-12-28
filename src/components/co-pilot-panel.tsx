@@ -6,7 +6,7 @@ import {
   Save, CheckSquare, Lightbulb, StickyNote, Undo2, Send, ChevronDown,
   ChevronRight,
 } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";

@@ -5,7 +5,7 @@ import {
   api, formatDuration, type SessionSummary, type SessionsDiagnostics,
 } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import {
   Loader2, Trash2, FolderOpen, Upload, Pencil, Check, X,
   RotateCcw, ChevronDown, ChevronRight, ClipboardCopy,
@@ -640,7 +640,7 @@ export function SessionsView({ sessions, onReload, onOpenSession }: Props) {
       </div>
 
       {dragging && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-sm">
+        <div className="pointer-events-none fixed inset-0 z-[3000] flex items-center justify-center bg-background/70 backdrop-blur-sm">
           <div className="rounded-lg border-2 border-dashed border-primary px-8 py-6 text-center">
             <Upload className="mx-auto h-6 w-6 text-primary" />
             <p className="mt-2 text-sm font-medium">Drop to import</p>

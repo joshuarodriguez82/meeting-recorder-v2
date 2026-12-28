@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef } from "react";
 import { api, type Meeting } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 
 interface Props {
   enabled: boolean;

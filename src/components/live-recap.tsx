@@ -9,7 +9,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, ListChecks, Loader2, RefreshCw, X } from "lucide-react";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { api, type LiveRecap } from "@/lib/api";
 import { callClock, parseRecap } from "@/lib/recap";
 import { Button } from "@/components/ui/button";

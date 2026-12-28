@@ -7,7 +7,7 @@ import {
   type DocumentSkip,
 } from "@/lib/api";
 import { isMerge, pluralMeetings } from "@/lib/client-admin";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

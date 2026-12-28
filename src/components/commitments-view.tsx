@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Commitment, type SessionSummary } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -289,7 +289,7 @@ export function CommitmentsView({ onOpenSession }: Props) {
         </Card>
 
         {/* Sticky detail panel — see decisions-view.tsx for rationale. */}
-        <Card className="md:sticky md:top-0 md:self-start md:max-h-[calc(100vh-8rem)] md:overflow-y-auto">
+        <Card className="md:sticky md:top-[110px] md:self-start md:max-h-[calc(100vh-8rem)] md:overflow-y-auto">
           <CardContent className="p-6">
             {selected ? (
               <CommitmentDetail

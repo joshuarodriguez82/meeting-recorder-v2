@@ -8,7 +8,7 @@ import { hubMeetingsToFix } from "@/lib/hub-meetings";
 import { hubSending } from "@/lib/hub-progress";
 import { HubMeetingsList } from "@/components/hub-meetings-list";
 import { HubSendProgress } from "@/components/hub-send-progress";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";

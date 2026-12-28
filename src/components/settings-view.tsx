@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, formatBytes, type ArchiveStatus, type McpClientState, type McpStatus, type SessionSummary, type Settings, type TemplateEntry, type CoPilotPromptEntry } from "@/lib/api";
 import { MCP_CLIENTS, mcpClient, mcpConfigSnippet } from "@/lib/mcp-config";
 import {
@@ -8,11 +8,12 @@ import {
   saveCustomRate,
 } from "@/lib/copilot-cost";
 import { confirmDialog } from "@/lib/confirm";
-import { toast } from "sonner";
-import { Loader2, Save, Trash2, Plus, RotateCcw, AlertTriangle, CheckCircle2, Copy, DownloadCloud, HelpCircle, Sun, Moon, Monitor, Check } from "lucide-react";
-import {
-  ACCENTS, DEFAULT_THEME, loadTheme, saveTheme, type ThemeMode, type ThemePrefs,
-} from "@/lib/theme";
+import { toast } from "@/lib/notify";
+import { Loader2, Save, Trash2, Plus, RotateCcw, AlertTriangle, CheckCircle2, Copy, DownloadCloud, HelpCircle } from "lucide-react";
+import { loadTheme, saveTheme, subscribeTheme, type ThemeMode } from "@/lib/theme";
+import Container from "@cloudscape-design/components/container";
+import Header from "@cloudscape-design/components/header";
+import Tiles from "@cloudscape-design/components/tiles";
 import { GpuAccelerationCard } from "./gpu-acceleration-card";
 import { KnownSpeakersSection } from "./known-speakers-section";
 import { SemanticIndexSection } from "./semantic-index-section";
@@ -376,24 +377,8 @@ export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
 
   return (
     <div ref={rootRef} className="mx-auto max-w-3xl space-y-6">
-      {/* Tab bar — sticky so it stays reachable while a tab's cards scroll.
-          -mt-6/pt-6 is a matched pair that cancels out visually (net zero
-          offset for the tab row) but lets the bar's opaque background
-          extend up through the scroll container's `pt-6` in page.tsx —
-          without it, position:sticky can't leave its containing block, so
-          the bar would park 24px below the real top of the scrollport and
-          content would keep scrolling visibly through that gap. Coupled to
-          page.tsx's `pt-6` on the `overflow-y-auto` container: if that
-          padding value ever changes, this offset must change with it. */}
-      {/* Sticky offsets are NEGATIVE on purpose. `top: 0` sticks to the
-          scroll container's CONTENT box, i.e. below its pt-6 — measured
-          in a real browser: viewport top 64px, bar top 88px. -top-6
-          cancels that padding so the bar pins flush to the viewport
-          edge; -mt-6/pt-6 then extend its background over the same
-          band so nothing can scroll visibly above it. Both values
-          mirror page.tsx's pt-6 on the shared scroll container — change
-          one and you must change the other. */}
-      <div className="sticky -top-6 z-10 -mx-6 -mt-6 border-b border-border bg-background px-6 pt-2">
+      {/* Stays in reach under the frame's own bars, whose height this is. */}
+      <div className="sticky top-[98px] z-10 border-b border-border bg-background pt-2">
         <div className="mx-auto flex max-w-3xl flex-wrap gap-1">
           {SETTINGS_TABS.map((t) => (
             <button
@@ -1338,23 +1323,9 @@ export function SettingsView({ onSaved, sessions, clients, onOpenSession }: {
 
       </>)}
 
-      {/* Save bar — sticky, mirrors the tab bar's fix above. -mb-16/pb-16
-          cancels out visually (the button row keeps its own py-3 in the
-          inner div) but lets the bar's opaque background extend down
-          through the scroll container's `pb-16` in page.tsx, so it's
-          flush with the real bottom of the scrollport instead of parking
-          64px above it with content scrolling visibly underneath.
-          Coupled to page.tsx's `pb-16` on the `overflow-y-auto` container:
-          if that padding value ever changes, this offset must change
-          with it. */}
-      {/* Mirror of the tab bar above: -bottom-16 cancels page.tsx's
-          pb-16 so the bar pins flush to the bottom of the scroll
-          viewport (measured: viewport bottom 880px, bar bottom 816px
-          before this), and -mb-16/pb-16 extend the background across
-          that band. */}
       {/* Appearance applies as you click, so it has nothing to save. */}
       {tab !== "appearance" && (
-      <div className="sticky -bottom-16 z-10 -mx-6 -mb-16 border-t border-border bg-background px-6 pb-2">
+      <div className="sticky bottom-0 z-10 border-t border-border bg-background">
         <div className="mx-auto max-w-3xl flex justify-end gap-2 py-2">
           <Button onClick={save} disabled={saving}>
             {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
@@ -4499,90 +4470,32 @@ function TerminologyCard() {
 }
 
 
-/** Settings → Appearance: light / dark / system and a colour theme.
- *  Applied instantly and remembered on this computer (src/lib/theme). */
+/** Settings → Appearance. Applied as you choose, and remembered on this
+ *  computer (src/lib/theme). */
 function AppearanceSettings() {
-  const [prefs, setPrefs] = useState<ThemePrefs>(DEFAULT_THEME);
-  useEffect(() => { setPrefs(loadTheme()); }, []);
-  const choose = (next: Partial<ThemePrefs>) => {
-    const p = { ...prefs, ...next };
-    setPrefs(p);
-    saveTheme(p);
-  };
-  const modes: { id: ThemeMode; label: string; icon: React.ElementType; hint: string }[] = [
-    { id: "light", label: "Light", icon: Sun, hint: "Always light" },
-    { id: "dark", label: "Dark", icon: Moon, hint: "Always dark" },
-    { id: "system", label: "System", icon: Monitor, hint: "Follows Windows / macOS" },
-  ];
+  const mode = useSyncExternalStore(
+    subscribeTheme, () => loadTheme().mode, () => "light" as const);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Appearance</CardTitle>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Changes apply straight away and are remembered on this computer.
-        </p>
-      </CardHeader>
-      <CardContent className="space-y-6">
-        <div className="space-y-2">
-          <Label>Mode</Label>
-          <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Mode">
-            {modes.map((m) => {
-              const Icon = m.icon;
-              const on = prefs.mode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => choose({ mode: m.id })}
-                  className={`flex items-center gap-3 rounded-[12px] border px-3 py-3 text-left transition-colors ${
-                    on ? "border-primary bg-accent ring-1 ring-primary" : "border-border hover:border-foreground/25"}`}
-                >
-                  <Icon className={`h-5 w-5 shrink-0 ${on ? "text-primary" : "text-muted-foreground"}`} />
-                  <span>
-                    <span className="block text-sm font-semibold">{m.label}</span>
-                    <span className="block text-[11px] text-muted-foreground">{m.hint}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className="space-y-2">
-          <Label>Colour theme</Label>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5" role="radiogroup" aria-label="Colour theme">
-            {ACCENTS.map((a) => {
-              const on = prefs.accent === a.id;
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => choose({ accent: a.id })}
-                  className={`overflow-hidden rounded-[12px] border text-left transition-colors ${
-                    on ? "border-primary ring-1 ring-primary" : "border-border hover:border-foreground/25"}`}
-                >
-                  {/* A miniature of the app in that theme: the sidebar
-                      in the brand colour beside a page with one button. */}
-                  <span aria-hidden className="flex h-14">
-                    <span className="w-1/3" style={{ background: a.brand }} />
-                    <span className="flex flex-1 items-end bg-muted p-2">
-                      <span className="h-2.5 w-3/4 rounded-full" style={{ background: a.action }} />
-                    </span>
-                  </span>
-                  <span className="flex items-center justify-between px-2.5 py-2 text-sm font-semibold">
-                    {a.label}
-                    {on && <Check className="h-3.5 w-3.5 text-primary" />}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+    <Container
+      header={(
+        <Header
+          variant="h2"
+          description="Changes apply straight away and are remembered on this computer."
+        >
+          Appearance
+        </Header>
+      )}
+    >
+      <Tiles
+        ariaLabel="Appearance"
+        value={mode}
+        onChange={({ detail }) => saveTheme({ mode: detail.value as ThemeMode })}
+        items={[
+          { value: "light", label: "Light" },
+          { value: "dark", label: "Dark" },
+          { value: "system", label: "Same as the computer" },
+        ]}
+      />
+    </Container>
   );
 }
-

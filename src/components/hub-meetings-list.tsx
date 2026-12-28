@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { api, type SessionSummary } from "@/lib/api";
 import { reasonOf } from "@/lib/hub-form";
 import type { HubMeetings } from "@/lib/hub-meetings";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 

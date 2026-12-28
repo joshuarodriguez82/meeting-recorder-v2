@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type SessionFull, type SessionSummary } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import { Loader2, Sparkles, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

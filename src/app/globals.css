@@ -7,17 +7,8 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
+  --font-sans: "Open Sans", "Helvetica Neue", Roboto, Arial, sans-serif;
   --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
@@ -56,205 +47,72 @@
   --color-ai-foreground: var(--ai-foreground);
 }
 
+/* The colours of the screens that have not moved to Cloudscape yet, set
+   to Cloudscape's own so the two sit side by side. This block, Tailwind
+   and components/ui go once the last screen has moved. */
 :root {
-  /* Native controls the browser paints itself — <datalist> popups (the
-     Client / Project pickers on the Record tab), <select> menus, date
-     pickers, scrollbars — follow `color-scheme`, NOT our CSS variables.
-     With this undeclared the webview inherits the OS preference, so on
-     a Windows machine set to dark the Client dropdown rendered as a
-     black panel inside an otherwise light app. Declaring it here (and
-     flipping it in .dark below) keeps those OS-drawn surfaces in step
-     with the theme the rest of the app is using. */
+  /* Native controls (date pickers, scrollbars) follow this, not our
+     variables. */
   color-scheme: light;
-
-  /* ── Palette ───────────────────────────────────────────────────────
-     One committed brand colour (deep teal-navy), one action colour
-     (teal), and neutrals tinted toward the brand rather than flat
-     grey: a grey with no hue reads as unchosen, which is most of why
-     the previous theme looked like a template. Violet is reserved for
-     what the AI wrote or suggests (Co-Pilot, briefs), so it reads as a
-     signal, not decoration. */
-  --brand: #0b2f3a;
-  --brand-foreground: #e8f3f5;
-  --ai: #7c3aed;
-  --ai-soft: rgb(124 58 237 / 0.08);
-  --ai-foreground: #5b21b6;
-
-  --background: #f4f7f9;
-  --foreground: #102027;
+  --brand: #161d26;
+  --brand-foreground: #ffffff;
+  --ai: #7300e5;
+  --ai-soft: rgb(115 0 229 / 0.07);
+  --ai-foreground: #5c00b8;
+  --background: #ffffff;
+  --foreground: #0f141a;
   --card: #ffffff;
-  --card-foreground: #102027;
+  --card-foreground: #0f141a;
   --popover: #ffffff;
-  --popover-foreground: #102027;
-  --primary: #0d9488;
+  --popover-foreground: #0f141a;
+  --primary: #006ce0;
   --primary-foreground: #ffffff;
-  --secondary: #eaf0f3;
-  --secondary-foreground: #0b2f3a;
-  --muted: #eef3f6;
-  --muted-foreground: #5b6b77;
-  --accent: #e3f4f1;
-  --accent-foreground: #0b2f3a;
-  --destructive: #dc2626;
-  --border: #e2e8ee;
-  --input: #d5dee5;
-  --ring: #0d9488;
-  --chart-1: #0d9488;
-  --chart-2: #0b2f3a;
-  --chart-3: #7c3aed;
-  --chart-4: #0ea5e9;
-  --chart-5: #f59e0b;
-  --radius: 0.875rem;
-  /* Elevation tinted with the brand, as one soft lift rather than a
-     grey drop shadow. Separate tokens so dark mode can use a genuinely
-     different shadow instead of the same one at another alpha. */
-  --card-shadow: 0 1px 2px 0 rgb(11 47 58 / 0.04), 0 6px 24px -6px rgb(11 47 58 / 0.08);
-  --card-shadow-hover: 0 2px 4px 0 rgb(11 47 58 / 0.05), 0 14px 36px -8px rgb(11 47 58 / 0.14);
-  --sidebar: #0b2f3a;
-  --sidebar-foreground: #d7e5ea;
-  --sidebar-primary: #2dd4bf;
-  --sidebar-primary-foreground: #04201d;
-  --sidebar-accent: rgb(255 255 255 / 0.09);
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: rgb(255 255 255 / 0.08);
-  --sidebar-ring: #2dd4bf;
-  /* Brand-surface accents (sidebar glow, Today hero, logo tile): one
-     place per colour theme instead of hard-coded teal. */
-  --glow: 45 212 191;          /* rgb triplet, used with an alpha */
-  --hero-end: #0f766e;
-  --hero-kicker: #99f6e4;
+  --secondary: #f3f3f7;
+  --secondary-foreground: #0f141a;
+  --muted: #f6f6f9;
+  --muted-foreground: #424650;
+  --accent: #f0fbff;
+  --accent-foreground: #002b66;
+  --destructive: #db0000;
+  --border: #c6c6cd;
+  --input: #8c8c94;
+  --ring: #006ce0;
+  --chart-1: #688ae8;
+  --chart-2: #c33d69;
+  --chart-3: #2ea597;
+  --chart-4: #8456ce;
+  --chart-5: #e07941;
+  --radius: 0.75rem;
+  --card-shadow: none;
+  --card-shadow-hover: none;
+  --glow: 0 108 224;
+  --hero-end: #002b66;
+  --hero-kicker: #75cfff;
 }
 
 .dark {
-  /* Counterpart to the :root declaration — see the comment there. */
   color-scheme: dark;
-  --brand: #0a1f2a;
-  --brand-foreground: #e6eef3;
-  --ai: #a78bfa;
-  --ai-soft: rgb(167 139 250 / 0.12);
-  --ai-foreground: #c4b5fd;
-
-  --background: #0b1620;
-  --foreground: #e6eef3;
-  --card: #111f2b;
-  --card-foreground: #e6eef3;
-  --popover: #13232f;
-  --popover-foreground: #e6eef3;
-  --primary: #14b8a6;
-  --primary-foreground: #032421;
-  --secondary: #182a37;
-  --secondary-foreground: #e6eef3;
-  --muted: #162733;
-  --muted-foreground: #93a6b3;
-  --accent: #123a3a;
-  --accent-foreground: #ccfbf1;
-  --destructive: #f87171;
-  --border: rgb(255 255 255 / 0.08);
-  --input: rgb(255 255 255 / 0.13);
-  --ring: #14b8a6;
-  --chart-1: #2dd4bf;
-  --chart-2: #7dd3fc;
-  --chart-3: #a78bfa;
-  --chart-4: #38bdf8;
-  --chart-5: #fbbf24;
-  /* Dark cards sit slightly lighter than the backdrop; shadows lean on
-     black at higher opacity since a light shadow washes out on dark. */
-  --card-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.30), 0 6px 20px -6px rgb(0 0 0 / 0.40);
-  --card-shadow-hover: 0 2px 4px 0 rgb(0 0 0 / 0.35), 0 14px 32px -8px rgb(0 0 0 / 0.55);
-  --sidebar: #08131b;
-  --sidebar-foreground: #c9d7df;
-  --sidebar-primary: #2dd4bf;
-  --sidebar-primary-foreground: #04201d;
-  --sidebar-accent: rgb(255 255 255 / 0.07);
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: rgb(255 255 255 / 0.07);
-  --sidebar-ring: #2dd4bf;
-  --glow: 45 212 191;
-  --hero-end: #115e59;
-  --hero-kicker: #99f6e4;
-}
-
-/* ── Colour themes (Settings → Appearance) ───────────────────────────
-   Teal is the base palette above. Each theme re-tints only what carries
-   the brand — the sidebar, the action colour, highlights and the hero —
-   and leaves neutrals, status colours and the violet AI marker alone,
-   so warnings and AI-written content read the same in every theme.
-   Light values on `:root[data-accent]:not(.dark)`, dark ones on
-   `.dark[data-accent]`, so neither overrides the other's mode. */
-:root[data-accent="ocean"]:not(.dark) {
-  --brand: #0f2747; --primary: #2563eb; --ring: #2563eb;
-  --accent: #e5eefc; --accent-foreground: #0f2747;
-  --sidebar: #0f2747; --sidebar-primary: #60a5fa; --sidebar-ring: #60a5fa;
-  --chart-1: #2563eb; --glow: 96 165 250; --hero-end: #1d4ed8; --hero-kicker: #bfdbfe;
-}
-.dark[data-accent="ocean"] {
-  --brand: #0c1d36; --primary: #3b82f6; --primary-foreground: #04122b; --ring: #3b82f6;
-  --accent: #142b4d; --accent-foreground: #dbeafe;
-  --sidebar: #08142a; --sidebar-primary: #60a5fa; --sidebar-ring: #60a5fa;
-  --chart-1: #60a5fa; --glow: 96 165 250; --hero-end: #1e40af; --hero-kicker: #bfdbfe;
-}
-:root[data-accent="forest"]:not(.dark) {
-  --brand: #0f2e22; --primary: #059669; --ring: #059669;
-  --accent: #e3f5ec; --accent-foreground: #0f2e22;
-  --sidebar: #0f2e22; --sidebar-primary: #34d399; --sidebar-ring: #34d399;
-  --chart-1: #059669; --glow: 52 211 153; --hero-end: #047857; --hero-kicker: #a7f3d0;
-}
-.dark[data-accent="forest"] {
-  --brand: #0b241b; --primary: #10b981; --primary-foreground: #022417; --ring: #10b981;
-  --accent: #12352a; --accent-foreground: #d1fae5;
-  --sidebar: #071a13; --sidebar-primary: #34d399; --sidebar-ring: #34d399;
-  --chart-1: #34d399; --glow: 52 211 153; --hero-end: #065f46; --hero-kicker: #a7f3d0;
-}
-:root[data-accent="ember"]:not(.dark) {
-  --brand: #3a1a0e; --primary: #ea580c; --ring: #ea580c;
-  --accent: #fdeee4; --accent-foreground: #3a1a0e;
-  --sidebar: #3a1a0e; --sidebar-primary: #fb923c; --sidebar-ring: #fb923c;
-  --chart-1: #ea580c; --glow: 251 146 60; --hero-end: #c2410c; --hero-kicker: #fed7aa;
-}
-.dark[data-accent="ember"] {
-  --brand: #2a130a; --primary: #f97316; --primary-foreground: #2a1204; --ring: #f97316;
-  --accent: #3a1d10; --accent-foreground: #ffedd5;
-  --sidebar: #1c0d06; --sidebar-primary: #fb923c; --sidebar-ring: #fb923c;
-  --chart-1: #fb923c; --glow: 251 146 60; --hero-end: #9a3412; --hero-kicker: #fed7aa;
-}
-:root[data-accent="graphite"]:not(.dark) {
-  --brand: #16191f; --primary: #334155; --ring: #475569;
-  --accent: #eceff3; --accent-foreground: #16191f;
-  --sidebar: #16191f; --sidebar-primary: #cbd5e1; --sidebar-primary-foreground: #0f172a;
-  --sidebar-ring: #cbd5e1;
-  --chart-1: #475569; --glow: 148 163 184; --hero-end: #334155; --hero-kicker: #e2e8f0;
-}
-.dark[data-accent="graphite"] {
-  --brand: #111318; --primary: #cbd5e1; --primary-foreground: #0f172a; --ring: #94a3b8;
-  --accent: #232832; --accent-foreground: #f1f5f9;
-  --sidebar: #0b0d11; --sidebar-primary: #e2e8f0; --sidebar-primary-foreground: #0f172a;
-  --sidebar-ring: #cbd5e1;
-  --chart-1: #94a3b8; --glow: 148 163 184; --hero-end: #1e293b; --hero-kicker: #e2e8f0;
-}
-
-/* The navigation rail is always the dark brand surface, in both themes.
-   Everything inside it (activity centre, recording strip, storage
-   readout, tooltips' triggers) is styled with the ordinary tokens —
-   so instead of restyling each, the rail re-points those tokens at its
-   own dark palette and they all follow. */
-.rail {
-  color-scheme: dark;
-  --background: var(--sidebar);
-  --foreground: #eaf3f6;
-  --card: rgb(255 255 255 / 0.05);
-  --card-foreground: #eaf3f6;
-  --muted: rgb(255 255 255 / 0.06);
-  --muted-foreground: #8fb0ba;
-  --accent: var(--sidebar-accent);
-  --accent-foreground: var(--sidebar-accent-foreground);
-  --border: var(--sidebar-border);
-  --input: rgb(255 255 255 / 0.12);
-  --primary: var(--sidebar-primary);
-  --primary-foreground: var(--sidebar-primary-foreground);
-  --ring: var(--sidebar-ring);
-  background:
-    radial-gradient(120% 60% at 0% 0%, rgb(var(--glow) / 0.10), transparent 60%),
-    var(--sidebar);
-  color: var(--foreground);
+  --ai: #bf80ff;
+  --ai-soft: rgb(191 128 255 / 0.12);
+  --ai-foreground: #d3a8ff;
+  --background: #161d26;
+  --foreground: #ebebf0;
+  --card: #161d26;
+  --card-foreground: #ebebf0;
+  --popover: #1b232d;
+  --popover-foreground: #ebebf0;
+  --primary: #42b4ff;
+  --primary-foreground: #0f141a;
+  --secondary: #232b37;
+  --secondary-foreground: #ebebf0;
+  --muted: #1b232d;
+  --muted-foreground: #a4a4ad;
+  --accent: #001129;
+  --accent-foreground: #b8e7ff;
+  --destructive: #ff7a7a;
+  --border: #424650;
+  --input: #656871;
+  --ring: #42b4ff;
 }
 
 /* Status banners written for light mode (bg-amber-50 + text-amber-900
@@ -310,4 +168,22 @@
   .tabular-nums, time {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/* The app's own frame. */
+#top-bar {
+  position: sticky;
+  inset-block-start: 0;
+  /* Above the layout's own bar, below its dialogs. */
+  z-index: 1002;
+}
+/* The one red thing on the bar, so it reads as "recording" at a glance. */
+#top-bar .recording-dot {
+  fill: #ff5d64;
+  stroke: none;
+}
+.start-screen {
+  max-inline-size: 640px;
+  margin-inline: auto;
+  padding: 30vh 24px 24px;
 }

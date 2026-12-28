@@ -12,7 +12,7 @@ import { countUnnamed } from "@/lib/hub-meetings";
 import { callClock } from "@/lib/recap";
 import { useRecordingStatus } from "@/lib/recording-status";
 import { RecapBody } from "./live-recap";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -1201,7 +1201,7 @@ function ScreenshotsView({ session }: { session: SessionFull }) {
 
       {zoomed !== null && baseUrl && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+          className="fixed inset-0 z-[3000] flex items-center justify-center bg-black/80 p-6"
           onClick={() => setZoomed(null)}
           role="dialog"
           aria-modal="true"

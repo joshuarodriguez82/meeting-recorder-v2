@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api, type Meeting, type ReferencedDocument, type SessionSummary,
 } from "@/lib/api";
-import { toast } from "sonner";
+import { toast } from "@/lib/notify";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
