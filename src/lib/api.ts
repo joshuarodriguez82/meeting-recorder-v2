@@ -153,6 +153,17 @@ export interface HubConnection {
   legacy_bindings?: number;
 }
 
+// How far "Send past meetings" has got since the app started. A meeting
+// the hub has already counts as sent. `finished_at` is null while it runs.
+export interface HubProgress {
+  total: number;
+  sent: number;
+  failed: { session_id: string; reason: string }[];
+  // Of those not sent: could not be reached, tried again shortly.
+  waiting: number;
+  finished_at: string | null;
+}
+
 export interface HubSyncResult {
   ok: boolean;
   skipped?: boolean;
@@ -1226,6 +1237,7 @@ export const api = {
   // what the hub lacks, so a repeat is harmless.
   hubSyncAll: (): Promise<{ ok: boolean; queued: number; skipped_no_client: number }> =>
     request("/hub/sync-all", { method: "POST" }),
+  hubProgress: (): Promise<HubProgress> => request("/hub/progress"),
   hubSync: (body: { session_id: string; force?: boolean }): Promise<HubSyncResult> =>
     request("/hub/sync", { method: "POST", body: JSON.stringify(body) }),
 

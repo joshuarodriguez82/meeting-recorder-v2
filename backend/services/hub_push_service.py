@@ -478,6 +478,15 @@ _TABLE_RULE_RE = re.compile(r"^[\s|:\-]*-[\s|:\-]*$")
 # What the hub takes: entries in "done", and characters in each.
 _MAX_DONE = 30
 _MAX_ENTRY = 500
+# The hub takes this many bytes of record in all, however many entries.
+_MAX_RECORD_BYTES = 8192
+# What it stores beside what is sent, and counts too.
+_RECORD_DEFAULTS: Dict[str, Any] = {
+    "decisions": [], "files": [], "commits": [], "open_questions": [],
+    "artifacts": [], "visibility": "members"}
+# Shortening a record stops here before it takes from everything alike.
+_MIN_DONE = 10
+_REST = "The rest of the summary is in Meeting Recorder"
 # A task title that still reads on a board.
 _MAX_TITLE = 80
 # Less of a reason than this says nothing.
@@ -678,6 +687,39 @@ def _short_title(text: str, limit: int) -> str:
         return text
     head, space, _ = text[:limit].rpartition(" ")
     return (head if space else text[:limit - 1]).rstrip() + "…"
+
+
+def _record_bytes(args: Dict[str, Any]) -> int:
+    """What the hub counts of a record. The attendees have their own limit."""
+    counted = {**_RECORD_DEFAULTS,
+               **{k: v for k, v in args.items() if k != "attendees"}}
+    return len(json.dumps(counted, ensure_ascii=False, separators=(",", ":"))
+               .encode("utf-8", "replace"))
+
+
+def _fit_record(args: Dict[str, Any]) -> Dict[str, Any]:
+    """``args`` as they are, or cut to what the hub takes in one record: it
+    refuses a longer one whole. First what is also elsewhere is shortened
+    (an action item is a task too, with its whole text), then the end of
+    the summary goes, and only then everything alike."""
+    def fits() -> bool:
+        return _record_bytes(args) <= _MAX_RECORD_BYTES
+
+    if fits():
+        return args
+    args = {**args, "next_steps": [
+        _short_title(s, 160) for s in args["next_steps"]]}
+    lines = args["done"]
+    while not fits() and len(lines) > _MIN_DONE:
+        lines = lines[:-1]
+        args["done"] = lines + [_REST]
+    for width in (300, 200, 120, 60, 20):
+        if fits():
+            break
+        for key in ("done", "next_steps", "decisions", "open_questions"):
+            if key in args:
+                args[key] = [_short_title(s, width) for s in args[key]]
+    return args
 
 
 def _task_args(item: Any, record: str, recorder_project: str) -> Dict[str, Any]:
@@ -1939,7 +1981,7 @@ class HubPushService:
         # The session record goes once, and is corrected when what it would
         # say has changed: processed again, renamed, a speaker named.
         send_session = sent["session"] != session_fp
-        held_back = False
+        held_back = ""
         named = _naming(session)
         new: List[Tuple[str, Any]] = []
         seen = set(sent["tasks"])
@@ -1960,6 +2002,7 @@ class HubPushService:
                 "session_pushed": False,
                 "tasks_created": 0,
                 "refused": 0,
+                "problem": "",
             }
 
         if target.unsettled:
@@ -1972,12 +2015,15 @@ class HubPushService:
         # push here, not after the hub has something nobody remembers.
         self._save_sent(target, sid, sent)
         if send_session:
-            if self._put_record(
-                    hub_url, token, target, sid, session_args, sent):
+            # Fitted here and not before: the fingerprint is of all the
+            # meeting says, so a change in what was cut counts too.
+            held_back = self._put_record(
+                hub_url, token, target, sid, _fit_record(session_args), sent)
+            if held_back:
+                send_session = False
+            else:
                 sent["session"] = session_fp
                 sent.pop("sending", None)
-            else:
-                send_session, held_back = False, True
             self._save_sent(target, sid, sent)
 
         created = unsure = 0
@@ -2032,16 +2078,19 @@ class HubPushService:
         if refusals and len(refusals) == len(new) and not send_session:
             raise refusals[0]
 
-        note = f"ok: session={sid} tasks={created}"
+        problems = []
         if held_back:
-            note = f"record of session {sid} not sent or not corrected yet; {note[4:]}"
+            problems.append(f"record not sent or not corrected yet: {held_back}")
         if unsure:
-            note = (f"{unsure} task(s) of session {sid} may or may not have "
-                    "arrived and could not be looked up on the hub; looked "
-                    "up again with the next send")
+            problems.append(
+                f"{unsure} task(s) may or may not have arrived and could not "
+                "be looked up on the hub; looked up again with the next send")
         if refusals:
-            note = (f"{len(refusals)} of {len(new)} items refused by the hub: "
-                    f"{refusals[0]}")
+            problems.append(f"{len(refusals)} of {len(new)} items refused by "
+                            f"the hub: {refusals[0]}")
+        problem = "; ".join(problems)
+        note = (f"session {sid}: {problem}" if problem
+                else f"ok: session={sid} tasks={created}")
         self._record_result(target.scope, ok=True, note=note, session_id=sid or None)
         with self._ctx_lock:
             self._ctx_cache.pop(_context_key(target.scope, target.client), None)
@@ -2052,6 +2101,7 @@ class HubPushService:
             "session_pushed": send_session,
             "tasks_created": created,
             "refused": len(refusals),
+            "problem": problem,
         }
 
     def _task_is_sent(self, target: "_Target", sid: str, sent: Sent,
@@ -2127,10 +2177,10 @@ class HubPushService:
     def _put_record(
         self, hub_url: str, token: str, target: "_Target", sid: str,
         session_args: Dict[str, Any], sent: Sent,
-    ) -> bool:
+    ) -> str:
         """Record a meeting on the hub, or correct the record that is
-        there: a second one would stand beside it. False: to be tried
-        again.
+        there: a second one would stand beside it. Returns what kept it
+        from the hub, to be tried again, or "".
 
         What is about to be sent is noted first. An answer that got lost
         then looks like what it is, and not like a meeting that was never
@@ -2155,12 +2205,12 @@ class HubPushService:
             given = _RECORD_ID_RE.search(reply or "")
             if given:
                 sent["record"] = given.group(1)
-            return True
+            return ""
         records = self._records(hub_url, token, target)
         if records is None:
             logger.warning("context hub: its list of meetings could not be "
                            f"read, so session {sid} is not sent or corrected")
-            return False
+            return "the hub's list of meetings could not be read"
         ref = f"meeting-recorder:{sid}"
         record = next((r for r in records if any(
             isinstance(link, dict) and link.get("id") == ref
@@ -2173,11 +2223,11 @@ class HubPushService:
         if record is None:
             # Deleted on the hub: no reason to record it again.
             logger.info(f"context hub: no record of session {sid} to correct")
-            return True
+            return ""
         sent["record"] = str(record.get("id") or "")
         version = record.get("version")
         if not isinstance(version, int):
-            return False
+            return "the hub did not say which version it has"
         known = sent.get("version", 1)
         # One further, and saying what we last tried to send: that was us,
         # and the answer got lost.
@@ -2187,7 +2237,7 @@ class HubPushService:
         if not ours:
             logger.info(f"context hub: the record of session {sid} was "
                         f"edited there and is left as it is")
-            return True
+            return ""
         # A list that is left out would keep what it says now.
         fields: Dict[str, Any] = {
             "decisions": [], "open_questions": [], "attendees": [],
@@ -2214,14 +2264,14 @@ class HubPushService:
             if before:
                 sent["sending"] = before
             self._forget_records(target)
-            return False
+            return str(e)
         except HubTransient:
             self._forget_records(target)
             raise
         sent["version"] = version + 1
         record.update(version=version + 1, goal=fields["goal"],
                       done=fields["done"], nextSteps=fields["next_steps"])
-        return True
+        return ""
 
     def _records(
         self, hub_url: str, token: str, target: "_Target"

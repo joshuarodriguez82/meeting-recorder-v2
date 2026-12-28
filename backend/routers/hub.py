@@ -110,7 +110,7 @@ async def hub_sync_all():
                    "rejected its token): set it up in Settings first",
         )
     rows = await asyncio.to_thread(svc.session_svc.list_sessions)
-    queued = 0
+    ids = []
     skipped_no_client = 0
     for row in rows or []:
         if not row.get("has_summary"):
@@ -118,9 +118,19 @@ async def hub_sync_all():
         if not (row.get("client") or "").strip():
             skipped_no_client += 1
             continue
-        worker.enqueue(row["session_id"])
-        queued += 1
-    return {"ok": True, "queued": queued, "skipped_no_client": skipped_no_client}
+        ids.append(row["session_id"])
+    worker.start_run(ids)
+    return {"ok": True, "queued": len(ids), "skipped_no_client": skipped_no_client}
+
+
+@routes.get("/hub/progress")
+async def hub_progress():
+    """How far the last "Send past meetings" since the app started has got."""
+    worker = getattr(srv().svc, "hub_push_worker", None)
+    if worker is None:
+        return {"total": 0, "sent": 0, "failed": [], "waiting": 0,
+                "finished_at": None}
+    return worker.progress()
 
 
 @routes.get("/hub/bindings")

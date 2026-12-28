@@ -31,7 +31,8 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from typing import Callable, Optional
+from datetime import datetime, timezone
+from typing import Callable, Iterable, Optional
 
 from utils.logger import get_logger
 
@@ -230,10 +231,19 @@ class HubPushWorker:
     Built like ExportWorker: never blocks record -> finalize -> process,
     coalesces pending pushes per session_id, retries only on HubTransient,
     and drops on HubBindingBroken / HubPermanent.
+
+    ``do_push`` returns what kept part of the meeting from the hub, or
+    nothing. Sending all past meetings is a run (``start_run``), and
+    ``progress`` says how far it has got.
     """
 
     def __init__(self, do_push: Callable[[str], object]):
         self._do_push = do_push
+        self._open: set[str] = set()        # of the run, not settled yet
+        self._waiting: set[str] = set()     # of those, to be tried again
+        self._failed: dict[str, str] = {}   # session_id -> why
+        self._total = 0
+        self._finished_at: Optional[str] = None
         self._q: "queue.Queue[tuple[str, int]]" = queue.Queue()
         self._pending: set[str] = set()
         self._lock = threading.Lock()
@@ -255,6 +265,42 @@ class HubPushWorker:
         except Exception as e:  # noqa: BLE001
             logger.warning(f"context hub push enqueue failed: {e}")
 
+    def start_run(self, session_ids: Iterable[str]) -> None:
+        """Queue these meetings and count them. Takes the place of a run
+        that is not finished: its meetings are still sent."""
+        ids = [s for s in dict.fromkeys(session_ids) if (s or "").strip()]
+        with self._lock:
+            self._open, self._waiting, self._failed = set(ids), set(), {}
+            self._total = len(ids)
+            self._finished_at = None
+        for session_id in ids:
+            self.enqueue(session_id)
+
+    def progress(self) -> dict:
+        with self._lock:
+            return {
+                "total": self._total,
+                "sent": self._total - len(self._open) - len(self._failed),
+                "failed": [{"session_id": s, "reason": why}
+                           for s, why in self._failed.items()],
+                "waiting": len(self._waiting),
+                "finished_at": self._finished_at,
+            }
+
+    def _settle(self, session_id: str, problem: str) -> None:
+        """A meeting of the run is through, with ``problem`` or without."""
+        with self._lock:
+            self._waiting.discard(session_id)
+            if session_id in self._open:
+                self._open.discard(session_id)
+                if problem:
+                    self._failed[session_id] = problem
+                if not self._open:
+                    self._finished_at = datetime.now(timezone.utc).isoformat()
+            elif not problem:
+                # It failed in the run and arrived after all.
+                self._failed.pop(session_id, None)
+
     def _run(self) -> None:
         from services.hub_push_service import (
             HubBindingBroken,
@@ -268,10 +314,14 @@ class HubPushWorker:
                 if attempt == 0:
                     with self._lock:
                         self._pending.discard(session_id)
+                problem: Optional[str] = None
                 try:
-                    self._do_push(session_id)
+                    problem = str(self._do_push(session_id) or "")
                 except HubTransient as e:
                     if attempt < len(_RETRY_DELAYS_S):
+                        with self._lock:
+                            if session_id in self._open:
+                                self._waiting.add(session_id)
                         delay = _RETRY_DELAYS_S[attempt]
                         logger.warning(
                             f"context hub push {session_id} transient failure "
@@ -287,18 +337,24 @@ class HubPushWorker:
                             f"context hub push {session_id} failed after "
                             f"{attempt + 1} attempts: {e} — giving up"
                         )
+                        problem = str(e)
                 except HubBindingBroken as e:
+                    problem = str(e)
                     logger.error(
                         f"context hub push {session_id}: binding broken ({e}) — "
                         f"not retrying; re-bind in Settings"
                     )
                 except HubPermanent as e:
+                    problem = str(e)
                     logger.error(
                         f"context hub push {session_id}: rejected ({e}) — not retrying"
                     )
                 except Exception as e:  # noqa: BLE001
+                    problem = f"unexpected error: {e}"
                     logger.error(
                         f"context hub push {session_id}: unexpected error: {e} — not retrying"
                     )
+                if problem is not None:
+                    self._settle(session_id, problem)
             finally:
                 self._q.task_done()

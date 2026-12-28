@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type HubConnection, type SessionSummary } from "@/lib/api";
+import { api, type HubConnection, type HubProgress, type SessionSummary } from "@/lib/api";
 import { confirmDialog } from "@/lib/confirm";
 import { hubFormChanged, reasonOf } from "@/lib/hub-form";
 import { hubMeetingsToFix } from "@/lib/hub-meetings";
+import { hubSending } from "@/lib/hub-progress";
 import { HubMeetingsList } from "@/components/hub-meetings-list";
+import { HubSendProgress } from "@/components/hub-send-progress";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -51,6 +53,7 @@ export function HubConnectionCard({
   const [workspaceId, setWorkspaceId] = useState("");
   const [busy, setBusy] = useState<"" | "save" | "sync" | "disconnect">("");
   const [error, setError] = useState("");
+  const [progress, setProgress] = useState<HubProgress | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -66,6 +69,33 @@ export function HubConnectionCard({
   }, []);
 
   useEffect(() => { void reload(); }, [reload]);
+
+  // Read once when the card opens, then every two seconds while meetings
+  // are being sent. `sending` turning false ends it.
+  const sending = hubSending(progress);
+  useEffect(() => {
+    let gone = false;
+    const read = async () => {
+      try {
+        const p = await api.hubProgress();
+        if (!gone) setProgress(p);
+      } catch { /* the app's own notice says when the backend is away */ }
+    };
+    void read();
+    if (!sending) return () => { gone = true; };
+    const timer = setInterval(() => void read(), 2000);
+    return () => { gone = true; clearInterval(timer); };
+  }, [sending]);
+
+  // A send that is through changes the count and the last result. Only
+  // those are read again: the fields may hold something not saved yet.
+  const finishedAt = progress?.finished_at;
+  useEffect(() => {
+    if (!finishedAt) return;
+    let gone = false;
+    api.hubConnection().then((c) => { if (!gone) setConn(c); }, () => {});
+    return () => { gone = true; };
+  }, [finishedAt]);
 
   const connected = !!conn?.connected;
   const tokenSaved = connected && !!conn?.token_present;
@@ -142,6 +172,7 @@ export function HubConnectionCard({
       const skipped = res.skipped_no_client
         ? ` ${res.skipped_no_client} without a client were left out.`
         : "";
+      setProgress(await api.hubProgress());
       toast.success(
         res.queued
           ? `Sending ${res.queued} meeting${res.queued === 1 ? "" : "s"} in the background.${skipped}`
@@ -281,10 +312,10 @@ export function HubConnectionCard({
           <Button
             variant="outline"
             onClick={syncAll}
-            disabled={!!busy || !connected || !conn?.token_present || !!conn?.broken}
+            disabled={!!busy || sending || !connected || !conn?.token_present || !!conn?.broken}
             title={connected ? undefined : "Connect first to send past meetings"}
           >
-            {busy === "sync" && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+            {(busy === "sync" || sending) && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
             Send past meetings
           </Button>
           {connected && (
@@ -293,6 +324,9 @@ export function HubConnectionCard({
             </Button>
           )}
         </div>
+        {connected && progress && (
+          <HubSendProgress progress={progress} sessions={sessions} />
+        )}
         {error ? (
           <p className="flex items-start gap-2 text-sm text-destructive" role="alert">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
