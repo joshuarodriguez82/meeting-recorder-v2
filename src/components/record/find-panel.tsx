@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Box from "@cloudscape-design/components/box";
-import Button from "@cloudscape-design/components/button";
+import Button, { type ButtonProps } from "@cloudscape-design/components/button";
 import Container from "@cloudscape-design/components/container";
 import Header from "@cloudscape-design/components/header";
 import Input from "@cloudscape-design/components/input";
@@ -10,6 +10,7 @@ import SegmentedControl from "@cloudscape-design/components/segmented-control";
 import SpaceBetween from "@cloudscape-design/components/space-between";
 import { api, type SemanticSearchResult } from "@/lib/api";
 import { clock } from "@/lib/elapsed";
+import { useKeptFocus } from "@/lib/use-kept-focus";
 import { askContext, findParts, type LiveSegment } from "@/lib/live-transcript";
 import { citedInline, SourceList, sourceNames } from "@/components/common/cited";
 import { Prose } from "@/components/common/prose";
@@ -47,6 +48,7 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
   useEffect(() => () => request.current?.abort(), []);
 
   const streaming = state === "streaming";
+  const press = useKeptFocus<ButtonProps.Ref>(streaming);
   const known = useMemo(() => voices(segments), [segments]);
   const matches = useMemo(() => (found
     ? segments.filter((s) => s.text.toLowerCase().includes(found.toLowerCase())) : []),
@@ -112,8 +114,8 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
           {/* Two buttons and not one that changes: that one would still
               send the form with the click that stopped it. */}
           {streaming
-            ? <Button key="stop" formAction="none" onClick={stop}>Stop</Button>
-            : <Button key="ask" formAction="submit" disabled={!query.trim()}>{where === "find" ? "Find" : "Ask"}</Button>}
+            ? <Button key="stop" ref={press} formAction="none" onClick={stop}>Stop</Button>
+            : <Button key="ask" ref={press} formAction="submit" disabled={!query.trim()}>{where === "find" ? "Find" : "Ask"}</Button>}
         </form>
         {where === "find" ? (
           <>
@@ -150,7 +152,7 @@ export function FindPanel({ segments }: { segments: LiveSegment[] }) {
                 {where === "ask" ? "Reading the call" : "Searching your meetings"}
               </Status>
             )}
-            {error && <Status type="error">{error}</Status>}
+            {error && <div role="alert"><Status type="error">{error}</Status></div>}
             {sources.length > 0 && (
               <SourceList sources={sources} />
             )}

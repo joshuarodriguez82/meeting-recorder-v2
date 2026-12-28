@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Badge from "@cloudscape-design/components/badge";
 import Box from "@cloudscape-design/components/box";
-import Button from "@cloudscape-design/components/button";
+import Button, { type ButtonProps } from "@cloudscape-design/components/button";
 import Container from "@cloudscape-design/components/container";
 import ContentLayout from "@cloudscape-design/components/content-layout";
 import Header from "@cloudscape-design/components/header";
@@ -20,6 +20,7 @@ import type { OpenMeeting } from "@/lib/meeting-tabs";
 import { navView } from "@/lib/nav";
 import { counted } from "@/lib/table-prefs";
 import { useAnswer } from "@/lib/use-answer";
+import { useKeptFocus } from "@/lib/use-kept-focus";
 import { useLoaded } from "@/lib/use-loaded";
 import { Alerted } from "@/components/common/alerted";
 import { DataTable } from "@/components/common/data-table";
@@ -58,6 +59,7 @@ export function KnowledgeView({ sessions, onOpenSession }: {
   const [client, setClient] = useState("");
   const [project, setProject] = useState("");
   const { answers, streaming, ask, stop, clear } = useAnswers();
+  const press = useKeptFocus<ButtonProps.Ref>(streaming);
   const query = text.trim();
   const clients = useMemo(() => clientsOf(sessions), [sessions]);
   const projects = useMemo(() => (client ? projectsOf(sessions, client) : []), [sessions, client]);
@@ -86,8 +88,8 @@ export function KnowledgeView({ sessions, onOpenSession }: {
                 clearAriaLabel="Clear"
               />
               {streaming
-                ? <Button key="stop" onClick={stop}>Stop</Button>
-                : <Button key="answer" variant="primary" disabled={!query} onClick={answerIt}>Answer</Button>}
+                ? <Button key="stop" ref={press} onClick={stop}>Stop</Button>
+                : <Button key="answer" ref={press} variant="primary" disabled={!query} onClick={answerIt}>Answer</Button>}
             </div>
             <SpaceBetween direction="horizontal" size="xs" alignItems="center">
               <SegmentedControl
@@ -178,8 +180,12 @@ function ByWords({ sessions, of: { query, client, project }, spoken, onSpoken, o
         noun={["match", "matches"]}
         items={hits}
         rowId={(h) => h.meeting.session_id}
+        loading={reading && !hits.length}
+        pageKey={[query, client, project].join("|")}
         plainWhenShort
-        empty={`Nothing with "${query}"${spoken ? ", in the transcripts neither. Search by meaning finds other words for it." : "."}`}
+        empty={spoken
+          ? `Nothing with "${query}", nor in the transcripts. Search by meaning finds other words for it.`
+          : `Nothing with "${query}".`}
         actions={!spoken && !hits.length && missed.length > 0 && (
           <Button onClick={onSpoken}>Search inside transcripts</Button>
         )}
@@ -244,6 +250,7 @@ function ByMeaning({ of: { query, client, project }, onOpenSession }: {
       items={got.answer ?? []}
       rowId={(r) => (r.source === "document" ? `${r.doc_path}|${r.text}` : `${r.session_id}|${r.start_s}`)}
       loading={!got.answer}
+      pageKey={[query, client, project].join("|")}
       plainWhenShort
       empty="Nothing found. Try other words, or see in Settings, under Semantic Index, whether your meetings are indexed."
       columns={[
@@ -256,7 +263,7 @@ function ByMeaning({ of: { query, client, project }, onOpenSession }: {
           cell: (r) => (r.source === "document" ? (
             <SpaceBetween size="xxs">
               <span>{r.doc_name || "Untitled document"} <Badge>Document</Badge></span>
-              <Box variant="small">{r.doc_path}</Box>
+              <Box variant="small">{r.client || "No client"}, <span className="path">{r.doc_path}</span></Box>
             </SpaceBetween>
           ) : (
             <SpaceBetween size="xxs">

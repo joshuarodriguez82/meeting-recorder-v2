@@ -1380,6 +1380,15 @@ const CHECKS = {
     await page.getByRole('tab', { name: 'Actions', selected: true }).waitFor({ state: 'visible' });
   },
 
+  async 'commitments: a refresh that fails is said'(page) {
+    await openCommitments(page, PROMISES);
+    await visible(mainPart(page), /Send the revised diagram/);
+    await page.route(`${API}/commitments*`, (route) => route.fulfill({ status: 500, json: { detail: 'the folder is not there' }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } }));
+    await mainPart(page).getByRole('button', { name: 'Refresh' }).click();
+    await visible(mainPart(page), /the folder is not there/);
+    await visible(mainPart(page), /Send the revised diagram/);
+  },
+
   async 'commitments: what is still awaited shows, with what was said'(page) {
     await openCommitments(page, PROMISES);
     await visible(mainPart(page), /Send the call volumes/);
@@ -1640,6 +1649,23 @@ const CHECKS = {
     await page.getByRole('tab', { name: 'Overview' }).waitFor({ state: 'visible' });
   },
 
+  async 'knowledge: the keyboard keeps its place, and a failure is read out'(page) {
+    await answers(page, [['sources', []], ['error', { error: 'the service is busy' }]]);
+    await openKnowledge(page, 'how long until we know?');
+    await mainPart(page).getByRole('button', { name: 'Answer', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('alert').filter({ hasText: 'the service is busy' }).waitFor({ state: 'visible' });
+    same(await page.evaluate(() => document.activeElement?.textContent), 'Answer', 'the focus is on');
+  },
+
+  async 'knowledge: other words start on the first page'(page) {
+    await openKnowledge(page, 'billing');
+    await mainPart(page).getByRole('button', { name: /^(Page )?3( of|$)/ }).first().click();
+    await visible(mainPart(page), /./);
+    await searchBox(page).fill('queue');
+    await visible(mainPart(page), 'Acme design workshop');
+  },
+
   async 'knowledge: an answer that fails says why'(page) {
     await answers(page, [['sources', []], ['error', { error: 'the service is busy' }]]);
     await openKnowledge(page, 'how long until we know?');
@@ -1673,6 +1699,17 @@ const CHECKS = {
     await writeBrief(page);
     await visible(mainPart(page), /Billing goes/);
     same([sent[0].client, sent[0].project], ['Acme', ''], 'read');
+  },
+
+  async 'prep: a project can do without its client'(page) {
+    const sent = await catchCalls(page, 'POST', '/prep-brief', BRIEF);
+    await openPrep(page);
+    await pickForBrief(page, 'Project', 'Phase 1');
+    await visible(mainPart(page), 'Globex weekly status');
+    await subject(page).fill('Steering call');
+    await writeBrief(page);
+    await visible(mainPart(page), /Billing goes/);
+    same([sent[0].client, sent[0].project], ['', 'Phase 1'], 'read');
   },
 
   async 'prep: a brief that is not written says why, and nothing typed is lost'(page) {
@@ -1727,6 +1764,17 @@ const CHECKS = {
     await page.getByRole('dialog').getByRole('button', { name: /import/i }).click();
     await visible(mainPart(page), 'Send Acme the call flow export');
     same(sent.map((b) => b.text), ['My day, as text'], 'sent');
+  },
+
+  async 'today: a press beside the import does not lose the text'(page) {
+    await changeReply(page, '/briefing/today', () => ({}));
+    await openToday(page);
+    await mainPart(page).getByRole('button', { name: 'Import briefing' }).click();
+    const box = page.getByRole('dialog').getByRole('textbox');
+    await box.fill('My day, as text');
+    await page.mouse.click(20, 500);
+    await page.waitForTimeout(300);
+    same(await box.inputValue(), 'My day, as text', 'the text');
   },
 
   async 'today: one that cannot be read is not said to be missing'(page) {
@@ -1946,6 +1994,34 @@ const CHECKS = {
     await saveFolder(page, /Designated Folder/i);
     await visible(page, /Designated folder (set|saved)/i);
     same([synced.length, saved], [1, [{ export_folder: '/shared/new' }]], 'sent');
+  },
+
+  async 'clients: a folder that is read late is shown, and not taken away by Save'(page) {
+    let broken = true;
+    await page.route(`${API}/clients/config`, (route) => (broken
+      ? route.fulfill({ status: 500, json: { detail: 'locked' }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } })
+      : route.fulfill({ status: 200, json: { acme: client({ export_folder: '/Users/you/Acme', knowledge_folder: '/Users/you/Docs' }) }, headers: { 'access-control-allow-origin': APP, 'access-control-allow-credentials': 'true' } })));
+    await open(page);
+    await goTo(page, 'Clients');
+    await seen(mainPart(page), /^Acme$/).click();
+    await part(page, 'Folders');
+    await visible(mainPart(page), 'Copy to');
+    broken = false;
+    await page.getByRole('button', { name: 'Sync now' }).waitFor({ state: 'visible' });
+    same([await page.getByRole('textbox', { name: 'Copy to' }).inputValue(), await page.getByRole('textbox', { name: 'Read from' }).inputValue()],
+      ['/Users/you/Acme', '/Users/you/Docs'], 'the folders');
+    assert(await page.getByRole('button', { name: 'Save the designated folder' }).isDisabled(), 'there is something to save');
+  },
+
+  async 'clients: a new one that is there already is opened, as it is spelled'(page) {
+    await openClients(page);
+    const added = await catchCalls(page, 'PUT', '/clients/config/*', { ok: true, export_folder: '', knowledge_folder: '' });
+    await page.getByRole('button', { name: /new client/i }).click();
+    await page.getByRole('dialog').getByRole('textbox').fill('acme');
+    await visible(page.getByRole('dialog'), /Acme already exists/);
+    await inDialog(page, 'Open');
+    await page.getByRole('heading', { name: 'Acme', exact: true }).first().waitFor({ state: 'visible' });
+    same(added, [], 'saved');
   },
 
   async 'clients: a knowledge folder is indexed once set, and says what it left out'(page) {

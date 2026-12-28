@@ -100,6 +100,11 @@ export function CommitmentsView({ onOpenSession }: { onOpenSession: OpenMeeting 
 
   return (
     <>
+      {!!found.error && (
+        <Alerted type="warning" header="This list may be out of date">
+          It could not be loaded again: {found.error instanceof Error ? found.error.message : String(found.error)}
+        </Alerted>
+      )}
       <DataTable<Commitment>
         id="commitments"
         title="Commitments"

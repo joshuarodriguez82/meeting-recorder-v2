@@ -428,7 +428,8 @@ export default function Home() {
     if (
       nav === "sessions" || nav === "follow-ups"
       || nav === "decisions" || nav === "clients"
-      || nav === "engagements"
+      || nav === "engagements" || nav === "insights"
+      || nav === "knowledge-base" || nav === "prep-brief"
     ) {
       reloadSessions();
     }

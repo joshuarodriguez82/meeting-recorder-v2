@@ -35,6 +35,9 @@ export interface DataTableProps<T> {
    *  undoes it. A change goes back to the first page. */
   filterKey?: string;
   onClearFilters?: () => void;
+  /** What the rows were asked for with, where it hides none of them.
+   *  A change goes back to the first page too. */
+  pageKey?: string;
   actions?: ReactNode;
   loading?: boolean;
   /** Said when there are no rows at all. */
@@ -59,7 +62,7 @@ export interface DataTableProps<T> {
  */
 export function DataTable<T>({
   id, title, description, noun, items, total = items.length, rowId, columns,
-  defaultSort, searchText, searchPlaceholder, filters, filterKey = "",
+  defaultSort, searchText, searchPlaceholder, filters, filterKey = "", pageKey = "",
   onClearFilters, actions, loading = false, empty, activeId, section = false, footer,
   plainWhenShort = false, embedded = false, selection,
 }: DataTableProps<T>) {
@@ -80,9 +83,10 @@ export function DataTable<T>({
       ? { defaultState: { sortingColumn: sortColumn, isDescending: defaultSort?.descending } }
       : {},
   });
-  const [shownKey, setShownKey] = useState(filterKey);
-  if (filterKey !== shownKey) {
-    setShownKey(filterKey);
+  const asked = `${filterKey}\n${pageKey}`;
+  const [shownKey, setShownKey] = useState(asked);
+  if (asked !== shownKey) {
+    setShownKey(asked);
     collection.setCurrentPage(1);
   }
   const searching = !!filterProps.filteringText;

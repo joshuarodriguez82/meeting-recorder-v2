@@ -31,7 +31,10 @@ export function ImportDialog({ onDone, onClose }: {
       visible
       size="large"
       header="Import a briefing"
-      onDismiss={() => { if (!busy) onClose(); }}
+      onDismiss={({ detail }) => {
+        // A press beside the window must not lose what was pasted.
+        if (!busy && detail.reason !== "overlay") onClose();
+      }}
       footer={(
         <SpaceBetween direction="horizontal" size="xs">
           <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void send()}>

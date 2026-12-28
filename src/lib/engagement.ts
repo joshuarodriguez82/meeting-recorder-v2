@@ -10,8 +10,9 @@ function names(all: readonly string[]): string[] {
   return [...found.values()].sort((a, b) => a.localeCompare(b));
 }
 export const clientsOf = (sessions: readonly SessionSummary[]) => names(sessions.map((s) => s.client));
+/** The projects of one client, or with "" of everyone. */
 export const projectsOf = (sessions: readonly SessionSummary[], client: string) =>
-  names(sessions.filter((s) => s.client.toLowerCase() === client.toLowerCase()).map((s) => s.project));
+  names(sessions.filter((s) => !client || s.client.toLowerCase() === client.toLowerCase()).map((s) => s.project));
 
 /** "at-risk" as "At risk", "in_progress" as "In progress". */
 export function said(value: unknown): string {

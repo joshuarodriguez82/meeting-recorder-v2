@@ -93,7 +93,9 @@ export function BriefPanel({ asked, sessions, recording, onClose, onOpenSession,
           {scope.client && `, ${[scope.client, scope.project].filter(Boolean).join(" / ")}`}
         </Box>
         {busy && <Status type="loading">Reading past meetings and writing the brief</Status>}
-        {error && !busy && <Status type="error">The brief was not written: {error}</Status>}
+        {error && !busy && (
+          <div role="alert"><Status type="error">The brief was not written: {error}</Status></div>
+        )}
         <SpaceBetween direction="horizontal" size="xs">
           <Button
             disabled={recording}

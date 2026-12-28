@@ -346,6 +346,7 @@ a:has(> * > .nav-count) {
 .found { max-block-size: 320px; overflow-y: auto; }
 .found mark { background: light-dark(#ffe347, #665800); color: inherit; }
 .path { overflow-wrap: anywhere; }
+.no-outline:focus { outline: none; }
 a.path { color: var(--primary); text-decoration: underline; }
 .row-actions { display: flex; gap: 8px; align-items: center; }
 .pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }

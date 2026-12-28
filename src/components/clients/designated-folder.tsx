@@ -42,7 +42,9 @@ export function DesignatedFolder({ client, folder, onSaved }: {
   folder: string;
   onSaved: (folder: string) => void;
 }) {
-  const [value, setValue] = useState(folder);
+  // null is untouched: what is set up can be read after this is shown.
+  const [typed, setTyped] = useState<string | null>(null);
+  const value = typed ?? folder;
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const status = useLoaded(() => api.getClientExportStatus(client));
@@ -54,7 +56,7 @@ export function DesignatedFolder({ client, folder, onSaved }: {
     try {
       const { export_folder } = await api.setClientConfig(client, { export_folder: value.trim() });
       onSaved(export_folder);
-      setValue(export_folder);
+      setTyped(null);
       toast.success(export_folder ? "Designated folder saved" : "Designated folder taken away");
       void status.again();
     } catch (e) {
@@ -108,7 +110,7 @@ export function DesignatedFolder({ client, folder, onSaved }: {
           constraint="Leave it empty to copy nothing."
           placeholder="Browse, or paste a path"
           value={value}
-          onChange={setValue}
+          onChange={setTyped}
         />
         <Button
           loading={saving}

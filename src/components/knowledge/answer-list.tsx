@@ -40,7 +40,7 @@ export function AnswerList({ answers, onOpenSession, onClear }: {
             <Box fontWeight="bold">{a.question}</Box>
             {a.text && <Prose markdown={a.text} inline={citedInline(sourceNames(a.sources), onOpenSession)} />}
             {a.state === "streaming" && <Status type="loading">Reading your meetings</Status>}
-            {a.error && <Status type="error">{a.error}</Status>}
+            {a.error && <div role="alert"><Status type="error">{a.error}</Status></div>}
             {a.state === "done" && !a.error && !a.text && <Status type="stopped">Stopped</Status>}
             {a.sources.length > 0 && <SourceList sources={a.sources} onOpen={onOpenSession} />}
             {a.state === "done" && a.text && <CopyButton text={a.text} />}

@@ -54,11 +54,12 @@ export function PrepBriefView({ sessions, meetings, onOpenSession }: {
 
   const upcoming = useMemo(() => meetings.filter((m) => !isOver(m)), [meetings]);
   const clients = useMemo(() => clientsOf(sessions), [sessions]);
-  const projects = useMemo(() => (client ? projectsOf(sessions, client) : []), [sessions, client]);
-  const reads = useMemo(() => (client ? sessions.filter((s) =>
-    (s.has_summary || s.has_transcript) && same(s.client, client) && (!project || s.project === project))
+  const projects = useMemo(() => projectsOf(sessions, client), [sessions, client]);
+  const scoped = !!client || !!project;
+  const reads = useMemo(() => (scoped ? sessions.filter((s) =>
+    (s.has_summary || s.has_transcript) && (!client || same(s.client, client)) && (!project || s.project === project))
     .sort((a, b) => (b.started_at || "").localeCompare(a.started_at || ""))
-    .slice(0, READ_AT_MOST) : []), [sessions, client, project]);
+    .slice(0, READ_AT_MOST) : []), [sessions, scoped, client, project]);
 
   const pick = (m: Meeting) => {
     const before = taggedBefore(m.subject, sessions);
@@ -132,7 +133,7 @@ export function PrepBriefView({ sessions, meetings, onOpenSession }: {
                 placeholder="Their CFO joined and wants a 60-day plan."
               />
             </FormField>
-            {client ? (
+            {scoped ? (
               <div>
                 <Box variant="awsui-key-label">The brief reads</Box>
                 {reads.length ? (
@@ -145,9 +146,11 @@ export function PrepBriefView({ sessions, meetings, onOpenSession }: {
                     ))}
                   </ul>
                 ) : <Box color="text-body-secondary">No processed meetings here. It reads your latest ones instead.</Box>}
-                <Box color="text-body-secondary">
-                  With a knowledge folder, it also reads what fits in the client&apos;s documents.
-                </Box>
+                {client && (
+                  <Box color="text-body-secondary">
+                    With a knowledge folder, it also reads what fits in the client&apos;s documents.
+                  </Box>
+                )}
               </div>
             ) : (
               <Box color="text-body-secondary">

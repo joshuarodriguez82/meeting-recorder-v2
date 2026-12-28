@@ -84,7 +84,9 @@ export function KnowledgeFolder({ client, folder, exportFolder, onSaved }: {
   exportFolder: string;
   onSaved: (folder: string) => void;
 }) {
-  const [value, setValue] = useState(folder);
+  // null is untouched: what is set up can be read after this is shown.
+  const [typed, setTyped] = useState<string | null>(null);
+  const value = typed ?? folder;
   const [saving, setSaving] = useState(false);
   const [indexing, setIndexing] = useState(false);
   const [skipped, setSkipped] = useState<DocumentSkip[]>([]);
@@ -113,7 +115,7 @@ export function KnowledgeFolder({ client, folder, exportFolder, onSaved }: {
     try {
       const { knowledge_folder } = await api.setClientConfig(client, { knowledge_folder: value.trim() });
       onSaved(knowledge_folder);
-      setValue(knowledge_folder);
+      setTyped(null);
       setSkipped([]);
       toast.success(knowledge_folder ? "Knowledge folder saved" : "Knowledge folder taken away");
       // Nothing in it can be found before it is indexed.
@@ -153,12 +155,12 @@ export function KnowledgeFolder({ client, folder, exportFolder, onSaved }: {
           constraint="It is read on this computer. New documents are found by themselves if that is on in Settings."
           placeholder="Browse, or paste a path"
           value={value}
-          onChange={setValue}
+          onChange={setTyped}
         />
         {exportFolder && (
           <Checkbox
             checked={value.trim() === exportFolder.trim()}
-            onChange={({ detail }) => setValue(detail.checked ? exportFolder : "")}
+            onChange={({ detail }) => setTyped(detail.checked ? exportFolder : "")}
             description={<span className="path">{exportFolder}</span>}
           >
             Same as the designated folder
