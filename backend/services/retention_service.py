@@ -15,7 +15,7 @@ import datetime
 import json
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from utils.logger import get_logger
 from utils.paths import on_unknown_host, resolve_within
@@ -146,6 +146,74 @@ def _own_audio(
                 and resolve_within(path, client_folders) is not None))
 
 
+def _read_session(json_path: Path) -> Optional[dict]:
+    """What a session file holds, or None if it is not one that can be read.
+
+    The glob `session_*.json` also matches sidecars, such as
+    session_<id>.commitments.json, which holds a list."""
+    try:
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning(f"Retention: could not read {json_path.name}: {e}")
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _days_since(data: dict, now: datetime.datetime) -> Optional[float]:
+    """Days since the meeting started, or None if it doesn't say when."""
+    try:
+        started = datetime.datetime.fromisoformat(data.get("started_at") or "")
+    except (TypeError, ValueError):
+        return None
+    return (now - started.replace(tzinfo=None)).total_seconds() / 86400
+
+
+class _Copies:
+    """The copies in clients' folders, by file name, with every meeting
+    that may have written each.
+
+    A copy is named after its meeting, so all meetings of a series share
+    one file, and it holds the audio of the last one exported. Judged by
+    the oldest of them, that audio was deleted days after it was made."""
+
+    def __init__(self, sessions: Iterable[dict], now: datetime.datetime,
+                 processed_days: int, unprocessed_days: int):
+        self._now = now
+        self._after = {True: processed_days, False: unprocessed_days}
+        self._names: set = set()
+        # Lower case: two names that differ in case are one file on most
+        # Macs and on Windows.
+        self._meetings: Dict[str, List[tuple]] = {}
+        for data in sessions:
+            audio = data.get("audio_path")
+            copies = [c for c in data.get("exported_audio_paths") or []
+                      if isinstance(c, str)]
+            if not audio and not copies:
+                continue
+            suffix = Path(audio).suffix.lower() if isinstance(audio, str) else ""
+            name = _base_name(data) + (
+                suffix if suffix in _AUDIO_EXTS else ".wav")
+            self._names.add(name)
+            meeting = (_is_processed(data), _days_since(data, now))
+            for key in {n.casefold() for n in (name, *(Path(c).name for c in copies))}:
+                self._meetings.setdefault(key, []).append(meeting)
+
+    def knows(self, path: Path) -> bool:
+        """Whether a meeting's copy is called this."""
+        return path.name in self._names
+
+    def due(self, path: Path) -> bool:
+        """Whether it is past its days for every meeting it may belong to."""
+        file_age = (self._now - datetime.datetime.fromtimestamp(
+            path.stat().st_mtime)).total_seconds() / 86400
+        return all(
+            0 < self._after[processed] <= (file_age if age is None else age)
+            for processed, age in self._meetings.get(path.name.casefold(), []))
+
+    def processed(self, path: Path) -> bool:
+        return all(p for p, _ in self._meetings.get(path.name.casefold(), []))
+
+
 def cleanup(
     recordings_dir: str,
     processed_days: int = 7,
@@ -186,25 +254,14 @@ def cleanup(
     own_folder = path.expanduser().resolve()
     client_folders = [Path(d).expanduser().resolve()
                       for d in client_export_dirs or [] if d]
+    copies = _Copies(
+        (d for d in map(_read_session, path.glob("session_*.json")) if d),
+        now, processed_days, unprocessed_days)
 
     # 1. Walk session JSONs and delete their WAV based on processing status
     for json_path in path.glob("session_*.json"):
-        try:
-            with open(json_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning(f"Retention: could not read {json_path.name}: {e}")
-            continue
-
-        # The glob `session_*.json` also matches sidecars written next
-        # to real sessions — session_<id>.commitments.json (a JSON
-        # array) and session_<id>.item_status.json. Only the session
-        # object itself (a dict with audio_path) is relevant here.
-        # Without this guard, hitting a commitments sidecar raised
-        # AttributeError: 'list' object has no attribute 'get', which
-        # 500'd the endpoint and surfaced in the UI as "failed to
-        # fetch" (and silently killed every auto-retention pass).
-        if not isinstance(data, dict):
+        data = _read_session(json_path)
+        if data is None:
             continue
 
         def owned(p: Path) -> bool:
@@ -249,16 +306,7 @@ def cleanup(
 
         # Age: prefer started_at; else the oldest candidate's mtime
         # (works even when the primary is already gone).
-        age_days: Optional[float] = None
-        started = data.get("started_at")
-        if started:
-            try:
-                dt = datetime.datetime.fromisoformat(started)
-                if dt.tzinfo is not None:
-                    dt = dt.replace(tzinfo=None)
-                age_days = (now - dt).total_seconds() / 86400
-            except ValueError:
-                pass
+        age_days = _days_since(data, now)
         if age_days is None:
             try:
                 oldest = min(c[0].stat().st_mtime for c in candidates)
@@ -276,6 +324,8 @@ def cleanup(
 
         for fpath, is_client_copy in candidates:
             try:
+                if is_client_copy and not copies.due(fpath):
+                    continue
                 size = fpath.stat().st_size
                 if not dry_run:
                     fpath.unlink()
@@ -303,105 +353,50 @@ def cleanup(
     #     export name we can reconstruct from a session JSON and it's
     #     past the age policy — the user's unrelated files in that
     #     folder are never touched.
-    if client_export_dirs:
-        # name -> (processed, age_days_from_started_at_or_None)
-        expected: Dict[str, tuple] = {}
-        for json_path in path.glob("session_*.json"):
+    for cdir in dict.fromkeys(client_folders):
+        # The recordings folder itself was handled above.
+        if cdir == own_folder or not cdir.is_dir():
+            continue
+        for fpath in cdir.iterdir():
             try:
-                with open(json_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except (json.JSONDecodeError, OSError):
-                continue
-            if not isinstance(data, dict):
-                continue
-            ap = data.get("audio_path")
-            suffix = (Path(ap).suffix.lower() if isinstance(ap, str)
-                      else "") or ".wav"
-            fname = f"{_base_name(data)}{suffix}"
-            base_age: Optional[float] = None
-            started = data.get("started_at")
-            if started:
-                try:
-                    dt = datetime.datetime.fromisoformat(started)
-                    if dt.tzinfo is not None:
-                        dt = dt.replace(tzinfo=None)
-                    base_age = (now - dt).total_seconds() / 86400
-                except ValueError:
-                    pass
-            expected[fname] = (_is_processed(data), base_age)
-
-        seen_dirs: set = set()
-        rec_resolved = str(path.resolve())
-        for d in client_export_dirs:
-            if not d:
-                continue
-            try:
-                cdir = Path(d)
-                rkey = str(cdir.resolve())
-            except Exception:
-                continue
-            # Skip the recordings dir itself (handled above) and dupes.
-            if rkey == rec_resolved or rkey in seen_dirs:
-                continue
-            seen_dirs.add(rkey)
-            if not cdir.is_dir():
-                continue
-            for fpath in cdir.iterdir():
-                try:
-                    if not fpath.is_file():
+                if not fpath.is_file():
+                    continue
+                is_orphan = not copies.knows(fpath)
+                if is_orphan:
+                    # No matching session. Only touch files that look
+                    # like the recorder's own output — never the
+                    # user's other files in the customer folder.
+                    m = (_ORPHAN_NAME_RE.match(fpath.stem)
+                         if fpath.suffix.lower() in _AUDIO_EXTS else None)
+                    if not m:
                         continue
-                    meta = expected.get(fpath.name)
-                    is_orphan = False
-                    if meta is not None:
-                        processed, age_days = meta
-                        if age_days is None:
-                            age_days = (now - datetime.datetime.fromtimestamp(
-                                fpath.stat().st_mtime)).total_seconds() / 86400
-                        threshold = (processed_days if processed
-                                     else unprocessed_days)
-                    else:
-                        # No matching session. Only touch files that look
-                        # like the recorder's own output — never the
-                        # user's other files in the customer folder.
-                        if fpath.suffix.lower() not in _AUDIO_EXTS:
-                            continue
-                        m = _ORPHAN_NAME_RE.match(fpath.stem)
-                        if not m:
-                            continue
-                        is_orphan = True
-                        processed = True  # a finished export → processed
-                        age_days = None
-                        date_str = m.group(1)
-                        if date_str:
-                            try:
-                                d = datetime.datetime.fromisoformat(date_str)
-                                age_days = (now - d).total_seconds() / 86400
-                            except ValueError:
-                                age_days = None
-                        if age_days is None:
-                            age_days = (now - datetime.datetime.fromtimestamp(
-                                fpath.stat().st_mtime)).total_seconds() / 86400
-                        threshold = processed_days
-                    if threshold <= 0 or age_days < threshold:
+                    age_days = _days_since({"started_at": m.group(1)}, now)
+                    if age_days is None:
+                        age_days = (now - datetime.datetime.fromtimestamp(
+                            fpath.stat().st_mtime)).total_seconds() / 86400
+                    # A finished export, so processed.
+                    if not 0 < processed_days <= age_days:
                         continue
-                    size = fpath.stat().st_size
-                    if not dry_run:
-                        fpath.unlink()
-                    bytes_freed += size
-                    deleted_count += 1
-                    if processed:
-                        processed_deleted += 1
-                    else:
-                        unprocessed_deleted += 1
-                    logger.info(
-                        f"Retention: {'(dry run) ' if dry_run else ''}deleted "
-                        f"{'orphaned (no session) ' if is_orphan else 'untracked '}"
-                        f"client-folder copy {fpath} "
-                        f"({age_days:.1f} days old, {format_bytes(size)})"
-                    )
-                except OSError as e:
-                    logger.warning(
-                        f"Retention: could not sweep {fpath}: {e}")
+                if not copies.due(fpath):
+                    continue
+                processed = copies.processed(fpath)
+                size = fpath.stat().st_size
+                if not dry_run:
+                    fpath.unlink()
+                bytes_freed += size
+                deleted_count += 1
+                if processed:
+                    processed_deleted += 1
+                else:
+                    unprocessed_deleted += 1
+                logger.info(
+                    f"Retention: {'(dry run) ' if dry_run else ''}deleted "
+                    f"{'orphaned (no session) ' if is_orphan else 'untracked '}"
+                    f"client-folder copy {fpath} ({format_bytes(size)})"
+                )
+            except OSError as e:
+                logger.warning(
+                    f"Retention: could not sweep {fpath}: {e}")
 
     # 2. Orphaned temp files older than 1 day
     for pattern in ("_recording_*.wav", "_loopback_*.wav"):

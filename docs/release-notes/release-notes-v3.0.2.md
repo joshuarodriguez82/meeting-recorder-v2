@@ -59,6 +59,11 @@ connection carry over.
   now looks each time the list is loaded.
 - **Deleting a meeting** also removes its copies in subfolders of the
   recordings folder. They kept it in the list.
+- **Audio cleanup deleted the newest recording of a weekly meeting** from the
+  client's folder. The copies there are named after the meeting, so all
+  meetings of a series share one file, and it was judged by the oldest of
+  them. It now stays until the newest is due. The recording in the recordings
+  folder was not affected.
 
 ## New
 
