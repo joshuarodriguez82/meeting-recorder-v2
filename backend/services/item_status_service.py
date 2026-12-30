@@ -52,7 +52,7 @@ VALID_DECISION_STATUSES = {"active", "implemented", "superseded"}
 
 def _normalize_item_text(text: str) -> str:
     """Stable normalization shared with the frontend. Keep these rules
-    in lock-step with `computeItemHash` in src/lib/api.ts."""
+    in lock-step with `computeItemHash` in src/lib/api/tracking.ts."""
     if not text:
         return ""
     s = text.strip().lower()

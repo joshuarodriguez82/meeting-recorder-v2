@@ -11,7 +11,7 @@ or
     {"source": "document", doc_name, doc_path, client, text, similarity}
 
 A document hit has NO session_id / display_name / started_at / start_s /
-end_s. src/lib/api.ts carries a comment about the frontend once treating
+end_s. src/lib/api/search.ts carries a comment about the frontend once treating
 document hits as sessions and rendering unopenable "Untitled" rows —
 this module exists so that class of bug can't recur here: parsing is the
 only place `source` is interpreted, and every consumer gets a concrete
