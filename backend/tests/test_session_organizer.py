@@ -275,9 +275,9 @@ def test_the_record_view_sends_the_organizer_it_took_off_the_tile():
         "record-view.tsx must send `organizer` in the /recording/start "
         "payload; storing it in state alone does nothing.")
 
-    api_ts = REPO_ROOT / "src" / "lib" / "api.ts"
-    assert "organizer?: string;" in api_ts.read_text(encoding="utf-8"), (
-        "api.ts's startRecording body must declare `organizer`, or the "
+    recording = REPO_ROOT / "src" / "lib" / "api" / "recording.ts"
+    assert "organizer?: string;" in recording.read_text(encoding="utf-8"), (
+        "api/recording.ts's startRecording body must declare `organizer`, or the "
         "field is dropped before the request is built.")
 
 

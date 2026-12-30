@@ -14,7 +14,7 @@
  *
  * The STATEFUL half (the alias store — confirmed merges persisted to
  * owner_aliases.json) only exists on the backend; the frontend reaches
- * it through the `/owners/*` endpoints in src/lib/api.ts and passes
+ * it through the `/owners/*` endpoints in src/lib/api/insights.ts and passes
  * the resulting alias list into resolveOwners() below.
  */
 

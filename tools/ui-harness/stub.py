@@ -16,7 +16,7 @@ not general-purpose request handling.
 
 Listens on 127.0.0.1:17645, which is the frontend's own hardcoded
 fallback base URL when it isn't running inside the Tauri shell (see
-src/lib/api.ts's getBaseUrl(): `http://127.0.0.1:${port}` from
+src/lib/api/client.ts's getBaseUrl(): `http://127.0.0.1:${port}` from
 get_backend_port() under Tauri, else `http://127.0.0.1:17645`). So the
 frontend finds this stub with zero configuration in a plain `next dev`
 browser session — no env var, no code change.

@@ -56,7 +56,7 @@ node measure.mjs Settings --scroll=700
 ```
 
 The frontend finds the stub with **zero configuration**: outside the
-Tauri shell, `src/lib/api.ts`'s `getBaseUrl()` falls back to
+Tauri shell, `src/lib/api/client.ts`'s `getBaseUrl()` falls back to
 `http://127.0.0.1:17645` — the exact port the stub listens on — so a
 plain `next dev` browser session talks to it automatically.
 
