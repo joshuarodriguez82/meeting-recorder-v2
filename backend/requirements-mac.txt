@@ -39,6 +39,10 @@ sounddevice
 soundfile
 scipy
 faster-whisper
+# faster-whisper's decoder. 18.1.0 was withdrawn for memory corruption
+# (double free); 19 dropped an argument that faster-whisper 1.2.1 passes to
+# av.open(), so every transcription would fail.
+av>=18.1.1,<19
 # Pyannote.audio 3.3.2 needs huggingface_hub <1 for the `use_auth_token=`
 # keyword (removed in 1.0). The previous pin of ==0.23.0 was too strict:
 # Python 3.13 has no wheel for tokenizers 0.19.x, which is what older
