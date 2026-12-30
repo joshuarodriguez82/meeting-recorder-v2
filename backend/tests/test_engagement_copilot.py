@@ -106,7 +106,7 @@ def test_a_session_without_a_co_pilot_contributes_nothing():
 
 def test_the_register_spreadsheet_has_the_sheet_and_the_count(tmp_path):
     import pytest
-    pytest.importorskip("openpyxl")   # not in the CI backend venv
+    pytest.importorskip("openpyxl")
     from openpyxl import load_workbook
     from services.engagement_export_service import export_register_workbook
     reg = _reg((_meta("A", "2026-10-01"), _session("A", [

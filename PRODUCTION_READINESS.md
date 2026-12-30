@@ -52,7 +52,7 @@ Status uses `[ ]` = not started, `[~]` = partly done, `[x]` = done. Last checked
 
 - [ ] **P0 — Run `/ultrareview` on `main`.** Built into this Claude Code setup, multi-agent cloud review. Catches architecture issues, dead code, performance pitfalls, bug risk across the whole branch. Triage findings before launch.
 - [~] **P1 — ESLint clean.** CI fails on any ESLint error. `react-hooks/set-state-in-effect` is set to warn; its warnings are left to fix.
-- [ ] **P1 — Test coverage.** No `pytest` / `vitest` coverage report exists today. Add coverage to CI, set a floor (60%? 70%?), block PRs that drop it. Focus tests on the audio / transcription / persistence layer first — that's where data-loss bugs live.
+- [~] **P1 — Test coverage.** The backend tests fail in CI below the floor in `backend/.coveragerc` (74%; they cover 75%). Left: raise it to 80%, starting with `core/audio_capture.py` (59%) and `services/retention_service.py` (64%), and measure the front end.
 - [x] **P1 — TypeScript `strict: true`.** On, with no `@ts-ignore` in `src/`.
 - [~] **P2 — Rust `clippy` clean.** In the PR checks, which refuse new warnings. Five old ones are in the baseline.
 

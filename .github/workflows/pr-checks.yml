@@ -134,10 +134,12 @@ jobs:
       # the file and resolve to their latest.
       - name: Install test dependencies
         # python-dotenv is here because the settings tests are about how it
-        # reads back what the app wrote.
-        run: pip install -c backend/constraints-cpu.txt numpy scipy soundfile pytest fastapi httpx olefile av python-dotenv
+        # reads back what the app wrote. openpyxl is for the Excel register,
+        # which has to keep the notes people typed into it.
+        run: pip install -c backend/constraints-cpu.txt numpy scipy soundfile pytest pytest-cov fastapi httpx olefile openpyxl av python-dotenv
+      # Fails below the floor in backend/.coveragerc.
       - name: Run backend tests
-        run: python -m pytest backend/tests -q
+        run: python -m pytest backend/tests -q --cov --cov-config=backend/.coveragerc --cov-report=term:skip-covered
       - name: Run the AI review script's tests
         run: python scripts/ci/test_ai_code_review.py
       # The MCP server is a standalone package (its own pyproject, no
@@ -176,7 +178,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - name: Install test dependencies, unpinned
-        run: pip install numpy scipy soundfile pytest fastapi httpx olefile av python-dotenv
+        run: pip install numpy scipy soundfile pytest fastapi httpx olefile openpyxl av python-dotenv
       - name: Report resolved versions
         run: pip list --format=freeze | grep -iE '^(fastapi|starlette|pydantic|pydantic-core|httpx|numpy)=='
       - name: Run backend tests
