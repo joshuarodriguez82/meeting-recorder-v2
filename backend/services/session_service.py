@@ -456,7 +456,7 @@ class SessionService:
                    roots: Optional[List[Path]] = None) -> Optional[str]:
         """The sound file that ``named`` in a session file means, or None.
 
-        The Android companion saves a file name without a folder, and a
+        A recording made on a phone names its file without a folder, and a
         folder shared by two computers holds the other one's path. So a
         path that can't be used here leads to the file of the same name
         in ``folder``, where the session file is, or in the recordings

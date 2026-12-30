@@ -1,5 +1,5 @@
 # Dependency vulnerability scanning across all three ecosystems this repo
-# ships: Python (backend sidecar), Node (frontend + mobile companion app),
+# ships: Python (backend sidecar), Node (the frontend),
 # and Rust (the Tauri shell). Runs on every PR, on push to main, and weekly
 # so newly-published CVEs against otherwise-unchanged pinned dependencies
 # still get caught.
@@ -24,7 +24,7 @@
 #      check here — or any wiring into release.yml — would let a
 #      transitive advisory in a dependency nobody can quickly patch block
 #      a release outright. This workflow is intentionally NOT referenced
-#      anywhere in release.yml or android.yml.
+#      anywhere in release.yml.
 #
 # If a future need arises to hard-fail on something, the sharpest tool
 # already available per-scanner without reintroducing blanket blocking is
@@ -133,10 +133,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
-  # Node deps: the root Next.js/Tauri app and the mobile/ Capacitor
-  # companion app each carry their own package.json + package-lock.json
-  # (see mobile/ and .github/workflows/android.yml). Both are real,
-  # independently-shipped dependency trees, so both get audited.
+  # Node deps: the root Next.js/Tauri app (package-lock.json).
   node-audit:
     name: Node audit (npm audit)
     runs-on: ubuntu-latest
@@ -169,41 +166,6 @@ jobs:
               HIGH=$(jq -r '.metadata.vulnerabilities.high // 0' npm-audit-root.json)
               MOD=$(jq -r '.metadata.vulnerabilities.moderate // 0' npm-audit-root.json)
               LOW=$(jq -r '.metadata.vulnerabilities.low // 0' npm-audit-root.json)
-              echo "**$TOTAL** vulnerabilities — critical: $CRIT, high: $HIGH, moderate: $MOD, low: $LOW."
-              echo
-              echo '<details><summary>Full npm audit report</summary>'
-              echo
-              echo '```'
-              npm audit 2>&1
-              echo '```'
-              echo '</details>'
-            fi
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
-      - name: Audit mobile app dependencies
-        shell: bash
-        working-directory: mobile
-        run: |
-          set +e
-          npm audit --json > npm-audit-mobile.json 2>npm-audit-mobile.err
-          TOTAL=$(jq -r '.metadata.vulnerabilities.total // empty' npm-audit-mobile.json)
-          {
-            echo "### Node — \`mobile/package.json\`"
-            echo
-            if [ -z "$TOTAL" ]; then
-              echo "\`npm audit\` did not return parseable output. Raw stderr:"
-              echo
-              echo '```'
-              cat npm-audit-mobile.err
-              echo '```'
-            elif [ "$TOTAL" = "0" ]; then
-              echo "No known vulnerabilities found."
-            else
-              CRIT=$(jq -r '.metadata.vulnerabilities.critical // 0' npm-audit-mobile.json)
-              HIGH=$(jq -r '.metadata.vulnerabilities.high // 0' npm-audit-mobile.json)
-              MOD=$(jq -r '.metadata.vulnerabilities.moderate // 0' npm-audit-mobile.json)
-              LOW=$(jq -r '.metadata.vulnerabilities.low // 0' npm-audit-mobile.json)
               echo "**$TOTAL** vulnerabilities — critical: $CRIT, high: $HIGH, moderate: $MOD, low: $LOW."
               echo
               echo '<details><summary>Full npm audit report</summary>'

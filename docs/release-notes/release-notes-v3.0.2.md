@@ -1,4 +1,4 @@
-# v3.0.2: Phone recordings and midnight meetings
+# v3.0.2: Midnight meetings and safer audio cleanup
 
 ## Install (macOS)
 
@@ -47,12 +47,12 @@ connection carry over.
   put the end on the day of the start, and the app then guessed 30 minutes.
   Such a meeting now ends the next day. An event of several days over New Year
   no longer ends a year early.
-- **Meetings recorded with the Android companion had no audio.** They showed
-  up under Sessions, but playing or processing one said the audio file was
-  missing. The app now finds the phone's file beside the meeting, in the
-  recordings folder or the Session Archive. Processing makes a WAV of it, and
-  the phone's file stays. Audio cleanup leaves it alone until the meeting was
-  processed.
+- **Meetings recorded on a phone had no audio.** This is about ones made with
+  the Android companion, which is now removed (see below). They showed up under
+  Sessions, but playing or processing one said the audio file was missing. The
+  app now finds the phone's file beside the meeting. Processing makes a WAV of
+  it, and the phone's file stays. Audio cleanup leaves it alone until the
+  meeting was processed.
 - **A folder shared by two computers** no longer loses the audio of meetings
   that the other one recorded, as long as the file is there.
 - **Sessions noticed too late that audio had arrived or was cleaned up.** It
@@ -76,3 +76,9 @@ connection carry over.
   compares the owner's name with your hub account. Someone else's action item
   still says whose it is and is assigned to nobody, because the hub sends an
   assignee a notice for each task. Tasks sent earlier stay as they are.
+
+## Removed
+
+- **The Android companion.** No current release included it, and Android does
+  not let an app record the sound of a Teams or Zoom call. Meetings already
+  recorded with it stay in your library and can be played and processed.

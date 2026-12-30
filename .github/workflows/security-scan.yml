@@ -149,7 +149,7 @@ jobs:
             --config=p/owasp-top-ten \
             --metrics=off \
             --json -o semgrep-report.json \
-            backend mcp-server/meeting_recorder_mcp mcp-server/scripts mcp-server/run_mcp_server.py src chrome-extension mobile scripts tools src-tauri || true
+            backend mcp-server/meeting_recorder_mcp mcp-server/scripts mcp-server/run_mcp_server.py src chrome-extension scripts tools src-tauri || true
           test -s semgrep-report.json || { echo "::error::semgrep produced no report — the scan did not run"; exit 1; }
       - name: Compare against baseline
         run: |

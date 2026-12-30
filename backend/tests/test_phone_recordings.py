@@ -1,9 +1,9 @@
-"""Meetings recorded with the Android companion: found, played, processed.
+"""Meetings recorded on a phone: found, played, processed.
 
-The phone writes session_<id>.json and session_<id>.m4a into the synced
-folder, and only the bare file name into ``audio_path``. PHONE_JSON is what
-buildSessionJson() in mobile/src/lib/session.ts returned for a made-up
-meeting; the sound is a real AAC file.
+The Android companion, removed in December 2026, wrote session_<id>.json and
+session_<id>.m4a into the synced folder, and only the bare file name into
+``audio_path``. Such meetings can still be in a library. PHONE_JSON is what its
+buildSessionJson() returned for a made-up meeting; the sound is a real AAC file.
 """
 
 from __future__ import annotations
