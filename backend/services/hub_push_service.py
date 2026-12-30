@@ -39,12 +39,13 @@ import socket
 import textwrap
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from config import secrets
 from core.channel_attribution import OWNER_SPEAKER_DISPLAY_NAME
@@ -754,8 +755,13 @@ def _is_account(owner: str, email: str) -> bool:
         return False
     if owner.casefold() == OWNER_SPEAKER_DISPLAY_NAME.casefold():
         return True
-    words = set(re.findall(r"[^\W\d_]+", email.partition("@")[0].casefold()))
-    return len(words) > 1 and words == set(_name_tokens(owner))
+
+    def plain(words: Iterable[str]) -> Set[str]:
+        """Without accents, hyphens and apostrophes: addresses have none."""
+        return {"".join(c for c in unicodedata.normalize("NFKD", word)
+                        if c.isalpha()).casefold() for word in words} - {""}
+    words = plain(re.split(r"[._]", email.partition("@")[0]))
+    return len(words) > 1 and words == plain(_name_tokens(owner))
 
 
 def _context_key(scope: str, client: str) -> str:
@@ -813,15 +819,17 @@ class HubPushService:
         task without it still says who the owner is, so nothing waits for
         this or fails with it."""
         known_by = hashlib.sha256(token.encode("utf-8")).hexdigest()
-        if self._account[0] != known_by:
+        account_of, email = self._account
+        if account_of != known_by:
             try:
                 account = json.loads(self._call_mcp_tool(
                     hub_url, token, "whoami", {}, timeout_s=10))
             except (HubPermanent, HubTransient, HubBindingBroken, ValueError):
                 return ""
-            email = account.get("email") if isinstance(account, dict) else None
-            self._account = (known_by, email if isinstance(email, str) else "")
-        return self._account[1]
+            found = account.get("email") if isinstance(account, dict) else None
+            email = found if isinstance(found, str) else ""
+            self._account = (known_by, email)
+        return email
 
     def _session_lock(self, key: str) -> threading.Lock:
         """One lock per meeting or client, kept for good: dropped while
@@ -2060,6 +2068,7 @@ class HubPushService:
         created = unsure = 0
         refusals: List[HubPermanent] = []
         record = f"[[{sent['record']}]]" if sent.get("record") else sid
+        account: Optional[str] = None     # asked for once, and only if needed
         for fp, item in new:
             noted = sent.get("sending_tasks", {}).get(fp)
             if noted:
@@ -2077,9 +2086,10 @@ class HubPushService:
             # Only the account's own: the hub tells an assignee of each task.
             owner = named((getattr(item, "owner", "") or "").strip())
             if owner:
-                email = self._account_email(hub_url, token)
-                if _is_account(owner, email):
-                    args["assignee_person"] = email
+                if account is None:
+                    account = self._account_email(hub_url, token)
+                if _is_account(owner, account):
+                    args["assignee_person"] = account
             # Cut after the names are in, and never without the rest.
             whole = args["title"]
             args["title"] = _short_title(whole, _MAX_TITLE)
@@ -2095,8 +2105,15 @@ class HubPushService:
                 whole if cut else ""]
             self._save_sent(target, sid, sent)
             try:
-                self._call_mcp_tool(
-                    hub_url, token, "create_task", args, scope=target.scope)
+                try:
+                    self._call_mcp_tool(
+                        hub_url, token, "create_task", args, scope=target.scope)
+                except HubPermanent:
+                    # Better a task of nobody's than none.
+                    if not args.pop("assignee_person", None):
+                        raise
+                    self._call_mcp_tool(
+                        hub_url, token, "create_task", args, scope=target.scope)
             except HubPermanent as e:
                 # One item the hub does not take is no reason to keep the
                 # others from it. It is tried again with the next push.

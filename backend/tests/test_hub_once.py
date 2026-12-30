@@ -869,6 +869,23 @@ def test_no_one_else_is_assigned_or_told(svc, hub, owner):  # noqa: F811
     assert _assigned(svc, hub, owner) is None
 
 
+@pytest.mark.parametrize("owner, email", [
+    ("Sam O'Brien", "sam.obrien@example.com"),
+    ("Mary-Jane Doe", "mary-jane.doe@example.com"),
+    ("José Poe", "jose_poe@example.com")])
+def test_a_name_is_compared_as_an_address_writes_it(
+        svc, hub, monkeypatch, owner, email):  # noqa: F811
+    import test_hub_push
+    monkeypatch.setitem(test_hub_push.ACCOUNT, "email", email)
+    assert _assigned(svc, hub, owner) == email
+
+
+def test_a_task_the_hub_will_not_assign_still_arrives(svc, hub):  # noqa: F811
+    hub.fail["create_task"] = _rpc_tool_error("Not a member of the workspace")
+    assert _assigned(svc, hub, "Sam Poe") is None
+    assert _titles(hub) == ["Send cutover checklist"]
+
+
 def test_one_word_before_the_at_is_not_taken_for_a_name(svc, hub, monkeypatch):  # noqa: F811
     import test_hub_push
     monkeypatch.setitem(test_hub_push.ACCOUNT, "email", "sam@example.com")
@@ -881,16 +898,24 @@ def test_one_word_before_the_at_is_not_taken_for_a_name(svc, hub, monkeypatch): 
     _rpc_ok('{"email": null}'), TimeoutError("timed out")])
 def test_a_task_goes_without_an_assignee_when_nobody_can_say(
         svc, hub, monkeypatch, answer):  # noqa: F811
+    asked = []
+
     def ask(req, timeout=None):
         payload = json.loads(req.data)
         if payload["params"]["name"] != "whoami":
             return hub(req, payload)
+        asked.append(1)
         if isinstance(answer, Exception):
             raise answer
         return answer
     monkeypatch.setattr(hps, "_open_url", ask)
-    assert _assigned(svc, hub, "Sam Poe") is None
-    assert _titles(hub) == ["Send cutover checklist"]
+    session = _sample_session()
+    session.action_items_struct = [
+        ActionItem(text=f"Step {n}", owner="Sam Poe", status="open")
+        for n in range(3)]
+    svc.push_session(session)
+    assert [t.get("assignee_person") for t in hub.tasks] == [None] * 3
+    assert asked == [1], "asked once, however many tasks there are"
 
 
 def test_the_account_is_asked_for_once(svc, hub, monkeypatch):  # noqa: F811
