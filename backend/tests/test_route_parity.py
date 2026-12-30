@@ -1,32 +1,41 @@
 """
 Route-parity guard.
 
-server.py is a 6,800-line, 113-route monolith with no endpoint-level
-tests. This guard is the safety net for the router split (and any future
-route change): it imports the app headlessly and asserts the FULL route
-table matches a committed golden snapshot. Moving a route into a router
-module must leave (path, methods) byte-for-byte identical — if the split
-drops, renames, or changes the method of any route, this fails.
+The app has 163 routes spread over backend/routers/*, replayed onto one
+FastAPI app in a fixed order. This guard imports the app headlessly and
+compares it with two committed goldens:
 
-The golden file (route_table.golden.json) is regenerated intentionally
-only when routes are deliberately added/removed:
+  * route_table.golden.json — every route, IN REGISTRATION ORDER, with
+    its methods, handler name, status code, tags, schema visibility and
+    response model.
+  * openapi.golden.json — every path's parameters, request body and
+    responses, and every model, without the prose.
 
-    MEETING_RECORDER_SKIP_DEP_REPAIR=1 python -c \
-      "import json,sys; sys.path.insert(0,'backend'); \
-       from tests._app_import import import_app, route_table; \
-       json.dump(route_table(import_app()), \
-                 open('backend/tests/route_table.golden.json','w'), indent=1)"
+So a refactor that drops, renames, re-methods, reorders or reshapes a
+route fails here, and each kind of drift fails its own test with a
+message that names the routes involved.
 
-A red diff here on a refactor PR means a route was lost — not that the
-golden is stale.
+The goldens are regenerated only when routes are deliberately changed:
+
+    python scripts/refresh_route_golden.py
+
+What they record, and why order is part of the contract, is documented
+in tests/_route_golden.py. A red diff on a refactor PR means the API
+moved — not that the golden is stale.
 """
 
 import json
-from pathlib import Path
+from collections import Counter
 
 from _app_import import import_app, route_table
+from _route_golden import (
+    OPENAPI_GOLDEN, REFRESH_HINT, ROUTE_GOLDEN, load, openapi_contract,
+    route_rows,
+)
 
-_GOLDEN = Path(__file__).parent / "route_table.golden.json"
+
+def _key(row):
+    return (row["path"], tuple(row["methods"]))
 
 
 def test_app_imports_headlessly():
@@ -36,22 +45,86 @@ def test_app_imports_headlessly():
 
 
 def test_route_table_matches_golden():
-    app = import_app()
-    current = route_table(app)
-    golden = json.loads(_GOLDEN.read_text())
-    # Normalize golden's inner lists (JSON has no tuples) for comparison.
-    golden = sorted([[p, sorted(m)] for p, m in golden])
-
-    cur_set = {(p, tuple(m)) for p, m in current}
-    gold_set = {(p, tuple(m)) for p, m in golden}
-    missing = sorted(gold_set - cur_set)
-    added = sorted(cur_set - gold_set)
+    """Nothing lost, nothing added, nothing registered twice."""
+    current = Counter(_key(r) for r in route_rows(import_app()))
+    golden = Counter(_key(r) for r in load(ROUTE_GOLDEN))
+    missing = sorted((golden - current).elements())
+    added = sorted((current - golden).elements())
     assert not missing and not added, (
         f"Route table drifted from golden.\n"
         f"  MISSING (in golden, not in app): {missing}\n"
         f"  ADDED   (in app, not in golden): {added}\n"
-        f"If this change is intentional, regenerate the golden (see "
-        f"module docstring)."
+        f"{REFRESH_HINT}"
+    )
+
+
+def test_route_attributes_match_golden():
+    """Same path and methods, different handler name, status code, tags,
+    schema visibility or response model: the route is still there, but
+    what answers it — or what it promises — changed."""
+    current = {_key(r): r for r in route_rows(import_app())}
+    changed = []
+    for want in load(ROUTE_GOLDEN):
+        got = current.get(_key(want))
+        if got is None:
+            continue  # reported by test_route_table_matches_golden
+        diff = {k: (want[k], got.get(k)) for k in want if got.get(k) != want[k]}
+        if diff:
+            changed.append((want["path"], want["methods"], diff))
+    assert not changed, (
+        "Route attributes drifted from golden (golden value, app value):\n"
+        + "\n".join(f"  {m} {p}: {d}" for p, m, d in changed)
+        + f"\n{REFRESH_HINT}"
+    )
+
+
+def test_route_order_matches_golden():
+    """Registration order is the order Starlette tries routes in, and
+    the first match answers. Two routes swapping places is invisible to
+    a sorted comparison and can still change which handler runs."""
+    current = [_key(r) for r in route_rows(import_app())]
+    golden = [_key(r) for r in load(ROUTE_GOLDEN)]
+    if sorted(current) != sorted(golden):
+        return  # a different set of routes: the table test reports it
+    first = next((i for i, (a, b) in enumerate(zip(current, golden))
+                  if a != b), None)
+    moved = [k for k in golden
+             if current.index(k) != golden.index(k)]
+    assert first is None, (
+        f"Route order drifted from golden: {len(moved)} route(s) sit at a "
+        f"different position.\n"
+        f"  first difference at position {first}:\n"
+        f"    golden: {golden[first]}\n"
+        f"    app:    {current[first]}\n"
+        f"A reorder is only safe when no moved route can match another "
+        f"moved route's URLs (test_route_shadowing.py checks that).\n"
+        f"{REFRESH_HINT}"
+    )
+
+
+def test_openapi_contract_matches_golden():
+    """Parameters, request bodies, responses and models. A renamed
+    field or a parameter that became required changes no route row, and
+    every client that sends the old shape breaks."""
+    current = openapi_contract(import_app())
+    golden = load(OPENAPI_GOLDEN)
+
+    def drift(kind):
+        got, want = current[kind], golden[kind]
+        return {
+            "removed": sorted(set(want) - set(got)),
+            "added": sorted(set(got) - set(want)),
+            "changed": sorted(k for k in set(got) & set(want)
+                              if got[k] != want[k]),
+        }
+
+    report = {kind: {k: v for k, v in drift(kind).items() if v}
+              for kind in ("paths", "schemas")}
+    report = {k: v for k, v in report.items() if v}
+    assert not report, (
+        "The API contract drifted from openapi.golden.json:\n"
+        + json.dumps(report, indent=2)
+        + f"\n{REFRESH_HINT}"
     )
 
 

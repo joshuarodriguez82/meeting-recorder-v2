@@ -71,8 +71,9 @@ def import_app():
 
 
 def route_table(app) -> list:
-    """[(path, sorted(methods)), …] for every real route, sorted — the
-    canonical structural fingerprint the split must preserve."""
+    """[(path, sorted(methods)), …] for every real route, SORTED: the
+    set of routes, with order thrown away. The committed golden keeps
+    registration order and more attributes; see tests/_route_golden.py."""
     rows = [
         [r.path, sorted(r.methods or [])]
         for r in app.routes
