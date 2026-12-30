@@ -1386,6 +1386,24 @@ function toNaiveIsoString(d) {
     `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+// The end's date. A label that names one date names the start's, so an
+// end that is earlier on the clock is on the next day: "11:50 PM to
+// 12:20 AM, Friday, August 14, 2026" ends on the 15th. The clock is
+// compared, not the moments, so a change to summer time cannot look
+// like midnight. A second date without a year takes the start's, or the
+// year after: "December 31, 2026, 11:50 PM to January 1, 12:20 AM".
+function endDatePartsFor(parts, startDate, startTime, endDate, endTime) {
+  if (!parts.date2) {
+    const minutes = (t) => t.hour * 60 + t.minute;
+    return minutes(endTime) < minutes(startTime)
+      ? { ...endDate, day: endDate.day + 1 } : endDate;
+  }
+  if (parts.date2.year) return endDate;
+  const monthDay = (d) => d.month * 100 + d.day;
+  const nextYear = monthDay(endDate) < monthDay(startDate);
+  return { ...endDate, year: startDate.year + (nextYear ? 1 : 0) };
+}
+
 // Parse ONE candidate label into a result object:
 //   { kind: "event", subject, startIso, endIso }
 //   { kind: "all-day", subject }          — recognized, deliberately excluded
@@ -1436,7 +1454,8 @@ function parseMeetingLabel(label, columnDateIso, fallbackYear) {
   }
 
   const start = _buildLocalDate(startDateParts, startTime);
-  const end = _buildLocalDate(endDateParts, endTime);
+  const end = _buildLocalDate(
+    endDatePartsFor(parts, startDateParts, startTime, endDateParts, endTime), endTime);
   if (!start || !end) return { kind: "date-unresolved", subject };
 
   return { kind: "event", subject, startIso: toNaiveIsoString(start), endIso: toNaiveIsoString(end) };

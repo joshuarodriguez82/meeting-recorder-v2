@@ -869,6 +869,44 @@ test("FIELD: an explicit inline date still outranks the trailing one", () => {
   assert.equal(parsed.endIso, "2026-08-19T17:00:00");
 });
 
+// The label's shape is the field one; the times past midnight are not
+// from a capture.
+test("a meeting that crosses midnight ends the next day", () => {
+  const says = (label, column = null) => {
+    const { kind, startIso, endIso } = sandbox.parseMeetingLabel(label, column, FALLBACK_YEAR);
+    assert.equal(kind, "event", label);
+    return [startIso, endIso];
+  };
+  const night = ["2026-08-14T23:50:00", "2026-08-15T00:20:00"];
+  assert.deepEqual(says("Cutover, 11:50 PM to 12:20 AM, Friday, August 14, 2026"), night);
+  assert.deepEqual(says("Cutover, August 14, 11:50 PM to 12:20 AM"), night);
+  assert.deepEqual(says("Cutover, 23:50 - 00:20", "2026-08-14"), night);
+  assert.deepEqual(says("Cutover, August 14, 11:50 PM to August 15, 12:20 AM"), night);
+  // To midnight exactly, over the end of a month, and of a year.
+  assert.deepEqual(says("Cutover, 11:00 PM to 12:00 AM, Monday, August 31, 2026"),
+    ["2026-08-31T23:00:00", "2026-09-01T00:00:00"]);
+  assert.deepEqual(says("Cutover, 11:50 PM to 12:20 AM, Thursday, December 31, 2026"),
+    ["2026-12-31T23:50:00", "2027-01-01T00:20:00"]);
+  // Both dates are named, and only the first says its year.
+  assert.deepEqual(says("Cutover, December 31, 2026, 11:50 PM to January 1, 12:20 AM"),
+    ["2026-12-31T23:50:00", "2027-01-01T00:20:00"]);
+});
+
+test("a second date without a year takes the first one's", () => {
+  // Seen from the year before, as in late December.
+  const end = (label) => sandbox.parseMeetingLabel(label, null, FALLBACK_YEAR).endIso;
+  assert.equal(end("Offsite, January 5, 2027, 9:00 AM to January 6, 5:00 PM"), "2027-01-06T17:00:00");
+  assert.equal(end("Offsite, December 30, 2026, 9:00 AM to January 2, 5:00 PM"), "2027-01-02T17:00:00");
+});
+
+test("a meeting within one day keeps its day, and so does one without a length", () => {
+  const end = (label) => sandbox.parseMeetingLabel(label, null, FALLBACK_YEAR).endIso;
+  assert.equal(end("Review, 12:00 AM to 12:30 AM, Friday, August 14, 2026"), "2026-08-14T00:30:00");
+  assert.equal(end("Review, 9:00 AM to 9:00 AM, Friday, August 14, 2026"), "2026-08-14T09:00:00");
+  // A second date that is named stands, even when it makes no sense.
+  assert.equal(end("Review, August 14, 9:00 AM to August 13, 2026, 10:00 AM"), "2026-08-13T10:00:00");
+});
+
 test("FIELD: no date anywhere and no column date is still unresolved", () => {
   const parsed = sandbox.parseMeetingLabel(
     "Mystery Meeting, 9:00 AM to 10:00 AM", null, FALLBACK_YEAR);
