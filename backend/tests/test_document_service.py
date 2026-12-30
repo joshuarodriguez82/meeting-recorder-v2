@@ -19,7 +19,6 @@ import hashlib
 import json
 import os
 import pickle
-import sys
 import time
 
 import numpy as np
@@ -154,6 +153,7 @@ def test_extract_text_docx_missing_dependency_names_python_docx(tmp_path):
 
 def test_extract_text_xlsx_missing_dependency_names_openpyxl(
         tmp_path, monkeypatch):
+    import sys
     # openpyxl IS a hard dependency of the app (Excel export uses it),
     # but the extractor still lazily imports it and must degrade
     # cleanly if it's ever unavailable at runtime — exactly like pypdf
