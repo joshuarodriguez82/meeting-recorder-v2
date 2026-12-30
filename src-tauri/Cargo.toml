@@ -1,6 +1,6 @@
 [package]
 name = "meeting-recorder"
-version = "3.0.1"
+version = "3.0.2"
 description = "AI-powered meeting recorder, transcription, and summarizer"
 authors = ["Joshua Rodriguez"]
 license = "MIT"
