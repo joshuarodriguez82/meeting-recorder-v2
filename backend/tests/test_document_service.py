@@ -8,7 +8,7 @@ reason, never a silent drop or an uncaught exception — three earlier
 field reports trace back to exactly that failure shape elsewhere in
 this codebase.
 
-No optional deps (pypdf, python-docx, openpyxl, python-pptx,
+No optional deps but openpyxl (pypdf, python-docx, python-pptx,
 sentence-transformers) are installed in this test environment by
 design — the "missing dependency" tests below rely on that being
 true, and every embed call uses a small deterministic fake instead of
@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import pickle
+import sys
 import time
 
 import numpy as np
@@ -151,12 +152,13 @@ def test_extract_text_docx_missing_dependency_names_python_docx(tmp_path):
     assert "reinstall" in reason.lower()
 
 
-def test_extract_text_xlsx_missing_dependency_names_openpyxl(tmp_path):
+def test_extract_text_xlsx_missing_dependency_names_openpyxl(
+        tmp_path, monkeypatch):
     # openpyxl IS a hard dependency of the app (Excel export uses it),
     # but the extractor still lazily imports it and must degrade
     # cleanly if it's ever unavailable at runtime — exactly like pypdf
-    # and python-docx. Not installed in this CI venv by design, so this
-    # exercises the real ImportError path, no mocking needed.
+    # and python-docx. None here makes the import fail as if it were.
+    monkeypatch.setitem(sys.modules, "openpyxl", None)
     p = tmp_path / "estimate.xlsx"
     p.write_bytes(b"PK\x03\x04 not a real xlsx")
     text, reason = extract_text(p)
