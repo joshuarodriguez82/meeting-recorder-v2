@@ -230,7 +230,11 @@ def cleanup(
         # there without its folder, or no longer once it was processed.
         own = ([json_path.with_suffix(ext) for ext in (".wav", ".m4a")]
                if data.get("audio_path") else [])
-        named = [(raw, False) for raw in (data.get("audio_path"), *own)] + [
+        # Not before it was processed: it is dated when it was recorded,
+        # which can be weeks before it synced, and the phone keeps no copy.
+        named = [(raw, False) for raw in (data.get("audio_path"), *own)
+                 if _is_processed(data)
+                 or not str(raw).lower().endswith(".m4a")] + [
             (copy, True) for copy in data.get("exported_audio_paths") or []]
         for raw, is_copy in named:
             try:

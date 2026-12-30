@@ -1858,9 +1858,10 @@ class RecordingService:
         voices later. libsndfile can't open an .m4a. The original stays."""
         wav = (Path(self._settings.recordings_dir)
                / f"session_{checked_session_id(session.session_id)}.wav")
-        if not wav.is_file():
+        length = media_import.wav_duration(wav)
+        if not length:
             try:
-                media_import.extract_audio(local_copy, wav)
+                length = media_import.extract_audio(local_copy, wav).duration_s
             except ValueError as e:
                 logger.warning("Session %s: %s", session.session_id, e)
                 raise RuntimeError(
@@ -1869,6 +1870,7 @@ class RecordingService:
                     f"or be damaged.") from e
         _copy_audio_to_local_for_processing(str(wav), session.session_id)
         session.audio_path = str(wav)
+        session.audio_actual_duration_s = length
 
     @staticmethod
     def _emit_capture_stopped(

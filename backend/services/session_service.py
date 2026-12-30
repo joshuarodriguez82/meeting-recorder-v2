@@ -475,17 +475,28 @@ class SessionService:
                 return str(named)
         except (OSError, ValueError, RuntimeError):
             pass
-        name = re.split(r"[\\/]", str(named))[-1]
+        # The last two are for a phone's recording that was processed on
+        # another computer: that one has the WAV, here is the .m4a.
+        names = dict.fromkeys((re.split(r"[\\/:]", str(named))[-1],
+                               f"session_{session_id}.wav",
+                               f"session_{session_id}.m4a"))
         for near in dict.fromkeys((folder or self._recordings_dir,
                                    self._recordings_dir)):
-            try:
-                if not (near / name).is_file():
+            for name in names:
+                path = near / name
+                try:
+                    if (path.suffix.lower() not in AUDIO_EXTS
+                            or not path.is_file()):
+                        continue
+                    # A file in the folder itself needs no more looking
+                    # at, and a link has to stay in the folder.
+                    if not path.is_symlink():
+                        return str(path)
+                    found = resolve_within(path, [near.resolve()])
+                except (OSError, ValueError):
                     continue
-                found = resolve_within(near / name, [near.resolve()])
-            except (OSError, ValueError):
-                continue
-            if found and found.suffix.lower() in AUDIO_EXTS:
-                return str(found)
+                if found and found.suffix.lower() in AUDIO_EXTS:
+                    return str(found)
         return None
 
     def _may_open_audio(self, session_id: str, raw: object,
@@ -510,7 +521,8 @@ class SessionService:
         except (OSError, TypeError, ValueError, RuntimeError):
             return False
         return (path.suffix.lower() in AUDIO_EXTS
-                and (path.resolve().name.startswith(f"session_{session_id}.")
+                and ((path.resolve() if path.is_symlink() else path).name
+                     .startswith(f"session_{session_id}.")
                      or resolve_within(raw, roots) is not None))
 
     def _build_summary(self, session_id: str, data: dict) -> dict:
@@ -872,37 +884,30 @@ class SessionService:
                 except OSError as e:
                     logger.warning(f"Could not delete {p}: {e}")
 
-        # Non-primary roots: this app writes no audio here (writes only
-        # ever go to the primary dir — see __init__), but the Android
-        # companion's .m4a can be here, and JSON + sidecars can,
-        # via the roaming archive or an old RECORDINGS_DIR. rglob so a
-        # copy filed into a subfolder is still found.
-        sidecar_names = {
-            f"session_{session_id}.json",
-            f"session_{session_id}.m4a",
-            f"session_{session_id}.log",
-            f"session_{session_id}.embeddings.npz",
-            f"session_{session_id}.embeddings.json",
-            f"session_{session_id}.embeddings.pkl",
-            f"session_{session_id}.commitments.json",
-            f"session_{session_id}.item_status.json",
-            f"session_{session_id}.channel_attribution.json",
-            f"session_{session_id}.hub.json",
-        }
+        # The same in every root's subfolders, the recordings folder's
+        # included: a copy anywhere there keeps the meeting in the list. A
+        # .wav outside the recordings folder stays, as it was recorded
+        # into an earlier one.
         try:
             primary_resolved = self._recordings_dir.expanduser().resolve()
         except OSError:
             primary_resolved = self._recordings_dir
         for root in self._scan_roots():
-            if root == primary_resolved:
+            names = {f"session_{session_id}{suffix}"
+                     for suffix in primary_suffixes
+                     if suffix != ".wav" or root == primary_resolved}
+            try:
+                found = [p for p in root.rglob(f"session_{session_id}.*")
+                         if p.name in names]
+            except OSError as e:
+                logger.warning(f"Could not look for copies in {root}: {e}")
                 continue
-            for name in sidecar_names:
-                for p in root.rglob(name):
-                    try:
-                        p.unlink()
-                        logger.info(f"Deleted {p} (extra root)")
-                    except OSError as e:
-                        logger.warning(f"Could not delete {p}: {e}")
+            for p in found:
+                try:
+                    p.unlink()
+                    logger.info(f"Deleted {p} (another folder)")
+                except OSError as e:
+                    logger.warning(f"Could not delete {p}: {e}")
 
     def import_from_file(
         self,

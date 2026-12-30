@@ -103,6 +103,15 @@ def test_another_computers_path_leads_to_the_file_beside_it(library):
     assert reply.headers["content-type"] == "audio/wav"
 
 
+def test_the_phones_file_is_found_when_the_wav_is_elsewhere(library):
+    """Processed on another computer: its WAV is in that one's folder."""
+    sound = _sound(library.archive)
+    _session_file(library.archive,
+                  audio_path=f"D:\\Recordings\\session_{SID}.wav")
+    assert library.svc.load_full(SID).audio_path == str(sound)
+    assert [s["audio_exists"] for s in library.svc.list_sessions()] == [True]
+
+
 def test_sound_that_syncs_after_the_session_file_is_noticed(library):
     _session_file(library.recordings)
     assert [s["audio_exists"] for s in library.svc.list_sessions()] == [False]
@@ -174,6 +183,17 @@ def test_it_is_processed_from_a_wav_that_stays(library, tmp_path, monkeypatch):
     assert sound.read_bytes() == before
     assert list(recorder.scratch.iterdir()) == []
     assert [s.text for s in session.segments] == ["Hello"]
+    assert session.audio_actual_duration_s == pytest.approx(2.0, abs=0.2)
+
+
+def test_a_wav_that_cannot_be_read_is_made_again(library, tmp_path, monkeypatch):
+    _sound(library.recordings)
+    _session_file(library.recordings)
+    wav = library.recordings / f"session_{SID}.wav"
+    wav.write_bytes(b"RIFF")
+    recorder = _recorder(library, tmp_path, monkeypatch)
+    session = asyncio.run(recorder.process_session(library.svc.load_full(SID)))
+    assert sf.info(session.audio_path).duration == pytest.approx(2.0, abs=0.2)
 
 
 def test_a_broken_file_is_said_and_leaves_nothing(library, tmp_path, monkeypatch):
@@ -188,7 +208,7 @@ def test_a_broken_file_is_said_and_leaves_nothing(library, tmp_path, monkeypatch
 
 # ── cleaning up ──────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("where", ["recordings", "archive"])
+@pytest.mark.parametrize("where", ["recordings", "recordings/phone", "archive"])
 def test_deleting_the_meeting_deletes_the_phones_file(library, tmp_path, where):
     sound = _sound(tmp_path / where)
     other = sound.with_name("session_B1B2C3D4.m4a")
@@ -196,6 +216,7 @@ def test_deleting_the_meeting_deletes_the_phones_file(library, tmp_path, where):
     _session_file(tmp_path / where)
     library.svc.delete(SID)
     assert not sound.exists()
+    assert library.svc.list_sessions() == []
     assert other.exists()
 
 
@@ -211,3 +232,32 @@ def test_retention_clears_the_phones_file_with_the_wav(library):
     assert kept["deleted_count"] == 0 and sound.exists()
     retention_service.cleanup(str(library.recordings), processed_days=7)
     assert not sound.exists() and not wav.exists()
+
+
+def test_retention_leaves_a_recording_that_was_not_processed(library):
+    """It is dated when it was recorded, which can be long before it
+    synced, and the phone keeps no copy."""
+    sound = _sound(library.recordings)
+    for named in (PHONE_JSON["audio_path"], str(sound)):
+        _session_file(library.recordings, audio_path=named,
+                      started_at="2026-01-05T09:30:00")
+        retention_service.cleanup(str(library.recordings), unprocessed_days=30)
+        assert sound.exists()
+
+
+@pytest.mark.parametrize("ended", ["renamed", "processed, nobody spoke"])
+def test_a_phone_meeting_without_its_audio_is_not_a_ghost(
+        library, tmp_path, monkeypatch, ended):
+    """Ghosts are deleted without being asked for."""
+    _sound(library.recordings)
+    _session_file(library.recordings)
+    session = library.svc.load_full(SID)
+    if ended != "renamed":
+        recorder = _recorder(library, tmp_path, monkeypatch)
+        monkeypatch.setattr(_Transcription, "transcribe",
+                            lambda self, path, **_: asyncio.sleep(0, []))
+        session = asyncio.run(recorder.process_session(session))
+    library.svc.save(session)
+    for sound in library.recordings.glob("*.[mw][4a][av]"):
+        sound.unlink()
+    assert server._scan_ghost_sessions(str(library.recordings)) == []

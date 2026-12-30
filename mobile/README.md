@@ -103,4 +103,5 @@ its Session Archive, so phone recordings show up under Sessions.
 The phone writes `audio_path` as the bare name `session_<id>.m4a`, and the
 desktop looks for that name next to the JSON. Processing makes a WAV of it in
 the Recordings Folder, because telling speakers apart can't read an `.m4a`.
-The `.m4a` stays until the meeting is deleted or audio cleanup removes it.
+The `.m4a` stays until the meeting is deleted. Audio cleanup removes one in the
+Recordings Folder, but only after its meeting was processed.
