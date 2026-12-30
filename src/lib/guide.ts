@@ -301,6 +301,7 @@ The hub is a shared memory for AI tools. Once connected, each processed meeting 
 - **Each client has its own project** on the hub. A meeting without a client is not sent.
 - **Corrections follow.** Name a speaker or process a meeting again, and its record is corrected. One that you changed or deleted on the hub is left alone.
 - **It is read back,** for Prep Brief and the Co-Pilot.
+- **Your own action items** are assigned to you there. Someone else's carries their name and is assigned to nobody.
 - A very long summary is cut short on the hub. It stays whole here.
 `,
   },

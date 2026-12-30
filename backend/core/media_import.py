@@ -41,6 +41,14 @@ AUDIO_EXTS = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus",
               ".wma")
 SUPPORTED_EXTS = AUDIO_EXTS + VIDEO_EXTS
 
+#: What a player is told each one is. Python's own table takes its answers
+#: from the Windows registry, so they differ from computer to computer.
+AUDIO_TYPES = {
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+    ".aac": "audio/aac", ".flac": "audio/flac", ".ogg": "audio/ogg",
+    ".opus": "audio/ogg", ".wma": "audio/x-ms-wma",
+}
+
 TARGET_RATE = 16000
 
 

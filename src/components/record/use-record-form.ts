@@ -7,6 +7,7 @@ import { toast } from "@/lib/notify";
 import {
   changedDetails, mergeDetails, type SessionDetails,
 } from "@/lib/session-details";
+import { isoDay } from "@/lib/short-date";
 
 /** What a calendar invite brings to a recording besides its name. */
 interface Invite {
@@ -190,7 +191,7 @@ export function useRecordForm(
     suggested.current = client && client !== chosen ? client : "";
     setDetails((now) => ({
       ...now,
-      display_name: `${m.subject} - ${new Date(m.start).toISOString().slice(0, 10)}`,
+      display_name: `${m.subject} - ${isoDay(new Date(m.start))}`,
       client: next,
       project: project || (next === now.client ? now.project : ""),
     }));

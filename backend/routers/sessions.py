@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from core.media_import import AUDIO_EXTS
+from core.media_import import AUDIO_EXTS, AUDIO_TYPES
 from routers import RouteTable, edit_session, srv
 
 routes = RouteTable()
@@ -176,7 +176,7 @@ async def delete_session(session_id: str):
 
 @routes.get("/sessions/{session_id}/audio")
 async def get_session_audio(session_id: str):
-    """Stream the session's WAV file so the UI can play it in an <audio> element."""
+    """Stream the session's audio file so the UI can play it in an <audio> element."""
     _raise_if_finalizing_dict = srv()._raise_if_finalizing_dict
     _resolve_within_scan_roots = srv()._resolve_within_scan_roots
     logger = srv().logger
@@ -203,7 +203,9 @@ async def get_session_audio(session_id: str):
     # The recordings folder also holds settings and transcripts.
     if resolved.suffix.lower() not in AUDIO_EXTS or not resolved.is_file():
         raise HTTPException(status_code=404, detail="Audio file not found")
-    return FileResponse(str(resolved), media_type="audio/wav", filename=resolved.name)
+    return FileResponse(
+        str(resolved), media_type=AUDIO_TYPES[resolved.suffix.lower()],
+        filename=resolved.name)
 
 
 @routes.get("/sessions/{session_id}/screenshots/{index}")

@@ -26,3 +26,18 @@ export function calendarDay(iso: string | null | undefined, locale?: string): st
   if (!y) return "";
   return new Date(Number(y), Number(m) - 1, Number(d)).toLocaleDateString(locale);
 }
+
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** "2026-12-30", the day it is here. `toISOString` gives the day in London,
+ *  which is tomorrow on an American evening. */
+export function isoDay(at: Date): string {
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+}
+
+/** What a recording started without a name is called. With the time, like
+ *  one that started by itself: exports are named after it, so a second one
+ *  that day would take the place of the first in a client's folder. */
+export function unnamedMeeting(at: Date): string {
+  return `${isoDay(at)} ${two(at.getHours())}${two(at.getMinutes())} Meeting`;
+}

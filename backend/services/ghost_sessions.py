@@ -83,6 +83,10 @@ def is_stub(data: object, json_path: Path, files: Files) -> bool:
     own_id = json_path.stem.removeprefix("session_")
     if (data.get("session_id") or own_id) != own_id:
         return False
+    # This computer records WAV. Anything else came from a phone, which has
+    # made the recording before it writes the session file.
+    if Path(audio_path).suffix.lower() != ".wav":
+        return False
     # Recorded into another folder: on another computer that shares this
     # one and may have the audio still to sync, or here before the folder
     # was moved.

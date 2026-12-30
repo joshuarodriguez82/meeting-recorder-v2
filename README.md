@@ -195,6 +195,9 @@ want your personal workspace. Then **Connect**.
 - **Where it goes:** each client gets its own hub project, created the
   first time one of its meetings is sent. Meetings without a client are
   not sent.
+- **Your own action items** are assigned to you on the hub. Someone else's
+  carries their name and is assigned to nobody, because the hub sends an
+  assignee a notice for each task.
 - **When:** after a meeting is processed. A changed meeting corrects its
   record. **Send past meetings** sends the whole library and shows how far
   it is, what did not arrive and why.

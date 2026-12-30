@@ -17,6 +17,7 @@ import { toast } from "@/lib/notify";
 import {
   refreshRecordingStatus, suppressWatchdogForNewRecording, useRecordingStatus,
 } from "@/lib/recording-status";
+import { unnamedMeeting } from "@/lib/short-date";
 import { suggestClient } from "@/lib/suggest-client";
 import { isOver, meetingKey } from "@/lib/upcoming";
 import { Alerted } from "@/components/common/alerted";
@@ -137,7 +138,7 @@ export function RecordView({
       const { session_id } = await api.startRecording({
         mic_device_index: devices.mic?.index ?? null,
         output_device_index: devices.roomMode ? null : devices.speaker?.index ?? null,
-        meeting_name: details.display_name || `${new Date().toISOString().slice(0, 10)} Meeting`,
+        meeting_name: details.display_name || unnamedMeeting(new Date()),
         template: details.template,
         client: details.client,
         project: details.project,

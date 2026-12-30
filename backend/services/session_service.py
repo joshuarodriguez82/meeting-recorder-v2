@@ -323,7 +323,8 @@ class SessionService:
         return "unreadable"
 
     def load(self, session_id: str) -> Optional[dict]:
-        """Load a session JSON by ID. Returns raw dict.
+        """Load a session JSON by ID. Returns the dict as it was saved,
+        with the audio path of a file that is there (see audio_file).
 
         Reads with ``utf-8-sig`` so a leading UTF-8 BOM (which PowerShell's
         ``Set-Content -Encoding UTF8`` emits by default, and which external
@@ -406,6 +407,10 @@ class SessionService:
             # The id is the one the file is named after. The one inside
             # can be another meeting's, and saving would overwrite it.
             data["session_id"] = session_id
+            audio = self.audio_file(
+                session_id, data.get("audio_path"), path.parent)
+            if audio:
+                data["audio_path"] = audio
             if index > 0:
                 # The preferred copy did not open and this one did.
                 # Recorded as a countable event, not just a log line,
@@ -443,21 +448,59 @@ class SessionService:
                 "Session %s names a file that is not audio in one of the "
                 "recordings folders; not using it", session_id)
             session.audio_path_not_used = str(session.audio_path)
-            session.audio_path = self._moved_audio(session.audio_path)
+            session.audio_path = None
         return session
 
-    def _moved_audio(self, raw: object) -> Optional[str]:
-        """The file of the same name in the recordings folder: people are
-        told to move it there."""
-        name = re.split(r"[\\/]", str(raw))[-1]
-        moved = resolve_within(self._recordings_dir / name,
-                               [self._recordings_dir.resolve()])
-        if (moved and moved.suffix.lower() in AUDIO_EXTS
-                and moved.is_file()):
-            return str(moved)
+    def audio_file(self, session_id: str, named: object,
+                   folder: Optional[Path] = None,
+                   roots: Optional[List[Path]] = None) -> Optional[str]:
+        """The sound file that ``named`` in a session file means, or None.
+
+        The Android companion saves a file name without a folder, and a
+        folder shared by two computers holds the other one's path. So a
+        path that can't be used here leads to the file of the same name
+        in ``folder``, where the session file is, or in the recordings
+        folder, where people are told to move one.
+
+        ``roots`` saves looking the folders up again for each session."""
+        if not named or not isinstance(named, (str, Path)):
+            return None
+        if roots is None:
+            roots = self._scan_roots()
+        try:
+            if (not on_unknown_host(named, roots)
+                    and Path(named).expanduser().is_absolute()
+                    and Path(named).expanduser().is_file()
+                    and self._may_open_audio(session_id, named, roots)):
+                return str(named)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        # The last two are for a phone's recording that was processed on
+        # another computer: that one has the WAV, here is the .m4a.
+        names = dict.fromkeys((re.split(r"[\\/:]", str(named))[-1],
+                               f"session_{session_id}.wav",
+                               f"session_{session_id}.m4a"))
+        for near in dict.fromkeys((folder or self._recordings_dir,
+                                   self._recordings_dir)):
+            for name in names:
+                path = near / name
+                try:
+                    if (path.suffix.lower() not in AUDIO_EXTS
+                            or not path.is_file()):
+                        continue
+                    # A file in the folder itself needs no more looking
+                    # at, and a link has to stay in the folder.
+                    if not path.is_symlink():
+                        return str(path)
+                    found = resolve_within(path, [near.resolve()])
+                except (OSError, ValueError):
+                    continue
+                if found and found.suffix.lower() in AUDIO_EXTS:
+                    return str(found)
         return None
 
-    def _may_open_audio(self, session_id: str, raw: object) -> bool:
+    def _may_open_audio(self, session_id: str, raw: object,
+                        roots: Optional[List[Path]] = None) -> bool:
         """Whether the audio path in a session file is one to open.
 
         Everything that has a session reads that file: it is transcribed,
@@ -467,7 +510,9 @@ class SessionService:
         with no file, such as another computer's, does no harm and keeps
         its own error message. A recording this app made is fine wherever
         it is: it stays behind when the recordings folder is changed."""
-        if on_unknown_host(raw, self._scan_roots()):
+        if roots is None:
+            roots = self._scan_roots()
+        if on_unknown_host(raw, roots):
             return False
         try:
             path = Path(raw).expanduser()    # type: ignore[arg-type]
@@ -476,20 +521,17 @@ class SessionService:
         except (OSError, TypeError, ValueError, RuntimeError):
             return False
         return (path.suffix.lower() in AUDIO_EXTS
-                and (path.resolve().name.startswith(f"session_{session_id}.")
-                     or resolve_within(raw, self._scan_roots()) is not None))
+                and ((path.resolve() if path.is_symlink() else path).name
+                     .startswith(f"session_{session_id}.")
+                     or resolve_within(raw, roots) is not None))
 
     def _build_summary(self, session_id: str, data: dict) -> dict:
         """The list_sessions() summary shape for one already-parsed
         session JSON dict. Pure function of (session_id, data) — no I/O
         — so it's shared verbatim by the direct scan and by the index's
         parse callback, and both are guaranteed to produce identical
-        summaries for identical file content."""
-        audio_path = data.get("audio_path")
-        audio_exists = (
-            isinstance(audio_path, str) and bool(audio_path)
-            and not on_unknown_host(audio_path, self._scan_roots())
-            and Path(audio_path).exists())
+        summaries for identical file content. Whether the audio is there
+        is not in the file: see _look_for_audio."""
 
         # Duration from started/ended_at
         duration_s = 0
@@ -509,8 +551,8 @@ class SessionService:
             "started_at": data.get("started_at"),
             "ended_at": data.get("ended_at"),
             "duration_s": duration_s,
-            "audio_path": audio_path,
-            "audio_exists": audio_exists,
+            "audio_path": data.get("audio_path"),
+            "audio_exists": False,
             "has_transcript": bool(data.get("segments")),
             "has_summary": bool(data.get("summary")),
             "has_action_items": bool(data.get("action_items")),
@@ -741,7 +783,20 @@ class SessionService:
             summary["json_path"] = str(path)
             rows.append((summary, mtime))
 
-        return self._dedupe_newest(rows)
+        return self._look_for_audio(self._dedupe_newest(rows))
+
+    def _look_for_audio(self, summaries: List[dict]) -> List[dict]:
+        """Fill in ``audio_exists``. Looked up for every listing and not
+        kept in the index: audio syncs later than the session file, or is
+        cleaned up, without the session file changing."""
+        roots = self._scan_roots()
+        for summary in summaries:
+            audio = self.audio_file(
+                summary["session_id"], summary["audio_path"],
+                Path(summary["json_path"]).parent, roots)
+            summary["audio_exists"] = audio is not None
+            summary["audio_path"] = audio or summary["audio_path"]
+        return summaries
 
     def _list_sessions_indexed(self) -> List[dict]:
         """Same result as _list_sessions_direct(), but unchanged files
@@ -784,7 +839,7 @@ class SessionService:
             candidates, scanned_roots,
             lambda p: self._read_and_parse(Path(p)),
         )
-        return self._dedupe_newest(rows)
+        return self._look_for_audio(self._dedupe_newest(rows))
 
     def delete(self, session_id: str) -> None:
         """Delete a session's JSON, audio, log, and search/derived
@@ -815,7 +870,7 @@ class SessionService:
         """
         checked_session_id(session_id)
         primary_suffixes = (
-            ".json", ".wav", ".log",
+            ".json", ".wav", ".m4a", ".log",
             ".embeddings.npz", ".embeddings.json", ".embeddings.pkl",
             ".commitments.json", ".item_status.json",
             ".channel_attribution.json", ".hub.json",
@@ -829,35 +884,30 @@ class SessionService:
                 except OSError as e:
                     logger.warning(f"Could not delete {p}: {e}")
 
-        # Non-primary roots: audio never lives here (writes only ever go
-        # to the primary dir — see __init__), but JSON + sidecars can,
-        # via the roaming archive or an old RECORDINGS_DIR. rglob so a
-        # copy filed into a subfolder is still found.
-        sidecar_names = {
-            f"session_{session_id}.json",
-            f"session_{session_id}.log",
-            f"session_{session_id}.embeddings.npz",
-            f"session_{session_id}.embeddings.json",
-            f"session_{session_id}.embeddings.pkl",
-            f"session_{session_id}.commitments.json",
-            f"session_{session_id}.item_status.json",
-            f"session_{session_id}.channel_attribution.json",
-            f"session_{session_id}.hub.json",
-        }
+        # The same in every root's subfolders, the recordings folder's
+        # included: a copy anywhere there keeps the meeting in the list. A
+        # .wav outside the recordings folder stays, as it was recorded
+        # into an earlier one.
         try:
             primary_resolved = self._recordings_dir.expanduser().resolve()
         except OSError:
             primary_resolved = self._recordings_dir
         for root in self._scan_roots():
-            if root == primary_resolved:
+            names = {f"session_{session_id}{suffix}"
+                     for suffix in primary_suffixes
+                     if suffix != ".wav" or root == primary_resolved}
+            try:
+                found = [p for p in root.rglob(f"session_{session_id}.*")
+                         if p.name in names]
+            except OSError as e:
+                logger.warning(f"Could not look for copies in {root}: {e}")
                 continue
-            for name in sidecar_names:
-                for p in root.rglob(name):
-                    try:
-                        p.unlink()
-                        logger.info(f"Deleted {p} (extra root)")
-                    except OSError as e:
-                        logger.warning(f"Could not delete {p}: {e}")
+            for p in found:
+                try:
+                    p.unlink()
+                    logger.info(f"Deleted {p} (another folder)")
+                except OSError as e:
+                    logger.warning(f"Could not delete {p}: {e}")
 
     def import_from_file(
         self,

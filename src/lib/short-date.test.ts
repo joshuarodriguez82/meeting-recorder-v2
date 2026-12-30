@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { calendarDay, shortDate } from "./short-date";
+import { calendarDay, isoDay, shortDate, unnamedMeeting } from "./short-date";
 
 it("leaves out this year, and nothing else", () => {
   const now = new Date("2026-12-28T12:00:00");
@@ -31,4 +31,21 @@ it("keeps a day the same day west of London", () => {
   }
   expect(calendarDay("")).toBe("");
   expect(calendarDay("next week")).toBe("");
+});
+
+it("names a meeting by the day it is here", () => {
+  const tz = process.env.TZ;
+  try {
+    for (const zone of ["America/Los_Angeles", "Asia/Tokyo", "UTC"]) {
+      process.env.TZ = zone;
+      expect(isoDay(new Date(2026, 11, 30, 20, 5))).toBe("2026-12-30");
+      expect(isoDay(new Date(2026, 0, 5, 0, 5))).toBe("2026-01-05");
+      expect(unnamedMeeting(new Date(2026, 11, 30, 9, 5))).toBe("2026-12-30 0905 Meeting");
+    }
+    process.env.TZ = "America/New_York";
+    expect(isoDay(new Date("2026-12-31T01:30:00Z"))).toBe("2026-12-30");
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
 });
