@@ -480,7 +480,6 @@ meeting-recorder-v2/
 │   └── .env                          # Dev fallback (gitignored)
 ├── mcp-server/                       # Read-only MCP server for AI assistants
 ├── chrome-extension/                 # Reads the calendar from Outlook on the web
-├── mobile/                           # Android companion app
 ├── docs/                             # Guides and release notes
 ├── scripts/                          # Build, signing and CI scripts
 ├── setup.py                          # One-command backend install

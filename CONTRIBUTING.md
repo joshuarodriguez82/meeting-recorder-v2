@@ -15,7 +15,6 @@ guesses.
 | `src-tauri/` | Rust shell: window, backend process management, auth token, updates. |
 | `mcp-server/` | Read-only MCP server for AI assistants, with its own tests and `pyproject.toml`. |
 | `chrome-extension/` | MV3 extension that captures Outlook calendar data from the user's real browser session. No build step, no dependencies. |
-| `mobile/` | Capacitor companion app. |
 | `docs/release-notes/` | One file per release; `release.yml` publishes it verbatim as the GitHub Release body. |
 | `scripts/ci/` | The CI gate scripts and their baselines. |
 

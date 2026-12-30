@@ -26,7 +26,7 @@ The scope is what the workflow scans today. The baselines are the counts in
 | Job | Tool | Scope | Baselined findings |
 | --- | --- | --- | --- |
 | `python-bandit` | bandit 1.9.4 | `backend`, `mcp-server` (package, scripts, launcher), `scripts`, `tools`, `setup.py`, `zip-bundle.py`, `make_shortcut.py` | **176** — 0 HIGH |
-| `javascript-semgrep` | semgrep 1.173.0 (`p/security-audit`, `p/secrets`, `p/owasp-top-ten`) | the same `backend` and `mcp-server` paths, `src chrome-extension mobile scripts tools src-tauri` | **6** — all WARNING |
+| `javascript-semgrep` | semgrep 1.173.0 (`p/security-audit`, `p/secrets`, `p/owasp-top-ten`) | the same `backend` and `mcp-server` paths, `src chrome-extension scripts tools src-tauri` | **6** — all WARNING |
 | `rust-clippy` | `cargo clippy` (stable) | `src-tauri` (first-party only) | **5** warnings |
 | `personal-data` | `scripts/ci/personal_data_scan.py` (stdlib only) | every tracked text file | **0** — and it must stay 0, see below |
 
@@ -194,8 +194,8 @@ list, which are documented and don't carry the text.
 
 `allow.line_substrings` and `allow.paths` exempt the app's **published
 identity**, which is not a leak and cannot change without breaking installs:
-the repo's own clone URL, the macOS bundle identifier / Android application id
-(changing either invalidates existing installs, their TCC grants and their
+the repo's own clone URL, the macOS bundle identifier
+(changing it invalidates existing installs, their TCC grants and their
 update path), and the `src-tauri` publisher / copyright / authors fields —
 replacing a real author with a fictional one would be a false statement of
 authorship, not a privacy improvement.
@@ -294,7 +294,7 @@ python scripts/ci/security_baseline.py update --tool bandit \
 semgrep scan --config=p/security-audit --config=p/secrets \
   --config=p/owasp-top-ten --metrics=off --json -o semgrep-report.json \
   backend mcp-server/meeting_recorder_mcp mcp-server/scripts \
-  mcp-server/run_mcp_server.py src chrome-extension mobile scripts tools src-tauri
+  mcp-server/run_mcp_server.py src chrome-extension scripts tools src-tauri
 python scripts/ci/security_baseline.py update --tool semgrep \
   --report semgrep-report.json --baseline scripts/ci/baselines/semgrep.json
 

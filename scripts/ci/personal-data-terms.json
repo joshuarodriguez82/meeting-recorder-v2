@@ -184,8 +184,8 @@
       "change without breaking installed copies.",
       "",
       "  * github.com/<owner>/... — the repo's own public URL.",
-      "  * the reverse-DNS bundle identifier / Android application id. Changing",
-      "    either invalidates existing installs, their macOS TCC grants and",
+      "  * the reverse-DNS bundle identifier. Changing",
+      "    it invalidates existing installs, their macOS TCC grants and",
       "    their update path.",
       "  * src-tauri publisher / copyright / authors — the app's legal",
       "    attribution. Replacing a real author with a fictional one would be a",
@@ -233,7 +233,6 @@
     ],
     "skip_paths": [
       "package-lock.json",
-      "mobile/package-lock.json",
       "tools/ui-harness/package-lock.json",
       "src-tauri/Cargo.lock"
     ]

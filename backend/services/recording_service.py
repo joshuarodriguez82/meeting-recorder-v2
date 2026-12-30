@@ -1852,8 +1852,8 @@ class RecordingService:
                 _purge_processing_temp, session.session_id)
 
     def _keep_as_wav(self, session: Session, local_copy: str) -> None:
-        """Turn a recording that is not a WAV, such as the Android
-        companion's .m4a, into one, as an import does: ``local_copy`` for
+        """Turn a recording that is not a WAV, such as an .m4a
+        from a phone, into one, as an import does: ``local_copy`` for
         this run, and one in the recordings folder for whatever reads the
         voices later. libsndfile can't open an .m4a. The original stays."""
         wav = (Path(self._settings.recordings_dir)
