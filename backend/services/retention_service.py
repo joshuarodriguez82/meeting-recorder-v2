@@ -72,7 +72,7 @@ def folder_stats(recordings_dir: str) -> Dict[str, int]:
             continue
         if not isinstance(data, dict):
             continue
-        for extra in data.get("exported_audio_paths") or []:
+        for extra in _exported(data):
             try:
                 ep = Path(extra)
                 if not ep.is_file():
@@ -112,13 +112,20 @@ def _base_name(data: dict) -> str:
     recognise the recorder's own audio copies sitting in a client's
     Designated Folder. MUST stay in sync with
     services/export_service.py:_base_name."""
-    display = (data.get("display_name") or "").strip()
+    display = str(data.get("display_name") or "").strip()
     if display:
         safe = "".join(
             c if c.isalnum() or c in " -_" else "" for c in display
         ).strip()
         return safe or str(data.get("session_id") or "")
     return f"session_{data.get('session_id') or ''}"
+
+
+def _exported(data: dict) -> List[str]:
+    """The copies of its audio that a session file names."""
+    copies = data.get("exported_audio_paths")
+    return ([c for c in copies if isinstance(c, str) and c]
+            if isinstance(copies, list) else [])
 
 
 def _own_audio(
@@ -147,16 +154,16 @@ def _own_audio(
 
 
 def _read_session(json_path: Path) -> Optional[dict]:
-    """What a session file holds, or None if it is not one that can be read.
+    """What a session file holds, or None if it can't be read now.
 
-    The glob `session_*.json` also matches sidecars, such as
-    session_<id>.commitments.json, which holds a list."""
+    Nothing for a sidecar: the glob `session_*.json` also matches those,
+    such as session_<id>.commitments.json, which holds a list."""
     try:
         data = json.loads(json_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         logger.warning(f"Retention: could not read {json_path.name}: {e}")
         return None
-    return data if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
 
 
 def _days_since(data: dict, now: datetime.datetime) -> Optional[float]:
@@ -176,7 +183,7 @@ class _Copies:
     one file, and it holds the audio of the last one exported. Judged by
     the oldest of them, that audio was deleted days after it was made."""
 
-    def __init__(self, sessions: Iterable[dict], now: datetime.datetime,
+    def __init__(self, sessions: Iterable[Optional[dict]], now: datetime.datetime,
                  processed_days: int, unprocessed_days: int):
         self._now = now
         self._after = {True: processed_days, False: unprocessed_days}
@@ -184,18 +191,23 @@ class _Copies:
         # Lower case: two names that differ in case are one file on most
         # Macs and on Windows.
         self._meetings: Dict[str, List[tuple]] = {}
+        # Meetings whose file can't be read now. One may have written any
+        # copy, as recently as the copy itself is dated.
+        self._unread: List[tuple] = []
         for data in sessions:
-            audio = data.get("audio_path")
-            copies = [c for c in data.get("exported_audio_paths") or []
-                      if isinstance(c, str)]
-            if not audio and not copies:
+            if data is None:
+                self._unread = [(True, None)]
                 continue
+            audio, copies = data.get("audio_path"), _exported(data)
             suffix = Path(audio).suffix.lower() if isinstance(audio, str) else ""
             name = _base_name(data) + (
                 suffix if suffix in _AUDIO_EXTS else ".wav")
-            self._names.add(name)
+            if audio or copies:
+                self._names.add(name)
             meeting = (_is_processed(data), _days_since(data, now))
-            for key in {n.casefold() for n in (name, *(Path(c).name for c in copies))}:
+            # The other computer's paths may be Windows ones.
+            for key in {n.casefold() for n in (
+                    name, *(re.split(r"[\\/]", c)[-1] for c in copies))}:
                 self._meetings.setdefault(key, []).append(meeting)
 
     def knows(self, path: Path) -> bool:
@@ -208,7 +220,8 @@ class _Copies:
             path.stat().st_mtime)).total_seconds() / 86400
         return all(
             0 < self._after[processed] <= (file_age if age is None else age)
-            for processed, age in self._meetings.get(path.name.casefold(), []))
+            for processed, age in self._unread + self._meetings.get(
+                path.name.casefold(), []))
 
     def processed(self, path: Path) -> bool:
         return all(p for p, _ in self._meetings.get(path.name.casefold(), []))
@@ -251,17 +264,18 @@ def cleanup(
     processed_deleted = 0
     unprocessed_deleted = 0
     orphans_deleted = 0
+    counted: set = set()  # A trial run leaves them to be met again.
     own_folder = path.expanduser().resolve()
     client_folders = [Path(d).expanduser().resolve()
                       for d in client_export_dirs or [] if d]
     copies = _Copies(
-        (d for d in map(_read_session, path.glob("session_*.json")) if d),
-        now, processed_days, unprocessed_days)
+        map(_read_session, path.glob("session_*.json")), now,
+        processed_days, unprocessed_days)
 
     # 1. Walk session JSONs and delete their WAV based on processing status
     for json_path in path.glob("session_*.json"):
         data = _read_session(json_path)
-        if data is None:
+        if not data:
             continue
 
         def owned(p: Path) -> bool:
@@ -292,7 +306,7 @@ def cleanup(
         named = [(raw, False) for raw in (data.get("audio_path"), *own)
                  if _is_processed(data)
                  or not str(raw).lower().endswith(".m4a")] + [
-            (copy, True) for copy in data.get("exported_audio_paths") or []]
+            (copy, True) for copy in _exported(data)]
         for raw, is_copy in named:
             try:
                 audio = Path(raw or "")
@@ -324,11 +338,14 @@ def cleanup(
 
         for fpath, is_client_copy in candidates:
             try:
-                if is_client_copy and not copies.due(fpath):
+                file = fpath.expanduser().resolve()
+                if file in counted or (
+                        is_client_copy and not copies.due(fpath)):
                     continue
                 size = fpath.stat().st_size
                 if not dry_run:
                     fpath.unlink()
+                counted.add(file)
                 bytes_freed += size
                 deleted_count += 1
                 if processed:
@@ -355,9 +372,13 @@ def cleanup(
     #     folder are never touched.
     for cdir in dict.fromkeys(client_folders):
         # The recordings folder itself was handled above.
-        if cdir == own_folder or not cdir.is_dir():
+        try:
+            files = ([] if cdir == own_folder or not cdir.is_dir()
+                     else list(cdir.iterdir()))
+        except OSError as e:
+            logger.warning(f"Retention: could not list {cdir}: {e}")
             continue
-        for fpath in cdir.iterdir():
+        for fpath in files:
             try:
                 if not fpath.is_file():
                     continue
@@ -377,12 +398,14 @@ def cleanup(
                     # A finished export, so processed.
                     if not 0 < processed_days <= age_days:
                         continue
-                if not copies.due(fpath):
+                file = fpath.resolve()
+                if file in counted or not copies.due(fpath):
                     continue
                 processed = copies.processed(fpath)
                 size = fpath.stat().st_size
                 if not dry_run:
                     fpath.unlink()
+                counted.add(file)
                 bytes_freed += size
                 deleted_count += 1
                 if processed:

@@ -114,3 +114,82 @@ def test_a_meeting_without_a_date_goes_by_its_file(folders):
     _meeting(recordings, "BBBB2222", 0, display_name="Old one", started_at="soon")
     _clean(folders)
     assert new.exists() and not old.exists()
+
+
+def test_a_newer_meeting_that_names_no_audio_keeps_it_too(folders):
+    recordings, client = folders
+    copy = _file(client / "Weekly sync.wav")
+    _meeting(recordings, "AAAA1111", 300, copies=[copy])
+    _meeting(recordings, "BBBB2222", 1, audio_path=None)
+    dated = _file(client / "Call - 2026-01-05.wav")
+    _meeting(recordings, "CCCC3333", 1, audio_path=None, transcript=False,
+             display_name="Call - 2026-01-05")
+    _clean(folders)
+    assert copy.exists() and dated.exists()
+
+
+def test_a_file_called_like_a_meeting_without_audio_is_not_its_copy(folders):
+    recordings, client = folders
+    theirs = _file(client / "Weekly sync.wav", 300)
+    _meeting(recordings, "AAAA1111", 300, audio_path=None)
+    _clean(folders)
+    assert theirs.exists()
+
+
+@pytest.mark.parametrize("days_old,stays", [(1, True), (30, False)])
+def test_a_meeting_that_cannot_be_read_now_may_be_the_newer_one(
+        folders, days_old, stays):
+    recordings, client = folders
+    copy = _file(client / "Weekly sync.wav", days_old)
+    _meeting(recordings, "AAAA1111", 300, copies=[copy])
+    (recordings / "session_BBBB2222.json").write_text('{"session_id": "BB')
+    _clean(folders)
+    assert copy.exists() is stays
+
+
+def test_a_renamed_meeting_keeps_the_copy_another_computer_made(folders):
+    recordings, client = folders
+    copy = _file(client / "Weekly sync.wav")
+    _meeting(recordings, "AAAA1111", 300, copies=[copy])
+    _meeting(recordings, "BBBB2222", 1, display_name="Kickoff",
+             copies=[r"D:\Clients\Acme\Weekly sync.wav"])
+    _clean(folders)
+    assert copy.exists()
+
+
+def test_a_trial_run_counts_a_copy_once(folders):
+    recordings, client = folders
+    copy = _file(client / "Weekly sync.wav")
+    _meeting(recordings, "AAAA1111", 300, copies=[copy])
+    before = _clean(folders, dry_run=True)
+    assert before["deleted_count"] == 1
+    assert _clean(folders) == before
+
+
+@pytest.mark.parametrize("damage", [
+    {"exported_audio_paths": 7}, {"exported_audio_paths": "Weekly sync.wav"},
+    {"exported_audio_paths": [None, 3]}, {"display_name": 5},
+    {"display_name": ["a"]}, {"audio_path": ["a"]}, {"started_at": 12}])
+def test_a_damaged_meeting_does_not_stop_the_rest(folders, damage):
+    recordings, _ = folders
+    _meeting(recordings, "AAAA1111", 300, **damage)
+    due = _file(recordings / "session_BBBB2222.wav", 300)
+    _meeting(recordings, "BBBB2222", 300)
+    retention_service.folder_stats(str(recordings))
+    _clean(folders)
+    assert not due.exists()
+
+
+def test_a_client_folder_that_cannot_be_listed_does_not_stop_the_rest(
+        folders, monkeypatch):
+    recordings, client = folders
+    left = _file(recordings / "_recording_AAAA1111.wav", 3)
+    listing = type(client).iterdir
+
+    def iterdir(self):
+        if self == client.resolve():
+            raise PermissionError("offline")
+        return listing(self)
+    monkeypatch.setattr(type(client), "iterdir", iterdir)
+    _clean(folders)
+    assert not left.exists()
