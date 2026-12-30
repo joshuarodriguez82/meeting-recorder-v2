@@ -71,8 +71,8 @@ connection carry over.
   the first one's in a client's folder.
 - **The sound and video decoder is replaced.** Its makers withdrew the version
   the app used, because it could damage memory while reading some sound files.
-  The app installs the corrected one by itself the first time it starts, which
-  needs an internet connection.
+  The app installs the corrected one by itself the first time it starts with an
+  internet connection. Until then it keeps working with the old one.
 
 ## New
 

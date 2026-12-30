@@ -26,9 +26,10 @@ def _lines(name):
             yield line
 
 
-def _wanted(label):
+def _wanted(label, name=None):
     env = {**MACHINES[label], "python_version": "3.12"}
-    found = [Requirement(line) for line in _lines(f"requirements-{label}.txt")]
+    found = [Requirement(line)
+             for line in _lines(name or f"requirements-{label}.txt")]
     return {canonicalize_name(r.name): r for r in found
             if r.marker is None or r.marker.evaluate(env)}
 
@@ -55,4 +56,6 @@ def test_each_pin_is_one_the_requirement_allows(label):
     ("19.1.0", "faster-whisper 1.2.1 passes av.open() an argument it dropped"),
 ])
 def test_a_refresh_can_not_pick_a_decoder_that_breaks(label, version, why):
-    assert not _wanted(label)["av"].specifier.contains(version), why
+    # requirements.txt is what a repair uses when the other one is missing.
+    for name in (f"requirements-{label}.txt", "requirements.txt"):
+        assert not _wanted(label, name)["av"].specifier.contains(version), why
