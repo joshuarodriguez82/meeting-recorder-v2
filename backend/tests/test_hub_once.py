@@ -842,3 +842,62 @@ def test_a_push_under_way_does_not_end_a_run_that_starts():
     assert (meanwhile[0]["failed"], meanwhile[0]["finished_at"]) == ([], None)
     p = worker.progress()
     assert (len(pushes), p["sent"], p["failed"]) == (2, 1, [])
+
+
+# ── Whose task it is ────────────────────────────────────────────────
+
+
+def _assigned(svc, hub, owner, session_id="SESS0001"):  # noqa: F811
+    session = _sample_session(session_id)
+    session.action_items_struct = [ActionItem(
+        text="Send cutover checklist", owner=owner, status="open")]
+    svc.push_session(session)
+    return hub.tasks[-1].get("assignee_person")
+
+
+@pytest.mark.parametrize("owner", [
+    "Sam Poe", "Poe, Sam [EMEA]", "sam poe", "You"])
+def test_the_accounts_own_action_is_assigned_to_it(svc, hub, owner):  # noqa: F811
+    assert _assigned(svc, hub, owner) == "sam.poe@example.com"
+    assert f"Owner: {owner}" in hub.tasks[-1]["description"]
+
+
+@pytest.mark.parametrize("owner", [
+    "", "Sam", "Jane Doe", "Sam Poe / Jane Doe", "Sam Poe Roe", "SPEAKER_01"])
+def test_no_one_else_is_assigned_or_told(svc, hub, owner):  # noqa: F811
+    """The hub sends an assignee a notice for each task."""
+    assert _assigned(svc, hub, owner) is None
+
+
+def test_one_word_before_the_at_is_not_taken_for_a_name(svc, hub, monkeypatch):  # noqa: F811
+    import test_hub_push
+    monkeypatch.setitem(test_hub_push.ACCOUNT, "email", "sam@example.com")
+    assert _assigned(svc, hub, "Sam") is None
+    assert _assigned(svc, hub, "You", "SESS0002") == "sam@example.com"
+
+
+@pytest.mark.parametrize("answer", [
+    _rpc_tool_error("Unknown tool"), _rpc_ok("not JSON"), _rpc_ok("[]"),
+    _rpc_ok('{"email": null}'), TimeoutError("timed out")])
+def test_a_task_goes_without_an_assignee_when_nobody_can_say(
+        svc, hub, monkeypatch, answer):  # noqa: F811
+    def ask(req, timeout=None):
+        payload = json.loads(req.data)
+        if payload["params"]["name"] != "whoami":
+            return hub(req, payload)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(hps, "_open_url", ask)
+    assert _assigned(svc, hub, "Sam Poe") is None
+    assert _titles(hub) == ["Send cutover checklist"]
+
+
+def test_the_account_is_asked_for_once(svc, hub, monkeypatch):  # noqa: F811
+    asked = []
+    real = svc._call_mcp_tool
+    monkeypatch.setattr(svc, "_call_mcp_tool", lambda url, token, tool, *a, **k: (
+        asked.append(tool), real(url, token, tool, *a, **k))[1])
+    _assigned(svc, hub, "Sam Poe")
+    _assigned(svc, hub, "Jane Doe", "SESS0002")
+    assert asked.count("whoami") == 1

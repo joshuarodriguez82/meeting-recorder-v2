@@ -114,11 +114,21 @@ def _rpc_tool_error(text: str, rpc_id: int = 1) -> FakeResponse:
     })
 
 
+#: What whoami answered on 2026-12-30, with the person replaced.
+ACCOUNT = {"email": "sam.poe@example.com",
+           "sub": "00000000-0000-7000-8000-000000000000",
+           "via": "oauth", "access": "write", "tool": "claude-code"}
+
+
 def _patch_http(monkeypatch, handler):
+    """Every call goes to ``handler`` and into the list that is returned,
+    but for the question whose token it is, which sends nothing."""
     calls = []
 
     def fake_urlopen(req, timeout=None):
         payload = json.loads(req.data.decode("utf-8")) if req.data else {}
+        if (payload.get("params") or {}).get("name") == "whoami":
+            return _rpc_ok(json.dumps(ACCOUNT))
         calls.append({
             "url": req.full_url,
             "headers": dict(req.header_items()),

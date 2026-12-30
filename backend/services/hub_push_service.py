@@ -47,7 +47,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from config import secrets
-from core.speaker_roster import is_unnamed, meeting_people
+from core.channel_attribution import OWNER_SPEAKER_DISPLAY_NAME
+from core.speaker_roster import _name_tokens, is_unnamed, meeting_people
 from services.hub_ledger import HubLedger, Sent, as_sent, nothing_sent
 from utils.atomic_io import write_text_atomic
 from utils.endpoint_guard import open_without_redirect
@@ -745,6 +746,18 @@ def _task_args(item: Any, record: str, recorder_project: str) -> Dict[str, Any]:
     return args
 
 
+def _is_account(owner: str, email: str) -> bool:
+    """Whether an action's owner is the person with this address: the
+    words of the name are those before the @, in any order. The recorder
+    calls whoever speaks into its own microphone "You"."""
+    if not email or not owner:
+        return False
+    if owner.casefold() == OWNER_SPEAKER_DISPLAY_NAME.casefold():
+        return True
+    words = set(re.findall(r"[^\W\d_]+", email.partition("@")[0].casefold()))
+    return len(words) > 1 and words == set(_name_tokens(owner))
+
+
 def _context_key(scope: str, client: str) -> str:
     """What pulled hub context is kept under."""
     return f"{scope}:{_norm_name(client)}" if scope == CONNECTION_KEY else scope
@@ -792,6 +805,23 @@ class HubPushService:
         self._session_locks_guard = threading.Lock()
         self._rpc_ids = itertools.count(1)
         self._ledger = HubLedger(self._dir)
+        # Whose token it is: (the token's hash, email).
+        self._account: Tuple[str, str] = ("", "")
+
+    def _account_email(self, hub_url: str, token: str) -> str:
+        """The hub's address for the person whose token this is, or "". A
+        task without it still says who the owner is, so nothing waits for
+        this or fails with it."""
+        known_by = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if self._account[0] != known_by:
+            try:
+                account = json.loads(self._call_mcp_tool(
+                    hub_url, token, "whoami", {}, timeout_s=10))
+            except (HubPermanent, HubTransient, HubBindingBroken, ValueError):
+                return ""
+            email = account.get("email") if isinstance(account, dict) else None
+            self._account = (known_by, email if isinstance(email, str) else "")
+        return self._account[1]
 
     def _session_lock(self, key: str) -> threading.Lock:
         """One lock per meeting or client, kept for good: dropped while
@@ -2044,6 +2074,12 @@ class HubPushService:
             args = {k: named(v) if isinstance(v, str) else v
                     for k, v in _task_args(
                         item, record, recorder_project).items()}
+            # Only the account's own: the hub tells an assignee of each task.
+            owner = named((getattr(item, "owner", "") or "").strip())
+            if owner:
+                email = self._account_email(hub_url, token)
+                if _is_account(owner, email):
+                    args["assignee_person"] = email
             # Cut after the names are in, and never without the rest.
             whole = args["title"]
             args["title"] = _short_title(whole, _MAX_TITLE)
