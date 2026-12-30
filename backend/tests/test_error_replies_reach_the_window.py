@@ -149,7 +149,7 @@ def test_the_window_puts_the_token_in_no_other_url():
         built_here = re.findall(
             r"`\$\{\w+\}(/[^`]*?)\$\{authQ\}`", text)
         # Whoever asks for the token puts it in an address read here.
-        if file.name not in ("api.ts", "use-media-url.ts"):
+        if file.name != "use-media-url.ts":
             assert text.count("authQuery()") == len(built_here), file
         # The function from src/lib/use-media-url.ts adds the token.
         built_there = re.findall(r"\bmediaUrl\(`(/[^`]*)`\)", text)
