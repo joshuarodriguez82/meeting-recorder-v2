@@ -172,7 +172,7 @@ class _Copies:
     """The copies in clients' folders, by file name, with every meeting
     that may have written each.
 
-    A copy is named after its meeting, so all meetings of a series share
+    A copy is named after its meeting, so meetings with the same name share
     one file, and it holds the audio of the last one exported. Judged by
     the oldest of them, that audio was deleted days after it was made."""
 
