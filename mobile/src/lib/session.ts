@@ -62,9 +62,9 @@ export function buildSessionJson(m: SessionMeta): string {
     display_name: m.displayName.trim() || `Mobile session ${m.sessionId}`,
     started_at: isoLocalNaive(m.startedAt),
     ended_at: isoLocalNaive(m.endedAt),
-    // Informational only. This phone path never resolves on the PC; the
-    // desktop's resolve_audio_path() falls back to the session_<id>.m4a
-    // sitting next to this JSON in the synced folder.
+    // The name alone: the phone's own path means nothing on the PC. The
+    // desktop looks for this name next to the JSON (audio_file() in
+    // backend/services/session_service.py).
     audio_path: `session_${m.sessionId}.m4a`,
     speakers: {},
     segments: [],

@@ -226,7 +226,11 @@ def cleanup(
         # client-folder copies linger. Skipping here is exactly why
         # client folders never got cleaned.
         candidates: list[tuple[Path, bool]] = []  # (path, is_client_copy)
-        named = [(data.get("audio_path"), False)] + [
+        # A phone's recording is an .m4a beside the session file, named
+        # there without its folder, or no longer once it was processed.
+        own = ([json_path.with_suffix(ext) for ext in (".wav", ".m4a")]
+               if data.get("audio_path") else [])
+        named = [(raw, False) for raw in (data.get("audio_path"), *own)] + [
             (copy, True) for copy in data.get("exported_audio_paths") or []]
         for raw, is_copy in named:
             try:

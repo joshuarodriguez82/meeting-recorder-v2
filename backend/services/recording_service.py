@@ -20,6 +20,7 @@ import numpy as np
 import soundfile as sf
 
 from config.settings import Settings
+from core import media_import
 from core.audio_capture import AudioCapture
 from core.diarization import DiarizationEngine
 from core.live_transcriber import LiveTranscriber, TARGET_SR as LIVE_SR
@@ -33,6 +34,7 @@ from utils.audio_utils import merged_wav_problem
 from utils.finalize_gate import finalize_slot
 from utils.finalize_runner import run_finalize_subprocess
 from utils.logger import get_logger
+from utils.session_ids import checked_session_id
 
 
 def _local_capture_dir() -> Path:
@@ -1757,6 +1759,9 @@ class RecordingService:
         )
         try:
             self._on_status("__stage:transcribe:active__")
+            if media_import.needs_extraction(session.audio_path):
+                await asyncio.to_thread(
+                    self._keep_as_wav, session, local_audio_path)
             # Bias Whisper toward the user's domain vocabulary when a glossary
             # is configured. Best-effort — any failure building the prompt
             # falls back to plain transcription.
@@ -1845,6 +1850,25 @@ class RecordingService:
             # leaving the scratch on disk would just bloat %TEMP%.
             await asyncio.to_thread(
                 _purge_processing_temp, session.session_id)
+
+    def _keep_as_wav(self, session: Session, local_copy: str) -> None:
+        """Turn a recording that is not a WAV, such as the Android
+        companion's .m4a, into one, as an import does: ``local_copy`` for
+        this run, and one in the recordings folder for whatever reads the
+        voices later. libsndfile can't open an .m4a. The original stays."""
+        wav = (Path(self._settings.recordings_dir)
+               / f"session_{checked_session_id(session.session_id)}.wav")
+        if not wav.is_file():
+            try:
+                media_import.extract_audio(local_copy, wav)
+            except ValueError as e:
+                logger.warning("Session %s: %s", session.session_id, e)
+                raise RuntimeError(
+                    f"{Path(session.audio_path or '').name} couldn't be "
+                    f"opened as a sound recording. It may still be syncing, "
+                    f"or be damaged.") from e
+        _copy_audio_to_local_for_processing(str(wav), session.session_id)
+        session.audio_path = str(wav)
 
     @staticmethod
     def _emit_capture_stopped(

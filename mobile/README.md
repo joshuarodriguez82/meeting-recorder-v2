@@ -100,8 +100,7 @@ Gatekeeper). On the phone:
 The desktop lists every `session_*.json` in its Recordings Folder and in
 its Session Archive, so phone recordings show up under Sessions.
 
-**Known problem:** the desktop does not find their audio. The phone writes
-`audio_path` as the bare name `session_<id>.m4a`, and the desktop does not
-look for that name next to the JSON. Playing or processing such a session
-says the audio file is missing. Until that is fixed, import the `.m4a` from
-the synced folder with **Sessions → Import Recording**.
+The phone writes `audio_path` as the bare name `session_<id>.m4a`, and the
+desktop looks for that name next to the JSON. Processing makes a WAV of it in
+the Recordings Folder, because telling speakers apart can't read an `.m4a`.
+The `.m4a` stays until the meeting is deleted or audio cleanup removes it.
