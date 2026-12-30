@@ -22,7 +22,7 @@ antlr4-python3-runtime==4.9.3
 anyio==4.14.2
 asteroid-filterbanks==0.4.0
 attrs==26.1.0
-av==18.1.0
+av==18.1.1
 certifi==2026.6.17
 cffi==2.1.1
 charset-normalizer==3.5.1

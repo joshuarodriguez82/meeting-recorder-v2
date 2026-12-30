@@ -69,6 +69,10 @@ connection carry over.
 - **Recordings started without a name** now have the time in their name. Two
   on one day had the same name, so the second one's files took the place of
   the first one's in a client's folder.
+- **The sound and video decoder is replaced.** Its makers withdrew the version
+  the app used, because it could damage memory while reading some sound files.
+  The app installs the corrected one by itself the first time it starts with an
+  internet connection. Until then it keeps working with the old one.
 
 ## New
 

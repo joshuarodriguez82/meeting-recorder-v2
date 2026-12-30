@@ -23,7 +23,7 @@ anyio==4.14.2
 argcomplete==3.7.2
 asteroid-filterbanks==0.4.0
 attrs==26.1.0
-av==18.1.0
+av==18.1.1
 certifi==2026.7.22
 cffi==2.1.1
 charset-normalizer==3.5.1
