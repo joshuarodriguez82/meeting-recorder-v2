@@ -52,6 +52,10 @@ The Chrome extension stays at 1.26.1.
   update. Only files of meetings that share a name are touched. Nothing was
   ever lost in the app itself.
 
+  Each computer keeps track of its own names. Two computers that export
+  same-named meetings into one shared folder can still write over each
+  other's files there.
+
 ## Changed
 
 - **The app now asks for macOS 14 or later.** Two packages it needs, for

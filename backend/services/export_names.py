@@ -29,8 +29,10 @@ logger = get_logger(__name__)
 
 
 def folder_key(folder: Union[str, Path]) -> str:
-    """One spelling for a folder, however it was typed."""
-    return os.path.normcase(os.path.normpath(os.path.expanduser(str(folder))))
+    """One spelling for a folder, however it was typed. In lower case, like
+    the names: normcase does that on Windows only."""
+    return os.path.normcase(
+        os.path.normpath(os.path.expanduser(str(folder)))).casefold()
 
 
 def _id(session) -> str:

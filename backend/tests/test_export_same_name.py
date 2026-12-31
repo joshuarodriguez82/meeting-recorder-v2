@@ -262,6 +262,15 @@ def test_the_startup_pass_puts_right_a_mirror_folder_without_a_client(
     assert app.worker.drain() == []
 
 
+def test_folders_that_differ_in_case_are_one(tmp_path):
+    """They are on most Macs and on Windows, as in <mirror>/Zorg and
+    <mirror>/ZORG for a client that was typed both ways."""
+    names = ExportNames(tmp_path / "names.json")
+    names.assign("/mirror/Zorg", [_row("A1", "2026-12-30T09:00:00")])
+    assert names.assign("/mirror/ZORG", [
+        _row("A2", "2026-12-30T09:41:07")]) == {"A2": " 0941"}
+
+
 def test_known_names_need_no_look_at_the_library(app, monkeypatch):
     app.meeting("AA11", "2026-12-30T09:00:00", "first call")
     server._do_export_session("AA11", False)
