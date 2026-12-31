@@ -189,7 +189,6 @@ def main():
         print("  2. Check Info.plist:     ./scripts/macos-postbuild.sh")
         print("  3. Open the .app once    so macOS prompts for its permissions")
         print("  4. Open Settings inside  the app to paste your API keys")
-        print("     (On macOS 12, system audio also needs BlackHole: MAC_SETUP.md)")
     else:
         print("  1. Build the app:       npm install && npm run tauri build")
         print("  2. Create shortcut:     python make_shortcut.py")

@@ -36,8 +36,9 @@ trivially testable and can never stall the event loop on a cloud mount.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from utils.logger import get_logger
 
@@ -91,14 +92,8 @@ def _field(session, attr: str, summary_key: str):
     return getattr(session, attr, None)
 
 
-def expected_artifacts(session) -> List[str]:
-    """Filenames this session should have in its Designated Folder.
-
-    Driven by what the session actually holds: a meeting with only a
-    transcript expects exactly one file. An unprocessed session expects
-    none, so it can never be counted as "missing" and drive a pointless
-    re-export.
-    """
+def _stem(session) -> str:
+    """The name this session's files would have in a folder of its own."""
     sid = _field(session, "session_id", "session_id") or ""
     display = _field(session, "display_name", "display_name") or ""
     # SessionService.list_sessions() substitutes a "Session <id>"
@@ -109,7 +104,20 @@ def expected_artifacts(session) -> List[str]:
     # permanently missing and re-exports on every pass.
     if display == f"Session {sid}":
         display = ""
-    stem = base_name(display, sid)
+    return base_name(display, sid)
+
+
+def expected_artifacts(session, suffix: str = "") -> List[str]:
+    """Filenames this session should have in its Designated Folder.
+
+    `suffix` is what export_suffixes() gives this session, if anything.
+
+    Driven by what the session actually holds: a meeting with only a
+    transcript expects exactly one file. An unprocessed session expects
+    none, so it can never be counted as "missing" and drive a pointless
+    re-export.
+    """
+    stem = _stem(session) + suffix
     out: List[str] = []
     for attr, summary_key, prefix in _ARTIFACTS:
         if _field(session, attr, summary_key):
@@ -117,7 +125,59 @@ def expected_artifacts(session) -> List[str]:
     return out
 
 
-def missing_artifacts(session, folder: Optional[str]) -> List[str]:
+def _same_name(sessions) -> Dict[str, list]:
+    """The sessions that have something to export, by the name their files
+    would have. Lower case: names that differ in case are one file on most
+    Macs and on Windows."""
+    out: Dict[str, list] = {}
+    for s in sessions:
+        if expected_artifacts(s):
+            out.setdefault(_stem(s).casefold(), []).append(s)
+    return out
+
+
+def namesakes(sessions, session_id: str) -> List[str]:
+    """Ids of the sessions named like this one, itself included."""
+    for group in _same_name(sessions).values():
+        ids = [_field(s, "session_id", "session_id") for s in group]
+        if session_id in ids:
+            return ids
+    return []
+
+
+def export_suffixes(sessions) -> Dict[str, str]:
+    """What to add to a file name so that sessions with the same name keep
+    separate files: {session id: " 0941"}, only for those that need it.
+
+    `sessions` are all those that export into one folder. The earliest
+    keeps the plain name, so a file already there keeps its name when a
+    later meeting is called the same. The others get their start time, with
+    seconds or their id where that is taken too.
+    """
+    groups = _same_name(sessions)
+    taken = set(groups)
+    out: Dict[str, str] = {}
+    for stem, group in sorted(groups.items()):
+        keyed = sorted(
+            # One that doesn't say when it started comes last.
+            (str(_field(s, "started_at", "started_at") or "~"),
+             _field(s, "session_id", "session_id") or "")
+            for s in group)
+        for started, sid in keyed[1:]:
+            at = re.search(r"[T ](\d\d):(\d\d):(\d\d)", started)
+            options = [f" {sid}"]
+            if at:
+                options = [f" {at[1]}{at[2]}", f" {at[1]}{at[2]}{at[3]}",
+                           *options]
+            out[sid] = next((o for o in options
+                             if (stem + o).casefold() not in taken),
+                            options[-1])
+            taken.add((stem + out[sid]).casefold())
+    return out
+
+
+def missing_artifacts(session, folder: Optional[str],
+                      suffix: str = "") -> List[str]:
     """Expected filenames absent from `folder`.
 
     Returns [] when the session has nothing to export or no folder is
@@ -128,7 +188,7 @@ def missing_artifacts(session, folder: Optional[str]) -> List[str]:
     present". Guessing "present" here would let a disconnected Drive
     mount mark a client fully mirrored when nothing had been written.
     """
-    expected = expected_artifacts(session)
+    expected = expected_artifacts(session, suffix)
     if not expected or not folder:
         return []
     base = Path(folder).expanduser()

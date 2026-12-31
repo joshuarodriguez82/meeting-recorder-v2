@@ -20,6 +20,7 @@ async def export_session(session_id: str):
     the recordings dir.
     """
     _client_export_folder = srv()._client_export_folder
+    _export_to_folder = srv()._export_to_folder
     svc = srv().svc
     svc.load_settings()
     session = await asyncio.to_thread(svc.session_svc.load_full, session_id)
@@ -31,8 +32,9 @@ async def export_session(session_id: str):
         # Text artifacts only — small (KB) and safe to write
         # synchronously. v2.19+: the raw WAV never goes to a network
         # folder from any path (the Drive-stall rule).
-        return svc.export_svc.export_all(
-            session, target_dir=target, copy_audio=False)
+        if target:
+            return _export_to_folder(session, target)
+        return svc.export_svc.export_all(session, copy_audio=False)
 
     paths = await asyncio.to_thread(_do)
     return {"ok": True, "target_dir": target or svc.settings.recordings_dir,

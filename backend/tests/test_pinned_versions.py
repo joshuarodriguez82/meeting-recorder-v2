@@ -4,6 +4,7 @@ pip gets both files: requirements-*.txt with -r and constraints-*.txt with
 -c. A pin outside its requirement makes every new install fail.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -59,3 +60,14 @@ def test_a_refresh_can_not_pick_a_decoder_that_breaks(label, version, why):
     # requirements.txt is what a repair uses when the other one is missing.
     for name in (f"requirements-{label}.txt", "requirements.txt"):
         assert not _wanted(label, name)["av"].specifier.contains(version), why
+
+
+def test_the_app_asks_for_the_macos_its_packages_need():
+    """av 18 and onnxruntime 1.29 have Apple Silicon wheels for macOS 14 and
+    later only, so a new install can't be built on anything older."""
+    conf = json.loads((BACKEND.parent / "src-tauri" / "tauri.conf.json")
+                      .read_text(encoding="utf-8"))
+    assert conf["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
+    for name in ("README.md", "MAC_SETUP.md"):
+        text = (BACKEND.parent / name).read_text(encoding="utf-8")
+        assert "macOS 14" in text, name
