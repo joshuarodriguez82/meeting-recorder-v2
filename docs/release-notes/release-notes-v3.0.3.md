@@ -42,9 +42,11 @@ The Chrome extension stays at 1.26.1.
 - **Meetings with the same name overwrote each other's files** in a client's
   folder. A call that is stopped and started again from the same calendar
   entry gets the same name, so the second transcript and summary took the
-  place of the first. The earliest meeting now keeps the plain name, and the
-  others have their start time added, as in
-  `transcript_Acme weekly - 2026-12-30 0941.txt`.
+  place of the first. One of them now keeps the plain name, and the others have
+  their start time added, as in
+  `transcript_Acme weekly - 2026-12-30 0941.txt`. Each keeps the name it got,
+  so deleting a meeting or moving it to another client doesn't change whose
+  file is whose.
 
   Files that were overwritten before are put right by themselves after the
   update. Only files of meetings that share a name are touched. Nothing was

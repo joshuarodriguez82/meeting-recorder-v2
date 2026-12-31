@@ -21,6 +21,7 @@ import server  # noqa: E402
 from models.segment import Segment  # noqa: E402
 from models.session import Session  # noqa: E402
 from services import export_reconcile  # noqa: E402
+from services.export_names import ExportNames  # noqa: E402
 from services.export_service import ExportService  # noqa: E402
 from services.session_service import SessionService  # noqa: E402
 
@@ -82,6 +83,8 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(server.svc, "session_svc", a.sessions, raising=False)
     monkeypatch.setattr(server.svc, "export_svc", a.exports, raising=False)
     monkeypatch.setattr(server, "_EXPORT_WORKER", a.worker)
+    monkeypatch.setattr(server, "_EXPORT_NAMES",
+                        ExportNames(tmp_path / "export_names.json"))
     monkeypatch.setattr(server, "_archive_session", lambda _sid: None)
     monkeypatch.setattr(
         server, "_export_folder_for_client",
@@ -113,7 +116,7 @@ def test_files_that_were_overwritten_before_are_put_right(app):
     shared = app.acme / f"transcript_{NAME}.txt"
     os.utime(shared, (1_000_000, 1_000_000))
 
-    assert server._reconcile_client("Acme")["queued"] == 1
+    assert server._reconcile_client("Acme")["queued"] == 2
     app.worker.drain()
 
     assert "first call" in app.text(f"transcript_{NAME}.txt")
@@ -163,19 +166,17 @@ def test_a_name_of_its_own_is_left_alone(app):
     assert app.files(app.globex) == [f"transcript_{NAME}.txt"]
 
 
-def test_an_earlier_call_processed_later_gets_its_file_and_so_does_the_other(app):
+def test_an_earlier_call_processed_later_does_not_take_the_name(app):
     first = app.meeting("AA11", "2026-12-30T09:00:00", "", transcript=False)
     app.meeting("BB22", "2026-12-30T09:41:07", "second call")
     server._do_export_session("BB22", False)
-    assert app.files() == [f"transcript_{NAME}.txt"]
-
     first.segments = [Segment(speaker_id="SPEAKER_00", start=0.0, end=1.0,
                               text="first call")]
     app.sessions.save(first)
     server._do_export_session("AA11", False)
 
-    assert "first call" in app.text(f"transcript_{NAME}.txt")
-    assert "second call" in app.text(f"transcript_{NAME} 0941.txt")
+    assert "second call" in app.text(f"transcript_{NAME}.txt")
+    assert "first call" in app.text(f"transcript_{NAME} 0900.txt")
 
 
 def test_the_export_button_uses_the_same_names(app, monkeypatch):
@@ -187,7 +188,86 @@ def test_the_export_button_uses_the_same_names(app, monkeypatch):
     out = asyncio.run(session_export.export_session("BB22"))
     assert [Path(p).name for p in out["paths"]] == [
         f"transcript_{NAME} 0941.txt"]
+
+
+def test_a_meeting_that_cannot_be_read_does_not_hold_up_the_others(
+        app, monkeypatch):
+    app.meeting("AA11", "2026-12-30T09:00:00", "first call")
+    app.meeting("BB22", "2026-12-30T09:41:07", "second call")
+    real = app.sessions.load_full
+
+    def load(sid):
+        if sid == "BB22":
+            raise OSError("not on this computer yet")
+        return real(sid)
+    monkeypatch.setattr(app.sessions, "load_full", load)
+    server._do_export_session("AA11", False)
     assert "first call" in app.text(f"transcript_{NAME}.txt")
+
+
+@pytest.mark.parametrize("gone", ["deleted", "offline", "other client"])
+def test_a_name_stays_taken_when_its_meeting_is_gone(app, monkeypatch, gone):
+    """Its file is still there, and may be the last copy of its text."""
+    first = app.meeting("AA11", "2026-12-30T09:00:00", "first call")
+    app.meeting("BB22", "2026-12-30T09:41:07", "second call")
+    for sid in ("AA11", "BB22"):
+        server._do_export_session(sid, False)
+
+    if gone == "deleted":
+        app.sessions.delete("AA11")
+    elif gone == "other client":
+        first.client = "Globex"
+        app.sessions.save(first)
+    else:
+        real = app.sessions.list_sessions
+        monkeypatch.setattr(app.sessions, "list_sessions", lambda: [
+            r for r in real() if r["session_id"] != "AA11"])
+    server._do_export_session("BB22", False)
+    app.meeting("CC33", "2026-12-30T10:05:00", "third call")
+    server._do_export_session("CC33", False)
+
+    assert "first call" in app.text(f"transcript_{NAME}.txt")
+    assert "second call" in app.text(f"transcript_{NAME} 0941.txt")
+    assert "third call" in app.text(f"transcript_{NAME} 1005.txt")
+
+
+def test_the_startup_pass_puts_right_a_mirror_folder_without_a_client(
+        app, tmp_path, monkeypatch):
+    from services.client_config_service import ClientConfigService
+    from services.export_worker import resolve_export_folder
+    mirror = tmp_path / "mirror"
+    monkeypatch.setattr(server.svc, "client_cfg_svc",
+                        ClientConfigService(tmp_path), raising=False)
+    monkeypatch.setattr(server, "_export_folder_for_client",
+                        lambda c: resolve_export_folder("", c, str(mirror)))
+    for client in ("", "Initech"):
+        app.meeting(f"AA{len(client)}", "2026-11-02T09:00:00", "first call",
+                    client=client)
+        second = app.meeting(f"BB{len(client)}", "2026-11-02T09:41:07",
+                             "second call", client=client)
+        folder = server._export_folder_for_client(client)
+        app.exports.export_all(second, target_dir=folder, copy_audio=False)
+    # One that shares no name is not copied by this.
+    app.meeting("DD44", "2026-11-03T09:00:00", "x", client="", name="Other")
+
+    server._reconcile_all_clients()
+    app.worker.drain()
+
+    for folder in ("Unfiled", "Initech"):
+        assert app.files(mirror / folder) == [f"transcript_{NAME} 0941.txt",
+                                              f"transcript_{NAME}.txt"]
+        assert "first call" in (mirror / folder / f"transcript_{NAME}.txt"
+                                ).read_text(encoding="utf-8")
+    server._reconcile_all_clients()
+    assert app.worker.drain() == []
+
+
+def test_known_names_need_no_look_at_the_library(app, monkeypatch):
+    app.meeting("AA11", "2026-12-30T09:00:00", "first call")
+    server._do_export_session("AA11", False)
+    monkeypatch.setattr(app.sessions, "list_sessions",
+                        lambda: pytest.fail("listed the whole library"))
+    server._do_export_session("AA11", False)
 
 
 def _row(sid, start, name=NAME):
@@ -195,7 +275,7 @@ def _row(sid, start, name=NAME):
             "has_transcript": True}
 
 
-def test_every_meeting_gets_a_different_name():
+def test_every_meeting_gets_a_different_name(tmp_path):
     rows = [
         _row("A1", "2026-12-30T09:00:00"),
         _row("A2", "2026-12-30T09:41:07"),
@@ -207,11 +287,21 @@ def test_every_meeting_gets_a_different_name():
         _row("A8", "2026-12-30T12:00:00", NAME.upper()),  # one file on a Mac
         _row("A9", "2026-12-30T13:00:00", NAME.replace("Acme", "Ac/me")),
     ]
-    got = export_reconcile.export_suffixes(rows)
-    assert got == {"A2": " 0941", "A3": " 094152", "A4": " A4", "A5": " A5",
-                   "A6": " 101500", "A8": " 1200", "A9": " 1300"}
-    names = [f for r in rows for f in export_reconcile.expected_artifacts(
-        r, got.get(r["session_id"], ""))]
-    assert len({n.casefold() for n in names}) == len(rows)
+    names = ExportNames(tmp_path / "names.json")
     # Whatever order they are listed in.
-    assert export_reconcile.export_suffixes(rows[::-1]) == got
+    got = names.assign("/x", rows[::-1])
+    assert {k: v for k, v in got.items() if v} == {
+        "A2": " 0941", "A3": " 094152", "A4": " A4", "A5": " A5",
+        "A6": " 101500", "A8": " 1200", "A9": " 1300"}
+    files = [f for r in rows for f in export_reconcile.expected_artifacts(
+        r, got[r["session_id"]])]
+    assert len({n.casefold() for n in files}) == len(rows)
+    # They are kept, also over a restart and for a folder spelled otherwise.
+    assert ExportNames(tmp_path / "names.json").assign("/y/../x/", rows) == got
+
+
+@pytest.mark.parametrize("damage", ["{", "[]", '{"/x": 3}', '{"/x": {"names": []}}'])
+def test_a_damaged_file_is_made_anew(tmp_path, damage):
+    (tmp_path / "names.json").write_text(damage, encoding="utf-8")
+    names = ExportNames(tmp_path / "names.json")
+    assert names.assign("/x", [_row("A1", "2026-12-30T09:00:00")]) == {"A1": ""}

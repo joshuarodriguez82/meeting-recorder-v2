@@ -17,7 +17,7 @@ logger = get_logger(__name__)
 
 class ExportService:
 
-    # Added to every file name: export_reconcile.export_suffixes().
+    # Added to every file name (services/export_names).
     _suffix = ""
 
     def __init__(self, recordings_dir: str, suffix: str = ""):
@@ -113,7 +113,7 @@ class ExportService:
         failure).
 
         `suffix` keeps a meeting apart from others with the same name in
-        `target_dir` (export_reconcile.export_suffixes).
+        `target_dir` (services/export_names).
 
         Another folder is written by a service of its own. This one used
         to be pointed at it for the time of the export, and a second
