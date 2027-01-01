@@ -4,7 +4,6 @@ What a meeting has sent is noted beside it. That note can be lost, and a
 second computer does not have it. Everything was then sent again and stood on
 the hub twice.
 """
-import datetime
 import json
 import re
 
@@ -18,7 +17,7 @@ from models.extraction import ActionItem  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.hub_push_service import HubPermanent, HubTransient  # noqa: E402
 from test_hub_once import Hub, _lost, _titles, hub, older_hub  # noqa: E402,F401
-from test_hub_push import _patch_http, _rpc_ok, _rpc_tool_error, _sample_session, day_of_the_sample  # noqa: E402,F401
+from test_hub_push import _patch_http, _rpc_ok, _rpc_tool_error, _sample_session  # noqa: E402
 from test_hub_push_ledger import svc  # noqa: E402,F401
 
 
@@ -38,16 +37,9 @@ def _names(hub):  # noqa: F811
     return [n for n, _ in hub.used]
 
 
-def _older(session_id="SESS0001"):
-    session = _sample_session(session_id)
-    session.started_at = datetime.datetime(2026, 12, 1, 14, 0)
-    session.ended_at = datetime.datetime(2026, 12, 1, 14, 45)
-    return session
-
-
-@pytest.fixture(params=["of today", "older"])
-def session(request):
-    return _sample_session() if request.param == "of today" else _older()
+@pytest.fixture
+def session():
+    return _sample_session()
 
 
 # ── The id ──────────────────────────────────────────────────────────
@@ -131,6 +123,29 @@ def test_people_and_links_added_on_the_hub_are_kept(svc, hub, session):  # noqa:
     assert hub.named("update_session") == []
 
 
+def test_they_are_kept_at_the_next_change_too(svc, hub, session):  # noqa: F811
+    svc.push_session(session)
+    people = [{"name": "Jane Doe"}]
+    hub.records[0].update(attendees=people, version=2)
+    _forget(svc)
+    svc.push_session(session)
+    session.summary = "- Changed"
+    assert "left as it is" in svc.push_session(session)["problem"]
+    assert hub.records[0]["attendees"] == people
+
+
+def test_it_is_still_reported_when_the_push_breaks_off(svc, hub, session):  # noqa: F811
+    svc.push_session(session)
+    hub.records[0].update(done=["Edited by hand"], version=2)
+    session.summary = "- Changed"
+    session.action_items_struct.append(ActionItem(text="Book the room"))
+    hub.fail["create_task"] = TimeoutError("timed out")
+    _lost(svc, session)
+    result = svc.push_session(session)
+    assert "left as it is" in result["problem"] and result["tasks_created"] == 1
+    assert svc.push_session(session)["skipped"] is True
+
+
 def test_a_change_that_is_not_made_is_reported_once(svc, hub, session):  # noqa: F811
     """Corrected by this app before or edited by somebody: the version does
     not tell, so the record is left and the push says so."""
@@ -168,8 +183,8 @@ def test_a_new_task_names_the_record_that_was_there(svc, hub, session):  # noqa:
 
 def test_a_record_that_is_there_and_not_shown_is_tried_again(svc, hub):  # noqa: F811
     session = _sample_session()
-    svc.push_session(session)
-    _forget(svc)
+    hub.lose = "record_session"
+    _lost(svc, session)
     hub.fail["list_sessions"] = _rpc_ok('{"items": []}')
     result = svc.push_session(session)
     assert result["problem"] and not result["session_pushed"]
@@ -213,7 +228,7 @@ def test_a_task_that_was_on_its_way_without_an_id_is_looked_up(svc, hub):  # noq
 
 
 def test_a_meeting_sent_without_ids_is_found_and_not_doubled(svc, hub):  # noqa: F811
-    session = _older()
+    session = _sample_session()
     hub.ids = False
     svc.push_session(session)
     hub.ids = True
@@ -228,7 +243,7 @@ def test_a_meeting_sent_without_ids_is_found_and_not_doubled(svc, hub):  # noqa:
 
 def test_a_new_action_of_a_meeting_sent_without_ids_arrives(svc, hub):  # noqa: F811
     """The record lists the actions that went with it."""
-    session = _older()
+    session = _sample_session()
     long = "Send the slides on the cutover timing to the network team " * 4
     session.action_items_struct = [
         ActionItem(text="Book the room.", owner="Jane Doe"),
@@ -247,36 +262,76 @@ def test_a_new_action_of_a_meeting_sent_without_ids_arrives(svc, hub):  # noqa: 
     assert _titles(hub)[3:] == ["Book the room again"]
 
 
-def test_a_meeting_of_today_is_not_searched_for(svc, hub):  # noqa: F811
-    """It goes right after it is processed, and the list is long."""
-    svc.push_session(_sample_session())
-    assert _names(hub) == ["record_session", "create_task"]
+def _sent_without_ids(svc, hub, session):  # noqa: F811
+    hub.ids = False
+    svc.push_session(session)
+    hub.ids = True
+    _forget(svc)
+
+
+def test_more_actions_than_a_record_lists_are_not_doubled(svc, hub):  # noqa: F811
+    session = _sample_session()
+    session.action_items_struct = [
+        ActionItem(text=f"Step {n}", owner="Jane Doe") for n in range(25)]
+    _sent_without_ids(svc, hub, session)
+    assert "more action items" in hub.records[0]["nextSteps"][-1]
+    assert svc.push_session(session)["tasks_created"] == 0
+    assert len(hub.tasks) == 20
+
+
+def test_an_action_reworded_in_the_record_is_not_doubled(svc, hub):  # noqa: F811
+    session = _sample_session()
+    _sent_without_ids(svc, hub, session)
+    hub.records[0].update(nextSteps=["Something else"], version=2)
+    assert svc.push_session(session)["tasks_created"] == 0
+    assert len(hub.tasks) == 1
+
+
+def test_an_action_of_a_speaker_named_since_is_not_doubled(svc, hub):  # noqa: F811
+    from models.speaker import Speaker
+    session = _sample_session()
+    session.speakers = {"SPEAKER_03": Speaker("SPEAKER_03", "")}
+    session.action_items_struct = [
+        ActionItem(text="Send SPEAKER_03 the plan", owner="SPEAKER_03")]
+    _sent_without_ids(svc, hub, session)
+    session.speakers["SPEAKER_03"].display_name = "Jane Doe"
+    svc.push_session(session)
+    assert len(hub.tasks) == 1
+
+
+def test_a_new_action_that_ends_like_another_arrives(svc, hub):  # noqa: F811
+    session = _sample_session()
+    session.action_items_struct = [ActionItem(text="Carrier: confirm the date")]
+    _sent_without_ids(svc, hub, session)
+    session.action_items_struct.append(ActionItem(text="Confirm the date"))
+    svc.push_session(session)
+    assert _titles(hub) == ["Carrier: confirm the date", "Confirm the date"]
 
 
 def test_sending_all_past_meetings_reads_the_list_once(svc, hub):  # noqa: F811
     for n in range(5):
-        svc.push_session(_older(f"SESS000{n}"))
+        svc.push_session(_sample_session(f"SESS000{n}"))
     assert len(hub.named("list_sessions")) == 1
     assert len(hub.records) == 5
     # And what was sent in between is known, too.
-    session = _older("SESS0003")
+    session = _sample_session("SESS0003")
     session.summary = "- Changed"
     svc.push_session(session)
     assert [r["done"] for r in hub.records].count(["Changed"]) == 1
 
 
 @pytest.mark.parametrize("answer", [_rpc_ok("Something else"), TimeoutError("x")])
-def test_while_the_list_cannot_be_read_an_older_meeting_waits(svc, hub, answer):  # noqa: F811
+def test_while_the_list_cannot_be_read_a_meeting_waits(svc, hub, answer):  # noqa: F811
     hub.ids = False
-    svc.push_session(_older())
+    svc.push_session(_sample_session())
     hub.ids = True
     _forget(svc)
     hub.used.clear()
     hub.fail["list_sessions"] = answer
     with pytest.raises(HubTransient):
-        svc.push_session(_older())
+        svc.push_session(_sample_session())
     assert _names(hub) == ["list_sessions"], "nothing was sent"
-    svc.push_session(_older())
+    svc.push_session(_sample_session())
     assert len(hub.records) == len(hub.tasks) == 1
 
 

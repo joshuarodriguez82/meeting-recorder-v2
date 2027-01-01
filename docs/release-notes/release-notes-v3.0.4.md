@@ -44,13 +44,14 @@ The Chrome extension stays at 1.26.1.
   in the recordings folder were lost. Each meeting and task now goes with an
   id of its own, and the hub adds nothing when it has that id already.
 
-  Meetings sent by earlier versions have no such id. Before a meeting that is
-  over a day old goes for what looks like the first time, the app looks for it
-  on the hub. Actions that its record lists count as sent, and new ones go.
+  Meetings sent by earlier versions have no such id. Before a meeting goes
+  for what looks like the first time, the app therefore looks for it on the
+  hub, and for those of its actions that the record there doesn't list.
 
 - **A change that stays out is now reported.** A record that was changed on
-  the hub is left as it is. The app said nothing about that; now it is listed
-  with what did not arrive.
+  the hub is left as it is. The app said nothing about that. Now **Send past
+  meetings** lists the meeting with the reason, and after a single meeting the
+  reason is in Settings, AI Context Hub, until the next one is sent.
 
 - After a lost connection, a task is sent again right away. Before, the app
   first had to read through all tasks of the client's project, and the task
@@ -64,4 +65,8 @@ was said.
 Where the app's notes of what it sent are gone, it can't tell its own earlier
 correction of a record from an edit by a person. It then leaves the record as
 it is and says so. A meeting or task that was deleted on the hub is sent again
-in that case.
+in that case, and so is a task from an earlier version whose title was changed
+there.
+
+A meeting that is processed again can come out with its actions worded
+differently. Those are new tasks, as before.

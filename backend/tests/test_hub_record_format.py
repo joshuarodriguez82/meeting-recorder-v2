@@ -22,8 +22,7 @@ from models.speaker import Speaker  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.hub_push_service import (  # noqa: E402
     HubTransient, _build_session_payload, _summary_lines)
-from test_hub_push import (  # noqa: E402,F401
-    day_of_the_sample,
+from test_hub_push import (  # noqa: E402
     _patch_http, _rpc_ok, _rpc_tool_error, _sample_session)
 from test_hub_push_ledger import _binding, svc  # noqa: E402,F401
 
@@ -134,6 +133,7 @@ class _Hub:
     def __init__(self, records):
         self.records, self.used, self.structured = records, [], False
         self.more = ""      # the cursor its list of records ends with
+        self.sent = False   # lists ``records`` once a meeting was recorded
 
     def __call__(self, req, payload):
         params = payload.get("params") or {}
@@ -141,8 +141,9 @@ class _Hub:
         if name == "use_tool":
             name, args = args.get("name"), args.get("arguments") or {}
         self.used.append((name, args))
+        self.sent = self.sent or name == "record_session"
         if name == "list_sessions":
-            reply = {"items": copy.deepcopy(self.records)}
+            reply = {"items": copy.deepcopy(self.records) if self.sent else []}
             if self.more:
                 reply["nextCursor"] = self.more
             if not self.structured:

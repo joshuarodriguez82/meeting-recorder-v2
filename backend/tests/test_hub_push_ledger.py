@@ -19,7 +19,7 @@ _stub_optional_modules()
 from models.extraction import ActionItem, Decision  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.hub_push_service import HubPushService  # noqa: E402
-from test_hub_push import TOKEN, _patch_http, _rpc_ok, _sample_session, day_of_the_sample  # noqa: E402,F401
+from test_hub_push import TOKEN, _patch_http, _rpc_ok, _sample_session  # noqa: E402
 
 
 @pytest.fixture
@@ -42,20 +42,29 @@ def svc(tmp_path, monkeypatch):
     return s
 
 
-def _hub(req, payload):
-    params = payload.get("params") or {}
-    if (params.get("arguments") or {}).get("name") == "list_sessions":
-        return _rpc_ok(json.dumps({"items": [{
-            "id": "S-99", "version": 1, "kind": "meeting", "links": [
-                {"system": "other", "id": "meeting-recorder:SESS0001"}]}]}))
-    if params.get("name") == "use_tool":  # bind() checks the workspace kind
-        return _rpc_ok("Workspace `ws-personal` | personal | visibility: private")
-    return _rpc_ok("Saved OK")
+def _a_hub():
+    """Lists the meetings it was sent, each as never changed since."""
+    records = []
+
+    def hub(req, payload):
+        params = payload.get("params") or {}
+        args = params.get("arguments") or {}
+        if params.get("name") == "record_session":
+            records.append({
+                "id": f"S-{len(records) + 1}", "version": 1, "kind": "meeting",
+                "externalId": args["external_id"], "links": args["links"]})
+        if args.get("name") == "list_sessions":
+            return _rpc_ok(json.dumps({"items": records}))
+        if params.get("name") == "use_tool":  # bind() checks the workspace kind
+            return _rpc_ok(
+                "Workspace `ws-personal` | personal | visibility: private")
+        return _rpc_ok("Saved OK")
+    return hub
 
 
 @pytest.fixture
 def calls(monkeypatch):
-    return _patch_http(monkeypatch, _hub)
+    return _patch_http(monkeypatch, _a_hub())
 
 
 def _names(calls):
@@ -223,7 +232,7 @@ def test_every_meeting_of_a_large_library_is_sent_once(svc, calls):
         session.action_items_struct = []
         session.decisions_struct = []
         svc.push_session(session)
-    assert len(calls) == 503
+    assert _names(calls) == ["list_sessions"] + ["record_session"] * 503
     calls.clear()
     assert all(svc.push_session(s, force=True)["skipped"] for s in sessions)
     assert calls == []
@@ -238,10 +247,12 @@ def test_one_refused_item_does_not_keep_the_others(svc, monkeypatch):
         ActionItem(text=text, owner="", status="open")
         for text in ("First", "Refused", "Third")]
 
+    others = _a_hub()
+
     def hub(req, payload):
         if payload["params"]["arguments"].get("title") == "Refused":
             return _rpc_tool_error("title is not allowed")
-        return _hub(req, payload)
+        return others(req, payload)
     calls = _patch_http(monkeypatch, hub)
     result = svc.push_session(session)
     assert (result["tasks_created"], result["refused"]) == (2, 1)

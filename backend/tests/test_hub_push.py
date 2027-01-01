@@ -120,13 +120,6 @@ ACCOUNT = {"email": "sam.poe@example.com",
            "via": "oauth", "access": "write", "tool": "claude-code"}
 
 
-@pytest.fixture(autouse=True)
-def day_of_the_sample(monkeypatch):
-    """Now is the evening of the day _sample_session() took place."""
-    monkeypatch.setattr(
-        hps, "_now", lambda: datetime.datetime(2026, 12, 16, 18, 0))
-
-
 def _patch_http(monkeypatch, handler):
     """Every call goes to ``handler`` and into the list that is returned,
     but for the question whose token it is, which sends nothing."""
@@ -146,6 +139,11 @@ def _patch_http(monkeypatch, handler):
 
     monkeypatch.setattr(hps, "_open_url", fake_urlopen)
     return calls
+
+
+def _nothing_there_yet(req, payload):
+    listing = payload["params"]["arguments"].get("name") == "list_sessions"
+    return _rpc_ok('{"items": []}' if listing else "Saved OK")
 
 
 def _sample_session(session_id: str = "SESS0001") -> Session:
@@ -223,7 +221,7 @@ def test_push_session_sends_structured_extraction_and_never_raw_transcript(tmp_p
         project_id="P-10",
         token=TOKEN,
     )
-    calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok("Saved OK"))
+    calls = _patch_http(monkeypatch, _nothing_there_yet)
     session = _sample_session()
 
     result = svc.push_session(session)
@@ -232,14 +230,15 @@ def test_push_session_sends_structured_extraction_and_never_raw_transcript(tmp_p
     assert result["tasks_created"] == 1  # only the open action item
 
     tool_names = [c["body"]["params"]["name"] for c in calls]
-    assert tool_names == ["record_session", "create_task"]
+    # Nothing is noted of it, so the hub is asked what it has.
+    assert tool_names == ["use_tool", "record_session", "create_task"]
     for c in calls:
         assert c["url"] == "https://hub.example.com/mcp"
         assert c["headers"].get("Authorization") == f"Bearer {TOKEN}"
         wire = json.dumps(c["body"])
         assert "SECRET_RAW_TRANSCRIPT_LINE_NEVER_PUSH" not in wire
 
-    rec_args = calls[0]["body"]["params"]["arguments"]
+    rec_args = calls[1]["body"]["params"]["arguments"]
     assert rec_args["workspace_id"] == "ws-personal"
     assert rec_args["project_id"] == "P-10"
     assert rec_args["kind"] == "meeting"
@@ -376,6 +375,8 @@ def test_partial_failure_retry_never_duplicates_completed_steps(tmp_path, fake_s
 
     def fail_third(req, payload):
         tool = payload["params"]["name"]
+        if tool == "use_tool":
+            return _nothing_there_yet(req, payload)
         attempt_calls.append(tool)
         tried.append(payload["params"]["arguments"]["external_id"])
         if len(attempt_calls) == 3:

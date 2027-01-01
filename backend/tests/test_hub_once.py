@@ -12,7 +12,6 @@ task comes as JSON. list_tasks takes no tag (it ignores one). Both lists give
 The answers about an external_id are as the hub gave them on 2027-01-01. It
 takes one since 2026-12-30; a hub from before refuses the field.
 """
-import datetime
 import json
 import threading
 import urllib.error
@@ -27,7 +26,7 @@ from models.extraction import ActionItem, Decision, OpenQuestion  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.export_worker import HubPushWorker  # noqa: E402
 from services.hub_push_service import HubPushService, HubTransient  # noqa: E402
-from test_hub_push import _patch_http, _rpc_ok, _rpc_tool_error, _sample_session, day_of_the_sample  # noqa: E402,F401
+from test_hub_push import _patch_http, _rpc_ok, _rpc_tool_error, _sample_session  # noqa: E402
 from test_hub_push_ledger import svc  # noqa: E402,F401
 
 
@@ -199,16 +198,8 @@ def older_hub(monkeypatch):
     return fake
 
 
-@pytest.fixture(params=["sent on its day", "sent later"])
-def either_day(request, monkeypatch):
-    """A past meeting is looked for on the hub before it goes."""
-    if request.param == "sent later":
-        monkeypatch.setattr(
-            hps, "_now", lambda: datetime.datetime(2027, 1, 16, 18, 0))
-
-
 @pytest.fixture(params=["knows ids", "older"])
-def either_hub(request, monkeypatch, either_day):
+def either_hub(request, monkeypatch):
     fake = Hub(ids=request.param == "knows ids")
     _patch_http(monkeypatch, fake)
     return fake
@@ -228,7 +219,8 @@ def _lost(svc, session):  # noqa: F811
 
 def test_decisions_go_into_the_record_and_nowhere_else(svc, hub):  # noqa: F811
     result = svc.push_session(_sample_session())
-    assert [n for n, _ in hub.used] == ["record_session", "create_task"]
+    assert [n for n, _ in hub.used] == [
+        "list_sessions", "record_session", "create_task"]
     assert hub.records[0]["decisions"] == [
         "Use blue/green routing: Route 10% pilot traffic first "
         "(why: Reduces cutover risk)"]

@@ -29,7 +29,7 @@ from services.hub_push_service import (  # noqa: E402
     HubPushService,
     _parse_projects,
 )
-from test_hub_push import TOKEN, FakeSecrets, _rpc_ok, _rpc_tool_error, _sample_session, day_of_the_sample  # noqa: E402,F401
+from test_hub_push import TOKEN, FakeSecrets, _rpc_ok, _rpc_tool_error, _sample_session  # noqa: E402
 
 HUB = "https://hub.example.com"
 PERSONAL = "aaaaaaaaa2"

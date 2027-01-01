@@ -502,6 +502,8 @@ _MIN_DONE = 10
 _REST = "The rest of the summary is in Meeting Recorder"
 # A task title that still reads on a board.
 _MAX_TITLE = 80
+# So much of a shortened action is enough to know it by.
+_TELLING = 60
 # Less of a reason than this says nothing.
 _MIN_REASON = 30
 # "Recorded session **S-17** for project ..."
@@ -511,9 +513,6 @@ _RECORD_ID_RE = re.compile(r"\*\*(S-\d+)\*\*")
 _WAS_THERE_RE = re.compile(
     r"^(?:Session|Nothing was written: task) \*\*[ST]-\d+\*\*"
     r".*\bwas already there\b")
-# A meeting goes to the hub when it has been processed. One this old that
-# nothing is noted of was perhaps sent from elsewhere.
-_SENT_BY_NOW = datetime.timedelta(days=1)
 
 
 def _record_id(sid: str) -> str:
@@ -534,33 +533,40 @@ def _knows_no_ids(error: Exception) -> bool:
     return "external_id" in why and "nrecognized" in why
 
 
-def _is_listed(text: str, steps: Iterable[Any]) -> bool:
-    """Whether a record lists an action: as "<text>" or "<owner>: <text>",
+def _is_listed(texts: Iterable[str], owners: Iterable[str],
+               steps: Iterable[Any]) -> bool:
+    """Whether a record lists an action, as "<text>" or "<owner>: <text>",
     shortened where the record was too long."""
     def plain(words: str) -> str:
         return _squeezed(words).lower().rstrip(" .;:!,")
-    wanted = plain(text)
+    ways = {plain(f"{owner}: {text}" if owner else text)
+            for text in texts for owner in ("", *owners)}
     for step in map(str, steps):
-        cut = step.endswith("…") or len(step) >= _MAX_ENTRY
-        for line in (step, step.partition(": ")[2]):
-            line = plain(line.rstrip("…"))
-            if line and (line == wanted or cut and wanted.startswith(line)):
-                return True
+        line = plain(step.rstrip("…"))
+        # The start of a text tells it from others only when it is long.
+        if line in ways or (
+                (step.endswith("…") or len(step) >= _MAX_ENTRY)
+                and len(line) >= _TELLING and any(
+                    way.startswith(line) for way in ways)):
+            return True
     return False
 
 
-def _now() -> datetime.datetime:
-    return datetime.datetime.now()
+def _task_marks(text: str, record: str) -> List[str]:
+    """What tells a task from others on the hub: its title, the line that
+    names its meeting, and the whole text where the title is cut."""
+    title = _short_title(text, _MAX_TITLE)
+    return [title, f"Meeting: {record}" if record else "",
+            text if title != text else ""]
 
 
-def _is_older(started_at: Any) -> bool:
-    """Whether a meeting is from before yesterday or so. One without a
-    date can be from any time."""
-    if not isinstance(started_at, datetime.datetime):
-        return True
-    if started_at.tzinfo is not None:
-        started_at = started_at.astimezone().replace(tzinfo=None)
-    return _now() - started_at > _SENT_BY_NOW
+def _same_people_and_links(record: Dict[str, Any], args: Dict[str, Any]) -> bool:
+    def of(source: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
+        rows = [[r for r in source.get(key) or [] if isinstance(r, dict)]
+                for key in ("attendees", "links")]
+        return ({str(r.get("name")) for r in rows[0]},
+                {str(r.get("id")) for r in rows[1]})
+    return of(record) == of(args)
 
 
 def _plain_lines(markdown: Optional[str]) -> List[str]:
@@ -871,10 +877,11 @@ class HubPushService:
         self._records_cache: Dict[Tuple[str, str, str],
                                   Tuple[float, List[Dict[str, Any]]]] = {}
         # The meetings the hub had when it was last asked for those sent
-        # from elsewhere: link -> (whether it has an id, its actions).
+        # from elsewhere: link -> (whether it has an id, its number, its
+        # actions).
         self._earlier: Dict[
             Tuple[str, str, str],
-            Tuple[float, Dict[str, Tuple[bool, List[Any]]]]] = {}
+            Tuple[float, Dict[str, Tuple[bool, str, List[Any]]]]] = {}
         self._ctx_lock = threading.Lock()
         # Projects seen since the start to be the one their client uses.
         self._settled: Set[str] = set()
@@ -2124,10 +2131,8 @@ class HubPushService:
         # Before anything is sent: a note that can't be written stops the
         # push here, not after the hub has something nobody remembers.
         self._save_sent(target, sid, sent)
-        if (sid and not target.is_new and sent == nothing_sent()
-                and _is_older(getattr(session, "started_at", None))):
-            self._find_earlier(hub_url, token, target, sid, sent, {
-                fp: named(_item_text(item)) for fp, item in new})
+        if sid and not target.is_new and sent == nothing_sent():
+            self._find_earlier(hub_url, token, target, sid, sent, new, named)
             new = [(fp, item) for fp, item in new if fp not in sent["tasks"]]
         if send_session:
             # Fitted here and not before: the fingerprint is of all the
@@ -2137,10 +2142,13 @@ class HubPushService:
                 _fit_record(session_args, bool(open_items)), sent, remarks)
             if held_back:
                 send_session = False
+            elif remarks:
+                # Noted when the push is through: one that breaks off says
+                # it again.
+                send_session = False
             else:
                 sent["session"] = session_fp
                 sent.pop("sending", None)
-                send_session = not remarks
             self._save_sent(target, sid, sent)
 
         created = unsure = 0
@@ -2170,15 +2178,13 @@ class HubPushService:
                     args["assignee_person"] = account
             # Cut after the names are in, and never without the rest.
             whole = args["title"]
-            args["title"] = _short_title(whole, _MAX_TITLE)
-            cut = whole != args["title"]
-            if cut and not (args.get("description") or "").startswith(whole):
+            told = _task_marks(whole, record)
+            args["title"] = told[0]
+            if told[2] and not (args.get("description") or "").startswith(whole):
                 args["description"] = "\n\n".join(
                     t for t in (whole, args.get("description")) if t)
             args.update(workspace_id=target.workspace_id,
                         project_id=target.project_id)
-            told = [args["title"], f"Meeting: {record}" if record else "",
-                    whole if cut else ""]
             try:
                 was_there = self._create_task(
                     hub_url, token, target, sid, sent, fp, args, told)
@@ -2199,6 +2205,11 @@ class HubPushService:
             self._task_is_sent(target, sid, sent, fp)
         if refusals and len(refusals) == len(new) and not send_session:
             raise refusals[0]
+
+        if remarks:
+            sent["session"] = session_fp
+            sent.pop("sending", None)
+            self._save_sent(target, sid, sent)
 
         problems = list(remarks)
         if held_back:
@@ -2228,14 +2239,14 @@ class HubPushService:
 
     def _find_earlier(
         self, hub_url: str, token: str, target: "_Target", sid: str,
-        sent: Sent, items: Dict[str, str],
+        sent: Sent, items: List[Tuple[str, Any]], named: Callable[[str], str],
     ) -> None:
-        """Look for an older meeting that nothing is noted of, and put what
-        the hub has of it into ``sent``. Up to 3.0.3 meetings went without
-        an id, and the hub does not know those when they come again."""
+        """Look for a meeting that nothing is noted of, and put what the hub
+        has of it into ``sent``. Up to 3.0.3 meetings went without an id,
+        and the hub does not know those when they come again."""
         key = (hub_url, target.workspace_id, target.project_id)
         kept = self._earlier.get(key)
-        # Read once for all past meetings that are sent in a row. What is
+        # Read once for all meetings that are sent in a row. What is
         # recorded in the meantime has an id, or a note here.
         if not kept or time.monotonic() - kept[0] >= _EARLIER_TTL_S:
             records = self._records(hub_url, token, target)
@@ -2245,20 +2256,29 @@ class HubPushService:
                     f"not known whether it has session {sid}")
             kept = (time.monotonic(), {
                 str(link.get("id")): (
-                    bool(r.get("externalId")), r.get("nextSteps") or [])
+                    bool(r.get("externalId")), str(r["id"]),
+                    r.get("nextSteps") or [])
                 for r in records for link in r.get("links") or []
                 if isinstance(link, dict)})
             self._earlier[key] = kept
         found = kept[1].get(_record_id(sid))
         if found is None:
             return
-        has_id, steps = found
+        has_id, record, steps = found
         # To be compared with what the meeting says now.
         sent["sending"] = "found"
         if not has_id:
-            # The actions it lists went as tasks, without an id either.
-            sent["tasks"] = [fp for fp, text in items.items()
-                             if _is_listed(text, steps)]
+            # The actions it lists went as tasks, without an id either. Of
+            # another one it is not known: it is looked up before it goes.
+            for fp, item in items:
+                text = _item_text(item)
+                owner = (getattr(item, "owner", "") or "").strip()
+                if _is_listed((text, named(text)),
+                              (owner, named(owner)), steps):
+                    sent["tasks"].append(fp)
+                else:
+                    sent.setdefault("sending_tasks", {})[fp] = _task_marks(
+                        named(text), f"[[{record}]]")
         self._save_sent(target, sid, sent)
 
     def _create_task(
@@ -2406,9 +2426,10 @@ class HubPushService:
             sent["session"] and version == known + 1 and mark == before)
         if not ours and not sent["session"] and mark == _args_mark(session_args):
             # Nothing is noted of it, and it says what we would. Later
-            # corrections go on from here. Nothing is written: who was
-            # there or a link may have been put right by hand.
-            sent["version"] = version
+            # corrections go on from here, unless who was there or a link
+            # was put right by hand.
+            if _same_people_and_links(record, session_args):
+                sent["version"] = version
             return ""
         if not ours:
             remarks.append("the record was changed on the hub since this app "
