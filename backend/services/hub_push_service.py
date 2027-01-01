@@ -14,6 +14,10 @@ Nothing here runs on the `record -> finalize -> process` hot path:
     files never leave the machine. No memories are saved: nobody has
     chosen a meeting's decisions to be current facts for every AI tool,
     and a later meeting does not replace them.
+  - Once: each record and task goes with an id made from the session id
+    (`external_id`). Sent again with the same one, the hub answers with
+    what it has and writes nothing. What was sent is noted here as well
+    (`hub_ledger.py`), which saves the calls and tells what to correct.
   - Credentials: the token lives in the OS keychain (`config/secrets.py`)
     under `context_hub_token::{scope}`. It never enters
     `context_hub_bindings.json`, logs, or exception strings.
@@ -223,6 +227,12 @@ def _mark_of(record: Dict[str, Any]) -> str:
         record.get("decisions"), record.get("openQuestions"))
 
 
+def _args_mark(args: Dict[str, Any]) -> str:
+    return _content_mark(
+        args["goal"], args["done"], args["next_steps"],
+        args.get("decisions"), args.get("open_questions"))
+
+
 def _payload_fingerprint(args: Dict[str, Any]) -> str:
     """What a session record says, ignoring the order of its list fields,
     so items that only moved around do not count as a change."""
@@ -250,6 +260,7 @@ _CORRECTABLE = frozenset((
     "goal", "started_at", "ended_at", "done", "decisions", "open_questions",
     "next_steps", "links", "attendees"))
 _RECORDS_CACHE_TTL_S = 60.0
+_EARLIER_TTL_S = 600.0
 
 
 def _squeezed(text: str) -> str:
@@ -495,6 +506,46 @@ _MAX_TITLE = 80
 _MIN_REASON = 30
 # "Recorded session **S-17** for project ..."
 _RECORD_ID_RE = re.compile(r"\*\*(S-\d+)\*\*")
+# "Session **S-17** of project ... was already there.", and "Nothing was
+# written: task **T-9** was already there with this external_id".
+_WAS_THERE_RE = re.compile(
+    r"^(?:Session|Nothing was written: task) \*\*[ST]-\d+\*\*"
+    r".*\bwas already there\b")
+# A meeting goes to the hub when it has been processed. One this old that
+# nothing is noted of was perhaps sent from elsewhere.
+_SENT_BY_NOW = datetime.timedelta(days=1)
+
+
+def _record_id(sid: str) -> str:
+    """What the hub knows a meeting by, so that it takes each once."""
+    return f"meeting-recorder:{sid}"
+
+
+def _task_id(sid: str, fingerprint: str) -> str:
+    """The same for one of its tasks. The letter is for the hub's check for
+    card numbers: a fingerprint can be sixteen digits."""
+    return f"{_record_id(sid)}:t{fingerprint}"
+
+
+def _knows_no_ids(error: Exception) -> bool:
+    """Whether a hub from before 2026-12-30 refused the id as a field it
+    does not have, and not for what it says."""
+    why = str(error)
+    return "external_id" in why and "nrecognized" in why
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now()
+
+
+def _is_older(started_at: Any) -> bool:
+    """Whether a meeting is from before yesterday or so. One without a
+    date can be from any time."""
+    if not isinstance(started_at, datetime.datetime):
+        return True
+    if started_at.tzinfo is not None:
+        started_at = started_at.astimezone().replace(tzinfo=None)
+    return _now() - started_at > _SENT_BY_NOW
 
 
 def _plain_lines(markdown: Optional[str]) -> List[str]:
@@ -674,7 +725,7 @@ def _build_session_payload(
     if ended:
         args["ended_at"] = ended
     if sid:
-        args["links"] = [{"system": "other", "id": f"meeting-recorder:{sid}"}]
+        args["links"] = [{"system": "other", "id": _record_id(sid)}]
     return args
 
 
@@ -804,6 +855,10 @@ class HubPushService:
         # The records of the hub projects asked about: (when, rows).
         self._records_cache: Dict[Tuple[str, str, str],
                                   Tuple[float, List[Dict[str, Any]]]] = {}
+        # The meetings the hub had when it was last asked for those sent
+        # from elsewhere: link -> whether it was sent with an id.
+        self._earlier: Dict[Tuple[str, str, str],
+                            Tuple[float, Dict[str, bool]]] = {}
         self._ctx_lock = threading.Lock()
         # Projects seen since the start to be the one their client uses.
         self._settled: Set[str] = set()
@@ -2052,6 +2107,11 @@ class HubPushService:
         # Before anything is sent: a note that can't be written stops the
         # push here, not after the hub has something nobody remembers.
         self._save_sent(target, sid, sent)
+        if (sid and not target.is_new and sent == nothing_sent()
+                and _is_older(getattr(session, "started_at", None))):
+            self._find_earlier(hub_url, token, target, sid, sent, [
+                fp for fp, _ in new])
+            new = [(fp, item) for fp, item in new if fp not in sent["tasks"]]
         if send_session:
             # Fitted here and not before: the fingerprint is of all the
             # meeting says, so a change in what was cut counts too.
@@ -2099,21 +2159,11 @@ class HubPushService:
                     t for t in (whole, args.get("description")) if t)
             args.update(workspace_id=target.workspace_id,
                         project_id=target.project_id)
-            # Noted before it goes, with what tells it from others.
-            sent.setdefault("sending_tasks", {})[fp] = [
-                args["title"], f"Meeting: {record}" if record else "",
-                whole if cut else ""]
-            self._save_sent(target, sid, sent)
+            told = [args["title"], f"Meeting: {record}" if record else "",
+                    whole if cut else ""]
             try:
-                try:
-                    self._call_mcp_tool(
-                        hub_url, token, "create_task", args, scope=target.scope)
-                except HubPermanent:
-                    # Better a task of nobody's than none.
-                    if not args.pop("assignee_person", None):
-                        raise
-                    self._call_mcp_tool(
-                        hub_url, token, "create_task", args, scope=target.scope)
+                was_there = self._create_task(
+                    hub_url, token, target, sid, sent, fp, args, told)
             except HubPermanent as e:
                 # One item the hub does not take is no reason to keep the
                 # others from it. It is tried again with the next push.
@@ -2127,7 +2177,7 @@ class HubPushService:
                 if e.unsent:
                     self._task_did_not_go(target, sid, sent, fp)
                 raise
-            created += 1
+            created += not was_there
             self._task_is_sent(target, sid, sent, fp)
         if refusals and len(refusals) == len(new) and not send_session:
             raise refusals[0]
@@ -2157,6 +2207,66 @@ class HubPushService:
             "refused": len(refusals),
             "problem": problem,
         }
+
+    def _find_earlier(
+        self, hub_url: str, token: str, target: "_Target", sid: str,
+        sent: Sent, items: List[str],
+    ) -> None:
+        """Look for an older meeting that nothing is noted of, and put what
+        the hub has of it into ``sent``. Up to 3.0.3 meetings went without
+        an id, and the hub does not know those when they come again."""
+        key = (hub_url, target.workspace_id, target.project_id)
+        kept = self._earlier.get(key)
+        # Read once for all past meetings that are sent in a row. What is
+        # recorded in the meantime has an id, or a note here.
+        if not kept or time.monotonic() - kept[0] >= _EARLIER_TTL_S:
+            records = self._records(hub_url, token, target)
+            if records is None:
+                raise HubTransient(
+                    "the hub's list of meetings could not be read, so it is "
+                    f"not known whether it has session {sid}")
+            kept = (time.monotonic(), {
+                str(link.get("id")): bool(r.get("externalId"))
+                for r in records for link in r.get("links") or []
+                if isinstance(link, dict)})
+            self._earlier[key] = kept
+        has_id = kept[1].get(_record_id(sid))
+        if has_id is None:
+            return
+        # To be compared with what the meeting says now.
+        sent["sending"] = "found"
+        if not has_id:
+            # Its tasks went with it and have no id either.
+            sent["tasks"] = list(items)
+        self._save_sent(target, sid, sent)
+
+    def _create_task(
+        self, hub_url: str, token: str, target: "_Target", sid: str,
+        sent: Sent, fp: str, args: Dict[str, Any], told: List[str],
+    ) -> bool:
+        """Make one task. True when the hub had it already."""
+        def create(args: Dict[str, Any]) -> bool:
+            try:
+                reply = self._call_mcp_tool(
+                    hub_url, token, "create_task", args, scope=target.scope)
+            except HubPermanent as e:
+                # Better a task of nobody's than none.
+                if "assignee_person" not in args or _knows_no_ids(e):
+                    raise
+                return create({k: v for k, v in args.items()
+                               if k != "assignee_person"})
+            return bool(_WAS_THERE_RE.search(reply))
+        if sid:
+            try:
+                return create({**args, "external_id": _task_id(sid, fp)})
+            except HubPermanent as e:
+                if not _knows_no_ids(e):
+                    raise
+        # This hub can't tell a repeat, so the task is noted before it goes,
+        # with what tells it from others.
+        sent.setdefault("sending_tasks", {})[fp] = told
+        self._save_sent(target, sid, sent)
+        return create(args)
 
     def _task_is_sent(self, target: "_Target", sid: str, sent: Sent,
                       fp: str) -> None:
@@ -2234,46 +2344,30 @@ class HubPushService:
     ) -> str:
         """Record a meeting on the hub, or correct the record that is
         there: a second one would stand beside it. Returns what kept it
-        from the hub, to be tried again, or "".
-
-        What is about to be sent is noted first. An answer that got lost
-        then looks like what it is, and not like a meeting that was never
-        recorded, or one somebody edited on the hub."""
+        from the hub, to be tried again, or ""."""
         before = sent.get("sending")
+        record: Optional[Dict[str, Any]]
         if not (sent["session"] or before):
-            self._note_sending(target, sid, session_args, sent)
-            try:
-                reply = self._call_mcp_tool(
-                    hub_url, token, "record_session", session_args,
-                    scope=target.scope,
-                )
-            except (HubTransient, HubPermanent, HubBindingBroken) as e:
-                if not isinstance(e, HubTransient) or e.unsent:
-                    # It is not there, so there is nothing to look for.
-                    sent.pop("sending")
-                    self._save_sent(target, sid, sent)
-                raise
-            finally:
-                # Also when it failed: it may have arrived all the same.
-                self._forget_records(target)
-            given = _RECORD_ID_RE.search(reply or "")
-            if given:
-                sent["record"] = given.group(1)
-            return ""
-        records = self._records(hub_url, token, target)
-        if records is None:
-            logger.warning("context hub: its list of meetings could not be "
-                           f"read, so session {sid} is not sent or corrected")
-            return "the hub's list of meetings could not be read"
-        ref = f"meeting-recorder:{sid}"
-        record = next((r for r in records if any(
-            isinstance(link, dict) and link.get("id") == ref
-            for link in r.get("links") or [])), None)
-        if record is None and not sent["session"]:
-            # It did not arrive the first time.
-            sent.pop("sending")
-            return self._put_record(
-                hub_url, token, target, sid, session_args, sent)
+            if not self._record_once(
+                    hub_url, token, target, sid, session_args, sent):
+                return ""
+            # Sent before, and the answer or the note of it got lost.
+            record = self._record_with_id(hub_url, token, target, sid)
+            if record is None:
+                return "the hub has the record and did not show it"
+        else:
+            records = self._records(hub_url, token, target)
+            if records is None:
+                logger.warning("context hub: its list of meetings could not "
+                               f"be read, so session {sid} is not sent or "
+                               "corrected")
+                return "the hub's list of meetings could not be read"
+            record = self._record_of(records, sid)
+            if record is None and not sent["session"]:
+                # It did not arrive the first time.
+                sent.pop("sending")
+                return self._put_record(
+                    hub_url, token, target, sid, session_args, sent)
         if record is None:
             # Deleted on the hub: no reason to record it again.
             logger.info(f"context hub: no record of session {sid} to correct")
@@ -2285,9 +2379,12 @@ class HubPushService:
         known = sent.get("version", 1)
         # One further, and saying what we last tried to send: that was us,
         # and the answer got lost.
+        mark = _mark_of(record)
         ours = version == known or bool(
-            sent["session"] and version == known + 1
-            and _mark_of(record) == before)
+            sent["session"] and version == known + 1 and mark == before)
+        if not sent["session"]:
+            # Nothing is noted of it. Saying what we would say, it is ours.
+            ours = ours or mark == _args_mark(session_args)
         if not ours:
             logger.info(f"context hub: the record of session {sid} was "
                         f"edited there and is left as it is")
@@ -2326,6 +2423,68 @@ class HubPushService:
         record.update(version=version + 1, goal=fields["goal"],
                       done=fields["done"], nextSteps=fields["next_steps"])
         return ""
+
+    def _record_once(
+        self, hub_url: str, token: str, target: "_Target", sid: str,
+        session_args: Dict[str, Any], sent: Sent,
+    ) -> bool:
+        """Record a meeting. True when the hub had it already, and then
+        nothing of ``session_args`` was written."""
+        def record(args: Dict[str, Any]) -> str:
+            return self._call_mcp_tool(
+                hub_url, token, "record_session", args, scope=target.scope)
+        reply = None
+        if sid:
+            try:
+                reply = record({**session_args, "external_id": _record_id(sid)})
+            except HubPermanent as e:
+                if not _knows_no_ids(e):
+                    raise
+            except HubTransient:
+                # It may have arrived all the same.
+                self._forget_records(target)
+                raise
+        if reply is None:
+            # This hub can't tell a repeat. What is about to be sent is
+            # noted first: an answer that got lost then looks like what it
+            # is, and not like a meeting that was never recorded.
+            self._note_sending(target, sid, session_args, sent)
+            try:
+                reply = record(session_args)
+            except (HubTransient, HubPermanent, HubBindingBroken) as e:
+                if not isinstance(e, HubTransient) or e.unsent:
+                    # It is not there, so there is nothing to look for.
+                    sent.pop("sending")
+                    self._save_sent(target, sid, sent)
+                self._forget_records(target)
+                raise
+        self._forget_records(target)
+        given = _RECORD_ID_RE.search(reply)
+        if given:
+            sent["record"] = given.group(1)
+        return bool(_WAS_THERE_RE.search(reply))
+
+    @staticmethod
+    def _record_of(
+        records: List[Dict[str, Any]], sid: str
+    ) -> Optional[Dict[str, Any]]:
+        return next((r for r in records if any(
+            isinstance(link, dict) and link.get("id") == _record_id(sid)
+            for link in r.get("links") or [])), None)
+
+    def _record_with_id(
+        self, hub_url: str, token: str, target: "_Target", sid: str,
+    ) -> Optional[Dict[str, Any]]:
+        listed = _parse_records(*self._call_mcp_tool_raw(
+            hub_url, token, "use_tool",
+            {"name": "list_sessions", "arguments": {
+                "workspace_id": target.workspace_id,
+                "project_id": target.project_id,
+                "external_id": _record_id(sid), "detail": "full"}},
+            scope=target.scope))
+        # A hub that did not know the filter would list others.
+        return next((r for r in (listed[0] if listed else [])
+                     if r.get("externalId") == _record_id(sid)), None)
 
     def _records(
         self, hub_url: str, token: str, target: "_Target"
@@ -2376,9 +2535,7 @@ class HubPushService:
 
     def _note_sending(self, target: "_Target", sid: str,
                       args: Dict[str, Any], sent: Sent) -> None:
-        sent["sending"] = _content_mark(
-            args["goal"], args["done"], args["next_steps"],
-            args.get("decisions"), args.get("open_questions"))
+        sent["sending"] = _args_mark(args)
         self._save_sent(target, sid, sent)
 
     # ── inbound pull ─────────────────────────────────────────────────

@@ -120,6 +120,13 @@ ACCOUNT = {"email": "sam.poe@example.com",
            "via": "oauth", "access": "write", "tool": "claude-code"}
 
 
+@pytest.fixture(autouse=True)
+def day_of_the_sample(monkeypatch):
+    """Now is the evening of the day _sample_session() took place."""
+    monkeypatch.setattr(
+        hps, "_now", lambda: datetime.datetime(2026, 12, 16, 18, 0))
+
+
 def _patch_http(monkeypatch, handler):
     """Every call goes to ``handler`` and into the list that is returned,
     but for the question whose token it is, which sends nothing."""
@@ -365,11 +372,12 @@ def test_partial_failure_retry_never_duplicates_completed_steps(tmp_path, fake_s
         ActionItem(text="Task one", owner="Jane Doe", status="open"),
         ActionItem(text="Task two", owner="John Roe", status="open"),
     ]
-    attempt_calls = []
+    attempt_calls, tried = [], []
 
     def fail_third(req, payload):
         tool = payload["params"]["name"]
         attempt_calls.append(tool)
+        tried.append(payload["params"]["arguments"]["external_id"])
         if len(attempt_calls) == 3:
             raise urllib.error.HTTPError(
                 req.full_url, 503, "Service Unavailable", {},
@@ -384,15 +392,16 @@ def test_partial_failure_retry_never_duplicates_completed_steps(tmp_path, fake_s
     assert attempt_calls == ["record_session", "create_task", "create_task"]
 
     # Retry: must NOT call record_session or task 0 again.
-    # Task 1 may have arrived, so it is looked for before it is sent.
-    retry_calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok(
-        "No matching tasks." if payload["params"]["name"] == "use_tool" else "OK"))
+    # Task 1 may have arrived, so it goes with the id it had: the hub then
+    # makes no second one.
+    first_id = tried[-1]
+    retry_calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok("OK"))
     res = svc.push_session(session)
     assert res["skipped"] is False
     params = [c["body"]["params"] for c in retry_calls]
-    assert [p["name"] for p in params] == ["use_tool", "create_task"]
-    assert params[0]["arguments"]["name"] == "list_tasks"
-    assert params[1]["arguments"]["title"] == "Task two"
+    assert [p["name"] for p in params] == ["create_task"]
+    assert params[0]["arguments"]["title"] == "Task two"
+    assert params[0]["arguments"]["external_id"] == first_id
 
 
 def test_pull_uses_short_timeout_and_caches_by_scope(tmp_path, fake_secrets, monkeypatch):

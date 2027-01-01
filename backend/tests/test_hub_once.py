@@ -8,6 +8,9 @@ The answers of list_tasks, get_task and list_sessions are in the form the hub
 gave on 2026-12-26 and 27, content replaced: a task's row has no tags, and a
 task comes as JSON. list_tasks takes no tag (it ignores one). Both lists give
 100 at a time and a cursor when they go on.
+
+The answers about an external_id are as the hub gave them on 2027-01-01. It
+takes one since 2026-12-30; a hub from before refuses the field.
 """
 import json
 import threading
@@ -23,15 +26,17 @@ from models.extraction import ActionItem, Decision, OpenQuestion  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.export_worker import HubPushWorker  # noqa: E402
 from services.hub_push_service import HubPushService, HubTransient  # noqa: E402
-from test_hub_push import _patch_http, _rpc_ok, _rpc_tool_error, _sample_session  # noqa: E402
+from test_hub_push import _patch_http, _rpc_ok, _rpc_tool_error, _sample_session, day_of_the_sample  # noqa: E402,F401
 from test_hub_push_ledger import svc  # noqa: E402,F401
 
 
 class Hub:
     """Keeps records and tasks as the hub does. ``lose`` names a tool whose
-    next call is saved and its answer lost."""
+    next call is saved and its answer lost. ``ids``: whether it knows
+    external_id."""
 
-    def __init__(self):
+    def __init__(self, ids=True):
+        self.ids = ids
         self.records, self.tasks, self.used = [], [], []
         self.lose = ""
         self.fail = {}      # tool -> what its next call does instead
@@ -41,6 +46,8 @@ class Hub:
         name, args = params.get("name"), params.get("arguments") or {}
         if name == "use_tool":
             name, args = args.get("name"), args.get("arguments") or {}
+        if refused := self._unknown(args, name):
+            return refused          # and is not counted as used
         self.used.append((name, args))
         failure = self.fail.pop(name, None)
         if failure is not None:
@@ -71,12 +78,35 @@ class Hub:
             f"Payload too large: The summary is {size} bytes. "
             "The limit is 8192.") if size > 8192 else None
 
+    def _unknown(self, args, tool):
+        return None if self.ids or "external_id" not in args else (
+            _rpc_tool_error(f"Invalid input for {tool}: "
+                            'Unrecognized key: "external_id"'))
+
+    @staticmethod
+    def _holder(items, args):
+        """The item of this project that was sent with the same id."""
+        return next((i for i in items if "external_id" in args
+                     and i.get("externalId") == args["external_id"]
+                     and i.get("projectId") == args["project_id"]), None)
+
     def _record_session(self, args):
-        if refused := self._too_large(args):
+        counted = {k: v for k, v in args.items() if k != "external_id"}
+        if refused := self._too_large(counted):
             return refused
+        if there := self._holder(self.records, args):
+            return _rpc_ok(
+                f"Session **{there['id']}** of project "
+                f"**{args['project_id']}** in workspace `ws` was already "
+                "there.\nWarning: Nothing was written: this record was "
+                "already there, with the same external_id. Memories and "
+                "close_tasks of this call were not read.")
         rid = f"S-{len(self.records) + 1}"
         self.records.append({
             "id": rid, "version": 1, "kind": "meeting", "links": args["links"],
+            "projectId": args["project_id"],
+            **({"externalId": args["external_id"]}
+               if "external_id" in args else {}),
             "startedAt": args.get("started_at"), **self._said(args)})
         return _rpc_ok(f"Recorded session **{rid}** for project "
                        f"**{args['project_id']}**.")
@@ -89,6 +119,9 @@ class Hub:
                 "openQuestions": args.get("open_questions", [])}
 
     def _list_sessions(self, args):
+        if "external_id" in args:
+            there = self._holder(self.records, args)
+            return _rpc_ok(json.dumps({"items": [there] if there else []}))
         rows, refused, more = self._page(list(reversed(self.records)), args)
         return refused or _rpc_ok(json.dumps(
             {"items": rows, **({"nextCursor": more} if more else {})}))
@@ -119,8 +152,13 @@ class Hub:
         return _rpc_ok("Saved OK")
 
     def _create_task(self, args):
+        if there := self._holder(self.tasks, args):
+            return _rpc_ok(
+                f"Nothing was written: task **{there['id']}** was already "
+                "there with this external_id (status: backlog, version: 1).")
         tid = f"T-{len(self.tasks) + 1}"
-        self.tasks.append({**args, "id": tid})
+        self.tasks.append({**args, "id": tid, "projectId": args["project_id"],
+                           "externalId": args.get("external_id")})
         return _rpc_ok(f"Created **{tid}**")
 
     def _list_tasks(self, args):
@@ -146,6 +184,21 @@ class Hub:
 @pytest.fixture
 def hub(monkeypatch):
     fake = Hub()
+    _patch_http(monkeypatch, fake)
+    return fake
+
+
+@pytest.fixture
+def older_hub(monkeypatch):
+    """A hub that knows no external_id, so a lost answer is looked up."""
+    fake = Hub(ids=False)
+    _patch_http(monkeypatch, fake)
+    return fake
+
+
+@pytest.fixture(params=["knows ids", "older"])
+def either_hub(request, monkeypatch):
+    fake = Hub(ids=request.param == "knows ids")
     _patch_http(monkeypatch, fake)
     return fake
 
@@ -213,151 +266,151 @@ def test_a_meeting_sent_with_memories_is_only_corrected(svc, hub):  # noqa: F811
 # ── A task whose answer was lost ────────────────────────────────────
 
 
-def test_a_task_that_arrived_is_not_made_again(svc, hub):  # noqa: F811
+def test_a_task_that_arrived_is_not_made_again(svc, older_hub):  # noqa: F811
     session = _sample_session()
-    hub.lose = "create_task"
+    older_hub.lose = "create_task"
     _lost(svc, session)
-    hub.used.clear()
+    older_hub.used.clear()
 
     result = svc.push_session(session)
 
-    assert _titles(hub) == ["Send cutover checklist"]
-    assert [n for n, _ in hub.used] == ["list_tasks", "get_task"]
-    assert hub.named("list_tasks")[0] == {
+    assert _titles(older_hub) == ["Send cutover checklist"]
+    assert [n for n, _ in older_hub.used] == ["list_tasks", "get_task"]
+    assert older_hub.named("list_tasks")[0] == {
         "workspace_id": "ws-personal", "project_id": "P-10",
         "status": ["backlog", "up_next", "in_progress", "blocked", "done"],
         "limit": 100}
     assert result["tasks_created"] == 0
-    hub.used.clear()
+    older_hub.used.clear()
     assert svc.push_session(session)["skipped"] is True
-    assert hub.used == []
+    assert older_hub.used == []
 
 
-def test_a_task_that_did_not_arrive_is_sent_again(svc, hub):  # noqa: F811
-    hub.fail["create_task"] = TimeoutError("timed out")
+def test_a_task_that_did_not_arrive_is_sent_again(svc, either_hub):  # noqa: F811
+    either_hub.fail["create_task"] = TimeoutError("timed out")
     session = _sample_session()
     _lost(svc, session)
     assert svc.push_session(session)["tasks_created"] == 1
-    assert _titles(hub) == ["Send cutover checklist"]
+    assert _titles(either_hub) == ["Send cutover checklist"]
 
 
 @pytest.mark.parametrize("moved_to", ["up_next", "in_progress", "blocked", "done"])
-def test_a_task_somebody_has_taken_up_is_still_found(svc, hub, moved_to):  # noqa: F811
+def test_a_task_somebody_has_taken_up_is_still_found(svc, either_hub, moved_to):  # noqa: F811
     session = _sample_session()
-    hub.lose = "create_task"
+    either_hub.lose = "create_task"
     _lost(svc, session)
-    hub.tasks[0]["status"] = moved_to
+    either_hub.tasks[0]["status"] = moved_to
     svc.push_session(session)
-    assert len(hub.tasks) == 1
+    assert len(either_hub.tasks) == 1
 
 
-def test_the_same_action_of_another_meeting_is_not_taken_for_it(svc, hub):  # noqa: F811
+def test_the_same_action_of_another_meeting_is_not_taken_for_it(svc, either_hub):  # noqa: F811
     svc.push_session(_sample_session("SESS0002"))
     session = _sample_session()
-    hub.fail["create_task"] = TimeoutError("timed out")
+    either_hub.fail["create_task"] = TimeoutError("timed out")
     _lost(svc, session)
     svc.push_session(session)
-    assert len(hub.tasks) == 2
-    assert "Meeting: [[S-2]]" in hub.tasks[1]["description"]
+    assert len(either_hub.tasks) == 2
+    assert "Meeting: [[S-2]]" in either_hub.tasks[1]["description"]
 
 
-def test_a_longer_title_is_not_taken_for_it(svc, hub):  # noqa: F811
+def test_a_longer_title_is_not_taken_for_it(svc, either_hub):  # noqa: F811
     session = _sample_session()
     session.action_items_struct = [
         ActionItem(text="Book the room (again)"), ActionItem(text="Book the room")]
     calls = []
-    real = hub._create_task
+    real = either_hub._create_task
 
     def second_lost(args):
         calls.append(args)
         if len(calls) == 2:
             raise TimeoutError("timed out")
         return real(args)
-    hub._create_task = second_lost
+    either_hub._create_task = second_lost
     _lost(svc, session)
     svc.push_session(session)
-    assert _titles(hub) == ["Book the room (again)", "Book the room"]
+    assert _titles(either_hub) == ["Book the room (again)", "Book the room"]
 
 
-def test_long_actions_that_begin_alike_are_told_apart(svc, hub):  # noqa: F811
+def test_long_actions_that_begin_alike_are_told_apart(svc, either_hub):  # noqa: F811
     start = "Send the slides on the cutover timing and the open dependencies to "
     session = _sample_session()
     session.action_items_struct = [
         ActionItem(text=start + "the network team before Friday"),
         ActionItem(text=start + "the network team before Monday")]
     calls = []
-    real = hub._create_task
+    real = either_hub._create_task
 
     def second_lost(args):
         calls.append(args)
         if len(calls) == 2:
             raise TimeoutError("timed out")
         return real(args)
-    hub._create_task = second_lost
+    either_hub._create_task = second_lost
     _lost(svc, session)
     svc.push_session(session)
-    assert len(hub.tasks) == 2 and hub.tasks[0]["title"] == hub.tasks[1]["title"]
+    assert len(either_hub.tasks) == 2 and either_hub.tasks[0]["title"] == either_hub.tasks[1]["title"]
 
 
-def test_a_long_action_with_quotes_is_found(svc, hub):  # noqa: F811
+def test_a_long_action_with_quotes_is_found(svc, either_hub):  # noqa: F811
     session = _sample_session()
     session.action_items_struct = [ActionItem(
         text='Rename the queue "General" to "Billing – first line" in the '
              "routing sheet and tell the team leads before the cutover")]
-    hub.lose = "create_task"
+    either_hub.lose = "create_task"
     _lost(svc, session)
     svc.push_session(session)
-    assert len(hub.tasks) == 1
+    assert len(either_hub.tasks) == 1
 
 
-def test_a_task_with_a_due_date_is_found(svc, hub):  # noqa: F811
+def test_a_task_with_a_due_date_is_found(svc, either_hub):  # noqa: F811
     session = _sample_session()
     session.action_items_struct = [
         ActionItem(text="Book the room", due="2026-12-30")]
-    hub.lose = "create_task"
+    either_hub.lose = "create_task"
     _lost(svc, session)
     svc.push_session(session)
-    assert len(hub.tasks) == 1
+    assert len(either_hub.tasks) == 1
 
 
-def test_a_row_with_tags_is_understood_too(svc, hub, monkeypatch):  # noqa: F811
-    """The hub's long rows have them."""
+def test_a_row_with_tags_is_understood_too(svc, older_hub, monkeypatch):  # noqa: F811
+    """The older_hub's long rows have them."""
     session = _sample_session()
-    hub.lose = "create_task"
+    older_hub.lose = "create_task"
     _lost(svc, session)
-    title = hub.tasks[0]["title"]
-    hub.fail["list_tasks"] = _rpc_ok(
+    title = older_hub.tasks[0]["title"]
+    older_hub.fail["list_tasks"] = _rpc_ok(
         f"- [backlog] **T-1** {title} (medium) (P-10) [meeting-action]")
     svc.push_session(session)
-    assert len(hub.tasks) == 1
+    assert len(older_hub.tasks) == 1
 
 
-def test_a_speaker_named_between_the_tries_makes_no_second_task(svc, hub):  # noqa: F811
+def test_a_speaker_named_between_the_tries_makes_no_second_task(svc, either_hub):  # noqa: F811
     from models.speaker import Speaker
     session = _sample_session()
     session.speakers = {"SPEAKER_03": Speaker("SPEAKER_03", "")}
     session.action_items_struct = [ActionItem(text="Send SPEAKER_03 the plan")]
-    hub.lose = "create_task"
+    either_hub.lose = "create_task"
     _lost(svc, session)
     session.speakers["SPEAKER_03"].display_name = "Jane Doe"
     svc.push_session(session)
-    assert _titles(hub) == ["Send SPEAKER_03 the plan"]
+    assert _titles(either_hub) == ["Send SPEAKER_03 the plan"]
 
 
 @pytest.mark.parametrize("answer", [
     _rpc_tool_error("Invalid input"), _rpc_ok("Something else"), _rpc_ok("")])
-def test_while_it_cannot_be_found_out_no_task_is_made(svc, hub, answer):  # noqa: F811
+def test_while_it_cannot_be_found_out_no_task_is_made(svc, older_hub, answer):  # noqa: F811
     session = _sample_session()
-    hub.lose = "create_task"
+    older_hub.lose = "create_task"
     _lost(svc, session)
-    hub.fail["list_tasks"] = answer
+    older_hub.fail["list_tasks"] = answer
     result = svc.push_session(session)
-    assert len(hub.tasks) == 1 and result["tasks_created"] == 0
+    assert len(older_hub.tasks) == 1 and result["tasks_created"] == 0
     status = svc.bindings()[hps.scope_key("acme", "contact center")]
     assert "could not be looked up" in status["last_push_result"]
     svc.push_session(session)       # now it can
-    assert len(hub.tasks) == 1
-    hub.used.clear()
+    assert len(older_hub.tasks) == 1
+    older_hub.used.clear()
     assert svc.push_session(session)["skipped"] is True
 
 
@@ -370,47 +423,47 @@ def _others(hub, count):
 
 @pytest.mark.parametrize("others", [99, 100, 101, 250])
 @pytest.mark.parametrize("arrived", [True, False])
-def test_in_a_large_project_the_task_is_there_once(svc, hub, others, arrived):  # noqa: F811
+def test_in_a_large_project_the_task_is_there_once(svc, either_hub, others, arrived):  # noqa: F811
     """Its last page has to be read: not found on the first, the task was
     never made (a project had 101 on 2026-12-27)."""
     session = _sample_session()
     if arrived:
-        hub.lose = "create_task"
+        either_hub.lose = "create_task"
     else:
-        hub.fail["create_task"] = TimeoutError("timed out")
+        either_hub.fail["create_task"] = TimeoutError("timed out")
     _lost(svc, session)
-    _others(hub, others)
+    _others(either_hub, others)
     svc.push_session(session)
-    assert _titles(hub).count("Send cutover checklist") == 1
-    hub.used.clear()
+    assert _titles(either_hub).count("Send cutover checklist") == 1
+    either_hub.used.clear()
     assert svc.push_session(session)["skipped"] is True
 
 
 @pytest.mark.parametrize("second", [
     _rpc_tool_error("Invalid input: The cursor is not valid for this list."),
     _rpc_ok("Something else")])
-def test_a_list_that_breaks_off_makes_no_task(svc, hub, second):  # noqa: F811
+def test_a_list_that_breaks_off_makes_no_task(svc, older_hub, second):  # noqa: F811
     session = _sample_session()
-    hub.fail["create_task"] = TimeoutError("timed out")
+    older_hub.fail["create_task"] = TimeoutError("timed out")
     _lost(svc, session)
-    _others(hub, 150)
-    real = hub._list_tasks
-    hub._list_tasks = lambda args: second if "cursor" in args else real(args)
+    _others(older_hub, 150)
+    real = older_hub._list_tasks
+    older_hub._list_tasks = lambda args: second if "cursor" in args else real(args)
     assert svc.push_session(session)["tasks_created"] == 0
-    hub._list_tasks = real
+    older_hub._list_tasks = real
     assert svc.push_session(session)["tasks_created"] == 1
 
 
-def test_a_list_that_never_ends_is_left(svc, hub):  # noqa: F811
+def test_a_list_that_never_ends_is_left(svc, older_hub):  # noqa: F811
     session = _sample_session()
-    hub.fail["create_task"] = TimeoutError("timed out")
+    older_hub.fail["create_task"] = TimeoutError("timed out")
     _lost(svc, session)
-    hub.used.clear()
-    hub._list_tasks = lambda args: _rpc_ok(
+    older_hub.used.clear()
+    older_hub._list_tasks = lambda args: _rpc_ok(
         "- [backlog] **T-9** Other (medium) (P-10)\n"
         "More results: pass cursor eyJ-_1.")
     assert svc.push_session(session)["tasks_created"] == 0
-    assert len(hub.named("list_tasks")) == 2
+    assert len(older_hub.named("list_tasks")) == 2
 
 
 def test_a_refused_task_is_not_looked_up(svc, hub):  # noqa: F811
@@ -436,23 +489,23 @@ def test_what_never_reached_the_hub_is_not_looked_for(svc, hub, never_left):  # 
     assert [n for n, _ in hub.used] == ["create_task"]
 
 
-def test_closing_the_app_in_a_send_makes_nothing_twice(svc, hub, tmp_path):  # noqa: F811
+def test_closing_the_app_in_a_send_makes_nothing_twice(svc, either_hub, tmp_path):  # noqa: F811
     session = _sample_session()
     session.action_items_struct.append(ActionItem(text="Book the room"))
-    real = hub._create_task
+    real = either_hub._create_task
 
     def closed(args):
         real(args)
         raise KeyboardInterrupt
-    hub._create_task = closed
+    either_hub._create_task = closed
     with pytest.raises(KeyboardInterrupt):
         svc.push_session(session)
-    hub._create_task = real
+    either_hub._create_task = real
 
     HubPushService(tmp_path).push_session(session)
 
-    assert len(hub.records) == 1
-    assert _titles(hub) == ["Send cutover checklist", "Book the room"]
+    assert len(either_hub.records) == 1
+    assert _titles(either_hub) == ["Send cutover checklist", "Book the room"]
 
 
 # ── More meetings than the hub lists at once ────────────────────────
@@ -466,16 +519,16 @@ def _newer(hub, count=100):
 
 
 @pytest.mark.parametrize("newer", [99, 100, 250])
-def test_a_record_past_the_first_list_is_corrected(svc, hub, newer):  # noqa: F811
+def test_a_record_past_the_first_list_is_corrected(svc, either_hub, newer):  # noqa: F811
     session = _sample_session()
     svc.push_session(session)
-    _newer(hub, newer)
+    _newer(either_hub, newer)
     for n, text in enumerate(("Changed once", "Changed twice"), 1):
         session.summary = f"- {text}"
         assert svc.push_session(session)["session_pushed"] is True
-        assert hub.records[0]["done"] == [text]
-        assert hub.records[0]["version"] == n + 1
-    assert len(hub.named("record_session")) == 1
+        assert either_hub.records[0]["done"] == [text]
+        assert either_hub.records[0]["version"] == n + 1
+    assert len(either_hub.named("record_session")) == 1
 
 
 def test_an_old_record_edited_on_the_hub_is_left_alone(svc, hub):  # noqa: F811
@@ -489,17 +542,17 @@ def test_an_old_record_edited_on_the_hub_is_left_alone(svc, hub):  # noqa: F811
     assert hub.records[0]["done"] == ["Edited by hand"]
 
 
-def test_a_lost_correction_of_an_old_record_is_known_as_ours(svc, hub):  # noqa: F811
+def test_a_lost_correction_of_an_old_record_is_known_as_ours(svc, either_hub):  # noqa: F811
     session = _sample_session()
     svc.push_session(session)
-    _newer(hub)
+    _newer(either_hub)
     session.summary = "- Changed once"
-    hub.lose = "update_session"
+    either_hub.lose = "update_session"
     _lost(svc, session)
     session.summary = "- Changed twice"
     assert svc.push_session(session)["session_pushed"] is True
-    assert hub.records[0]["done"] == ["Changed twice"]
-    assert hub.records[0]["version"] == 3
+    assert either_hub.records[0]["done"] == ["Changed twice"]
+    assert either_hub.records[0]["version"] == 3
 
 
 def test_an_old_record_deleted_on_the_hub_stays_deleted(svc, hub):  # noqa: F811
@@ -518,52 +571,52 @@ def test_an_old_record_deleted_on_the_hub_stays_deleted(svc, hub):  # noqa: F811
 @pytest.mark.parametrize("newer", [99, 100, 250])
 @pytest.mark.parametrize("arrived", [True, False])
 def test_a_first_record_with_no_answer_is_there_once(  # noqa: F811
-        svc, hub, arrived, newer, started):
+        svc, either_hub, arrived, newer, started):
     """With 100 later ones, one that had not arrived was never recorded."""
     session = _sample_session()
     if not started:
         session.started_at = None
     if arrived:
-        hub.lose = "record_session"
+        either_hub.lose = "record_session"
     else:
-        hub.fail["record_session"] = TimeoutError("timed out")
+        either_hub.fail["record_session"] = TimeoutError("timed out")
     _lost(svc, session)
-    _newer(hub, newer)
+    _newer(either_hub, newer)
     for _ in range(2):
         svc.push_session(session)
-    assert len([r for r in hub.records if r["links"]]) == 1
-    assert len(hub.records) == newer + 1
-    hub.used.clear()
+    assert len([r for r in either_hub.records if r["links"]]) == 1
+    assert len(either_hub.records) == newer + 1
+    either_hub.used.clear()
     assert svc.push_session(session)["skipped"] is True
 
 
 @pytest.mark.parametrize("second", [
     _rpc_tool_error("Invalid input: The cursor is not valid for this list."),
     _rpc_ok("Something else")])
-def test_records_that_break_off_are_tried_again(svc, hub, second):  # noqa: F811
+def test_records_that_break_off_are_tried_again(svc, older_hub, second):  # noqa: F811
     session = _sample_session()
-    hub.fail["record_session"] = TimeoutError("timed out")
+    older_hub.fail["record_session"] = TimeoutError("timed out")
     _lost(svc, session)
-    _newer(hub, 150)
-    real = hub._list_sessions
-    hub._list_sessions = lambda args: second if "cursor" in args else real(args)
+    _newer(older_hub, 150)
+    real = older_hub._list_sessions
+    older_hub._list_sessions = lambda args: second if "cursor" in args else real(args)
     assert svc.push_session(session)["session_pushed"] is False
-    assert len(hub.records) == 150
-    hub._list_sessions = real
+    assert len(older_hub.records) == 150
+    older_hub._list_sessions = real
     assert svc.push_session(session)["session_pushed"] is True
-    assert len(hub.records) == 151
+    assert len(older_hub.records) == 151
 
 
-def test_records_that_never_end_are_left(svc, hub):  # noqa: F811
+def test_records_that_never_end_are_left(svc, older_hub):  # noqa: F811
     session = _sample_session()
-    hub.fail["record_session"] = TimeoutError("timed out")
+    older_hub.fail["record_session"] = TimeoutError("timed out")
     _lost(svc, session)
-    hub.used.clear()
-    hub._list_sessions = lambda args: _rpc_ok(json.dumps(
+    older_hub.used.clear()
+    older_hub._list_sessions = lambda args: _rpc_ok(json.dumps(
         {"items": [], "nextCursor": "eyJ-_0"}))
     assert svc.push_session(session)["session_pushed"] is False
-    assert len(hub.named("list_sessions")) == 2
-    assert hub.records == []
+    assert len(older_hub.named("list_sessions")) == 2
+    assert older_hub.records == []
 
 
 # ── Pressed twice ───────────────────────────────────────────────────
@@ -586,7 +639,7 @@ def test_a_meeting_queued_again_while_it_waits_runs_once(svc, hub):  # noqa: F81
     assert ran == ["A", "B"]
 
 
-def test_two_pushes_of_one_meeting_at_once_send_it_once(svc, hub):  # noqa: F811
+def test_two_pushes_of_one_meeting_at_once_send_it_once(svc, either_hub):  # noqa: F811
     session = _sample_session()
     threads = [threading.Thread(target=svc.push_session, args=(session,))
                for _ in range(4)]
@@ -594,7 +647,7 @@ def test_two_pushes_of_one_meeting_at_once_send_it_once(svc, hub):  # noqa: F811
         t.start()
     for t in threads:
         t.join(5)
-    assert len(hub.records) == len(hub.tasks) == 1
+    assert len(either_hub.records) == len(either_hub.tasks) == 1
 
 
 # ── More than the hub takes in one record ───────────────────────────
@@ -880,10 +933,10 @@ def test_a_name_is_compared_as_an_address_writes_it(
     assert _assigned(svc, hub, owner) == email
 
 
-def test_a_task_the_hub_will_not_assign_still_arrives(svc, hub):  # noqa: F811
-    hub.fail["create_task"] = _rpc_tool_error("Not a member of the workspace")
-    assert _assigned(svc, hub, "Sam Poe") is None
-    assert _titles(hub) == ["Send cutover checklist"]
+def test_a_task_the_hub_will_not_assign_still_arrives(svc, either_hub):  # noqa: F811
+    either_hub.fail["create_task"] = _rpc_tool_error("Not a member of the workspace")
+    assert _assigned(svc, either_hub, "Sam Poe") is None
+    assert _titles(either_hub) == ["Send cutover checklist"]
 
 
 def test_one_word_before_the_at_is_not_taken_for_a_name(svc, hub, monkeypatch):  # noqa: F811

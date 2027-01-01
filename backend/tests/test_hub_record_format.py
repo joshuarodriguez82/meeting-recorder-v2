@@ -22,7 +22,8 @@ from models.speaker import Speaker  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.hub_push_service import (  # noqa: E402
     HubTransient, _build_session_payload, _summary_lines)
-from test_hub_push import (  # noqa: E402
+from test_hub_push import (  # noqa: E402,F401
+    day_of_the_sample,
     _patch_http, _rpc_ok, _rpc_tool_error, _sample_session)
 from test_hub_push_ledger import _binding, svc  # noqa: E402,F401
 
@@ -243,20 +244,32 @@ class _KeepingHub(_Hub):
         answer = super().__call__(req, payload)
         name, args = self.used[-1]
         if name == "record_session":
+            there = self._with_id(args)
+            if there:
+                return _rpc_ok(f"Session **{there['id']}** of project **P-10** "
+                               "in workspace `ws` was already there.")
             self.records.insert(0, {
                 **_record(rid=f"S-{len(self.records) + 1}"),
+                "externalId": args["external_id"],
                 "links": args["links"], **self._said(args)})
         elif name == "update_session":
             record = next(r for r in self.records if r["id"] == args["session_id"])
             if self.refuse or args["version"] != record["version"]:
                 return _rpc_tool_error("The record has changed since")
             record.update(self._said(args), version=record["version"] + 1)
+        elif name == "list_sessions" and "external_id" in args:
+            there = self._with_id(args)
+            return _rpc_ok(json.dumps({"items": [there] if there else []}))
         else:
             return answer
         if self.lose:
             self.lose = False
             raise TimeoutError("timed out")
         return answer
+
+    def _with_id(self, args):
+        return next((r for r in self.records
+                     if r.get("externalId") == args["external_id"]), None)
 
     @staticmethod
     def _said(args):

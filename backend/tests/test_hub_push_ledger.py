@@ -19,7 +19,7 @@ _stub_optional_modules()
 from models.extraction import ActionItem, Decision  # noqa: E402
 from services import hub_push_service as hps  # noqa: E402
 from services.hub_push_service import HubPushService  # noqa: E402
-from test_hub_push import TOKEN, _patch_http, _rpc_ok, _sample_session  # noqa: E402
+from test_hub_push import TOKEN, _patch_http, _rpc_ok, _sample_session, day_of_the_sample  # noqa: E402,F401
 
 
 @pytest.fixture
