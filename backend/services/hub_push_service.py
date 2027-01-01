@@ -2159,7 +2159,7 @@ class HubPushService:
             noted = sent.get("sending_tasks", {}).get(fp)
             if noted:
                 # Its last sending was cut off. It may be there.
-                there = self._task_on_hub(hub_url, token, target, *noted)
+                there = self._task_on_hub(hub_url, token, target, sid, *noted)
                 if there is None:
                     unsure += 1
                     continue
@@ -2203,7 +2203,8 @@ class HubPushService:
                 raise
             created += not was_there
             self._task_is_sent(target, sid, sent, fp)
-        if refusals and len(refusals) == len(new) and not send_session:
+        if (refusals and len(refusals) == len(new)
+                and not (send_session or remarks)):
             raise refusals[0]
 
         if remarks:
@@ -2251,9 +2252,10 @@ class HubPushService:
         if not kept or time.monotonic() - kept[0] >= _EARLIER_TTL_S:
             records = self._records(hub_url, token, target)
             if records is None:
-                raise HubTransient(
-                    "the hub's list of meetings could not be read, so it is "
-                    f"not known whether it has session {sid}")
+                why = ("the hub's list of meetings could not be read, so it "
+                       f"is not known whether it has session {sid}")
+                self._record_result(target.scope, ok=False, note=why)
+                raise HubTransient(why)
             kept = (time.monotonic(), {
                 str(link.get("id")): (
                     bool(r.get("externalId")), str(r["id"]),
@@ -2324,7 +2326,7 @@ class HubPushService:
         self._save_sent(target, sid, sent)
 
     def _task_on_hub(
-        self, hub_url: str, token: str, target: "_Target",
+        self, hub_url: str, token: str, target: "_Target", sid: str,
         title: str, meeting: str, whole: str,
     ) -> Optional[bool]:
         """Whether the hub has the task with this title for this meeting.
@@ -2338,7 +2340,9 @@ class HubPushService:
         ours = re.compile(
             rf"{re.escape(_squeezed(title))} \([a-z]+\) "
             rf"\({re.escape(target.project_id)}\)")
-        named_in = re.compile(rf"{re.escape(meeting)}(?![\w-])")
+        # By its record, or as earlier versions did by its own number.
+        named_in = re.compile(
+            rf"(?:{re.escape(meeting)}|: {re.escape(sid)})(?![\w-])")
         wanted: Dict[str, Any] = {
             "project_id": target.project_id, "status": list(_TASK_STATUSES),
             "limit": _LISTED}

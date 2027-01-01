@@ -64,9 +64,8 @@ was said.
 
 Where the app's notes of what it sent are gone, it can't tell its own earlier
 correction of a record from an edit by a person. It then leaves the record as
-it is and says so. A meeting or task that was deleted on the hub is sent again
-in that case, and so is a task from an earlier version whose title was changed
-there.
+it is and says so. A meeting or task that was deleted on the hub can be sent
+again in that case.
 
 A meeting that is processed again can come out with its actions worded
 differently. Those are new tasks, as before.

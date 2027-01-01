@@ -299,6 +299,17 @@ def test_an_action_of_a_speaker_named_since_is_not_doubled(svc, hub):  # noqa: F
     assert len(hub.tasks) == 1
 
 
+@pytest.mark.parametrize("line", ["Meeting: SESS0001", "Source session: SESS0001"])
+def test_a_task_that_names_the_meeting_by_its_number_is_found(svc, hub, line):  # noqa: F811
+    """As versions wrote that did not know the number of the record."""
+    session = _sample_session()
+    _sent_without_ids(svc, hub, session)
+    hub.records[0].update(nextSteps=["Something else"], version=2)
+    hub.tasks[0]["description"] = f"Owner: Jane Doe\n{line}"
+    svc.push_session(session)
+    assert len(hub.tasks) == 1
+
+
 def test_a_new_action_that_ends_like_another_arrives(svc, hub):  # noqa: F811
     session = _sample_session()
     session.action_items_struct = [ActionItem(text="Carrier: confirm the date")]
@@ -333,6 +344,24 @@ def test_while_the_list_cannot_be_read_a_meeting_waits(svc, hub, answer):  # noq
     assert _names(hub) == ["list_sessions"], "nothing was sent"
     svc.push_session(_sample_session())
     assert len(hub.records) == len(hub.tasks) == 1
+
+
+def test_settings_say_why_a_meeting_waits(svc, hub):  # noqa: F811
+    hub.fail["list_sessions"] = _rpc_ok("Something else")
+    with pytest.raises(HubTransient):
+        svc.push_session(_sample_session())
+    [binding] = svc.bindings_with_token_state().values()
+    assert "list of meetings could not be read" in binding["last_push_result"]
+
+
+def test_a_refused_task_does_not_hide_that_the_record_is_left(svc, hub, session):  # noqa: F811
+    svc.push_session(session)
+    hub.records[0].update(done=["Edited by hand"], version=2)
+    session.summary = "- Changed"
+    session.action_items_struct.append(ActionItem(text="Book the room"))
+    hub.fail["create_task"] = _rpc_tool_error("No such status")
+    problem = svc.push_session(session)["problem"]
+    assert "left as it is" in problem and "No such status" in problem
 
 
 # ── A hub that knows no ids ─────────────────────────────────────────
