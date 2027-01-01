@@ -1,4 +1,4 @@
-# v3.0.4: The Context Hub recognizes what it already has
+# v3.0.4: Sending to the Context Hub again makes no doubles
 
 ## Install (macOS)
 
@@ -42,16 +42,26 @@ The Chrome extension stays at 1.26.1.
 - **Meetings and tasks could be doubled on the AI Context Hub** when the app
   no longer knew what it had sent: on a second computer, or after its notes
   in the recordings folder were lost. Each meeting and task now goes with an
-  id of its own, and the hub adds nothing when it has that id already. The
-  app corrects the record that is there instead.
+  id of its own, and the hub adds nothing when it has that id already.
 
-  Meetings sent by earlier versions have no such id. Before an older meeting
-  goes for what looks like the first time, the app looks for it on the hub
-  and corrects the record it finds. The tasks of that meeting count as sent.
+  Meetings sent by earlier versions have no such id. Before a meeting that is
+  over a day old goes for what looks like the first time, the app looks for it
+  on the hub. Actions that its record lists count as sent, and new ones go.
+
+- **A change that stays out is now reported.** A record that was changed on
+  the hub is left as it is. The app said nothing about that; now it is listed
+  with what did not arrive.
 
 - After a lost connection, a task is sent again right away. Before, the app
   first had to read through all tasks of the client's project, and the task
   waited when that failed.
 
 The ids are made from the meeting's number in the app and hold nothing of what
-was said. A record that somebody edited on the hub is still left as it is.
+was said.
+
+## Good to know
+
+Where the app's notes of what it sent are gone, it can't tell its own earlier
+correction of a record from an edit by a person. It then leaves the record as
+it is and says so. A meeting or task that was deleted on the hub is sent again
+in that case.

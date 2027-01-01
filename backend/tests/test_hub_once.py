@@ -12,6 +12,7 @@ task comes as JSON. list_tasks takes no tag (it ignores one). Both lists give
 The answers about an external_id are as the hub gave them on 2027-01-01. It
 takes one since 2026-12-30; a hub from before refuses the field.
 """
+import datetime
 import json
 import threading
 import urllib.error
@@ -98,7 +99,7 @@ class Hub:
             return _rpc_ok(
                 f"Session **{there['id']}** of project "
                 f"**{args['project_id']}** in workspace `ws` was already "
-                "there.\nWarning: Nothing was written: this record was "
+                "there.\n\nWarnings:\n- Nothing was written: this record was "
                 "already there, with the same external_id. Memories and "
                 "close_tasks of this call were not read.")
         rid = f"S-{len(self.records) + 1}"
@@ -107,7 +108,8 @@ class Hub:
             "projectId": args["project_id"],
             **({"externalId": args["external_id"]}
                if "external_id" in args else {}),
-            "startedAt": args.get("started_at"), **self._said(args)})
+            "startedAt": args.get("started_at"),
+            "attendees": args.get("attendees", []), **self._said(args)})
         return _rpc_ok(f"Recorded session **{rid}** for project "
                        f"**{args['project_id']}**.")
 
@@ -145,7 +147,8 @@ class Hub:
             return _rpc_tool_error("The record has changed since")
         if refused := self._too_large(args):
             return refused
-        record.update(self._said(args), version=record["version"] + 1)
+        record.update(self._said(args), version=record["version"] + 1,
+                      **{k: args[k] for k in ("links", "attendees") if k in args})
         return _rpc_ok("Saved OK")
 
     def _save_memory(self, args):
@@ -196,8 +199,16 @@ def older_hub(monkeypatch):
     return fake
 
 
+@pytest.fixture(params=["sent on its day", "sent later"])
+def either_day(request, monkeypatch):
+    """A past meeting is looked for on the hub before it goes."""
+    if request.param == "sent later":
+        monkeypatch.setattr(
+            hps, "_now", lambda: datetime.datetime(2027, 1, 16, 18, 0))
+
+
 @pytest.fixture(params=["knows ids", "older"])
-def either_hub(request, monkeypatch):
+def either_hub(request, monkeypatch, either_day):
     fake = Hub(ids=request.param == "knows ids")
     _patch_http(monkeypatch, fake)
     return fake

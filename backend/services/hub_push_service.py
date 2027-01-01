@@ -534,6 +534,21 @@ def _knows_no_ids(error: Exception) -> bool:
     return "external_id" in why and "nrecognized" in why
 
 
+def _is_listed(text: str, steps: Iterable[Any]) -> bool:
+    """Whether a record lists an action: as "<text>" or "<owner>: <text>",
+    shortened where the record was too long."""
+    def plain(words: str) -> str:
+        return _squeezed(words).lower().rstrip(" .;:!,")
+    wanted = plain(text)
+    for step in map(str, steps):
+        cut = step.endswith("…") or len(step) >= _MAX_ENTRY
+        for line in (step, step.partition(": ")[2]):
+            line = plain(line.rstrip("…"))
+            if line and (line == wanted or cut and wanted.startswith(line)):
+                return True
+    return False
+
+
 def _now() -> datetime.datetime:
     return datetime.datetime.now()
 
@@ -856,9 +871,10 @@ class HubPushService:
         self._records_cache: Dict[Tuple[str, str, str],
                                   Tuple[float, List[Dict[str, Any]]]] = {}
         # The meetings the hub had when it was last asked for those sent
-        # from elsewhere: link -> whether it was sent with an id.
-        self._earlier: Dict[Tuple[str, str, str],
-                            Tuple[float, Dict[str, bool]]] = {}
+        # from elsewhere: link -> (whether it has an id, its actions).
+        self._earlier: Dict[
+            Tuple[str, str, str],
+            Tuple[float, Dict[str, Tuple[bool, List[Any]]]]] = {}
         self._ctx_lock = threading.Lock()
         # Projects seen since the start to be the one their client uses.
         self._settled: Set[str] = set()
@@ -2075,6 +2091,7 @@ class HubPushService:
         # say has changed: processed again, renamed, a speaker named.
         send_session = sent["session"] != session_fp
         held_back = ""
+        remarks: List[str] = []
         named = _naming(session)
         new: List[Tuple[str, Any]] = []
         seen = set(sent["tasks"])
@@ -2109,20 +2126,21 @@ class HubPushService:
         self._save_sent(target, sid, sent)
         if (sid and not target.is_new and sent == nothing_sent()
                 and _is_older(getattr(session, "started_at", None))):
-            self._find_earlier(hub_url, token, target, sid, sent, [
-                fp for fp, _ in new])
+            self._find_earlier(hub_url, token, target, sid, sent, {
+                fp: named(_item_text(item)) for fp, item in new})
             new = [(fp, item) for fp, item in new if fp not in sent["tasks"]]
         if send_session:
             # Fitted here and not before: the fingerprint is of all the
             # meeting says, so a change in what was cut counts too.
             held_back = self._put_record(
                 hub_url, token, target, sid,
-                _fit_record(session_args, bool(open_items)), sent)
+                _fit_record(session_args, bool(open_items)), sent, remarks)
             if held_back:
                 send_session = False
             else:
                 sent["session"] = session_fp
                 sent.pop("sending", None)
+                send_session = not remarks
             self._save_sent(target, sid, sent)
 
         created = unsure = 0
@@ -2182,7 +2200,7 @@ class HubPushService:
         if refusals and len(refusals) == len(new) and not send_session:
             raise refusals[0]
 
-        problems = []
+        problems = list(remarks)
         if held_back:
             problems.append(f"record not sent or not corrected yet: {held_back}")
         if unsure:
@@ -2210,7 +2228,7 @@ class HubPushService:
 
     def _find_earlier(
         self, hub_url: str, token: str, target: "_Target", sid: str,
-        sent: Sent, items: List[str],
+        sent: Sent, items: Dict[str, str],
     ) -> None:
         """Look for an older meeting that nothing is noted of, and put what
         the hub has of it into ``sent``. Up to 3.0.3 meetings went without
@@ -2226,18 +2244,21 @@ class HubPushService:
                     "the hub's list of meetings could not be read, so it is "
                     f"not known whether it has session {sid}")
             kept = (time.monotonic(), {
-                str(link.get("id")): bool(r.get("externalId"))
+                str(link.get("id")): (
+                    bool(r.get("externalId")), r.get("nextSteps") or [])
                 for r in records for link in r.get("links") or []
                 if isinstance(link, dict)})
             self._earlier[key] = kept
-        has_id = kept[1].get(_record_id(sid))
-        if has_id is None:
+        found = kept[1].get(_record_id(sid))
+        if found is None:
             return
+        has_id, steps = found
         # To be compared with what the meeting says now.
         sent["sending"] = "found"
         if not has_id:
-            # Its tasks went with it and have no id either.
-            sent["tasks"] = list(items)
+            # The actions it lists went as tasks, without an id either.
+            sent["tasks"] = [fp for fp, text in items.items()
+                             if _is_listed(text, steps)]
         self._save_sent(target, sid, sent)
 
     def _create_task(
@@ -2340,11 +2361,12 @@ class HubPushService:
 
     def _put_record(
         self, hub_url: str, token: str, target: "_Target", sid: str,
-        session_args: Dict[str, Any], sent: Sent,
+        session_args: Dict[str, Any], sent: Sent, remarks: List[str],
     ) -> str:
         """Record a meeting on the hub, or correct the record that is
         there: a second one would stand beside it. Returns what kept it
-        from the hub, to be tried again, or ""."""
+        from the hub, to be tried again, or "". What was left undone for
+        good goes into ``remarks``."""
         before = sent.get("sending")
         record: Optional[Dict[str, Any]]
         if not (sent["session"] or before):
@@ -2367,7 +2389,7 @@ class HubPushService:
                 # It did not arrive the first time.
                 sent.pop("sending")
                 return self._put_record(
-                    hub_url, token, target, sid, session_args, sent)
+                    hub_url, token, target, sid, session_args, sent, remarks)
         if record is None:
             # Deleted on the hub: no reason to record it again.
             logger.info(f"context hub: no record of session {sid} to correct")
@@ -2382,12 +2404,15 @@ class HubPushService:
         mark = _mark_of(record)
         ours = version == known or bool(
             sent["session"] and version == known + 1 and mark == before)
-        if not sent["session"]:
-            # Nothing is noted of it. Saying what we would say, it is ours.
-            ours = ours or mark == _args_mark(session_args)
+        if not ours and not sent["session"] and mark == _args_mark(session_args):
+            # Nothing is noted of it, and it says what we would. Later
+            # corrections go on from here. Nothing is written: who was
+            # there or a link may have been put right by hand.
+            sent["version"] = version
+            return ""
         if not ours:
-            logger.info(f"context hub: the record of session {sid} was "
-                        f"edited there and is left as it is")
+            remarks.append("the record was changed on the hub since this app "
+                           "noted it, and is left as it is")
             return ""
         # A list that is left out would keep what it says now.
         fields: Dict[str, Any] = {

@@ -200,10 +200,11 @@ want your personal workspace. Then **Connect**.
 - **When:** after a meeting is processed. A changed meeting corrects its
   record. **Send past meetings** sends the whole library and shows how far
   it is, what did not arrive and why.
-- **Nothing goes twice:** each meeting and task has an id the hub knows it
-  by, also when it is sent again from a second computer.
+- **Sent again, not doubled:** each meeting and task has an id the hub knows
+  it by, so sending it again adds no second one, also from another computer.
 - **Your edits count:** a record you edited or deleted on the hub is left
-  as it is, and the app never deletes anything there.
+  as it is, and the app never deletes anything there. It knows a deleted one
+  from its notes in the recordings folder; without them it is sent again.
 - **It reads back too:** Prep Brief and the Live Co-Pilot use what the
   client's hub project says.
 

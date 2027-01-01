@@ -118,6 +118,34 @@ def test_a_record_edited_on_the_hub_is_left_alone(svc, hub, session):  # noqa: F
     assert len(hub.records) == 1
 
 
+def test_people_and_links_added_on_the_hub_are_kept(svc, hub, session):  # noqa: F811
+    """The rest of the record still says what the app would say."""
+    svc.push_session(session)
+    people = [{"name": "Jane Doe"}, {"name": "Rick Roe"}]
+    links = [*hub.records[0]["links"], {"system": "jira", "id": "ACME-1"}]
+    hub.records[0].update(attendees=people, links=links, version=2)
+    _forget(svc)
+    assert svc.push_session(session)["problem"] == ""
+    assert hub.records[0]["attendees"] == people
+    assert hub.records[0]["links"] == links
+    assert hub.named("update_session") == []
+
+
+def test_a_change_that_is_not_made_is_reported_once(svc, hub, session):  # noqa: F811
+    """Corrected by this app before or edited by somebody: the version does
+    not tell, so the record is left and the push says so."""
+    svc.push_session(session)
+    session.summary = "- Changed once"
+    svc.push_session(session)
+    _forget(svc)
+    session.summary = "- Changed twice"
+    result = svc.push_session(session)
+    assert hub.records[0]["done"] == ["Changed once"]
+    assert "left as it is" in result["problem"]
+    assert result["session_pushed"] is False
+    assert svc.push_session(session)["skipped"] is True
+
+
 def test_a_record_corrected_before_can_be_corrected_again(svc, hub, session):  # noqa: F811
     svc.push_session(session)
     session.summary = "- Changed once"
@@ -196,6 +224,27 @@ def test_a_meeting_sent_without_ids_is_found_and_not_doubled(svc, hub):  # noqa:
     assert hub.records[0]["done"] == ["Changed"]
     assert result["tasks_created"] == 0
     assert svc.push_session(session)["skipped"] is True
+
+
+def test_a_new_action_of_a_meeting_sent_without_ids_arrives(svc, hub):  # noqa: F811
+    """The record lists the actions that went with it."""
+    session = _older()
+    long = "Send the slides on the cutover timing to the network team " * 4
+    session.action_items_struct = [
+        ActionItem(text="Book the room.", owner="Jane Doe"),
+        ActionItem(text=f"Note: {long}".strip()),
+        ActionItem(text="Call the carrier")]
+    session.summary = "\n".join(f"- Point {n} " + "word " * 90 for n in range(30))
+    hub.ids = False
+    svc.push_session(session)
+    assert hub.records[0]["nextSteps"][1].endswith("…"), "it was shortened"
+    hub.ids = True
+    _forget(svc)
+    session.action_items_struct[0].owner = "Rick Roe"
+    session.action_items_struct.append(ActionItem(text="Book the room again"))
+    result = svc.push_session(session)
+    assert result["tasks_created"] == 1
+    assert _titles(hub)[3:] == ["Book the room again"]
 
 
 def test_a_meeting_of_today_is_not_searched_for(svc, hub):  # noqa: F811
