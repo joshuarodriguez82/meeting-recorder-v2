@@ -111,9 +111,9 @@ def _wire(monkeypatch, rows, *, folder=_FAKE_FOLDER,
     monkeypatch.setattr(server, "_export_folder_for_client",
                         lambda client: folder if client else "")
     monkeypatch.setattr(server.export_reconcile, "missing_artifacts",
-                        lambda row, f: list(missing))
+                        lambda row, f, suffix="": list(missing))
     monkeypatch.setattr(server.export_reconcile, "expected_artifacts",
-                        lambda row: ["transcript_x.txt"])
+                        lambda row, suffix="": ["transcript_x.txt"])
     return worker
 
 
@@ -176,7 +176,7 @@ def test_one_unreadable_session_does_not_abandon_the_rest(monkeypatch):
     rows = [_row("BAD"), _row("GOOD")]
     worker = _wire(monkeypatch, rows)
 
-    def _missing(row, folder):
+    def _missing(row, folder, suffix=""):
         if row["session_id"] == "BAD":
             raise OSError("stream hiccup")
         return ["transcript_x.txt"]

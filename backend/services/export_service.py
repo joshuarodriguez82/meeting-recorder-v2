@@ -17,11 +17,19 @@ logger = get_logger(__name__)
 
 class ExportService:
 
-    def __init__(self, recordings_dir: str):
+    # Added to every file name (services/export_names).
+    _suffix = ""
+
+    def __init__(self, recordings_dir: str, suffix: str = ""):
+        self._suffix = suffix
         self._dir = Path(recordings_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
 
     def _base_name(self, session: Session) -> str:
+        return self._plain_name(session) + self._suffix
+
+    @staticmethod
+    def _plain_name(session: Session) -> str:
         if session.display_name:
             safe = "".join(
                 c if c.isalnum() or c in " -_" else ""
@@ -58,12 +66,30 @@ class ExportService:
         write_text_atomic(path, content)
         return True
 
+    def _write(self, path: Path, content: str) -> None:
+        """Write one file of the export.
+
+        Meetings with the same name used to share a file. If that one has
+        this meeting's text in it, it is moved to this meeting's own name:
+        left there, it would pass for the other meeting's."""
+        if self._suffix:
+            shared = path.with_stem(path.stem.removesuffix(self._suffix))
+            try:
+                if (not path.exists()
+                        and shared.read_text(encoding="utf-8") == content):
+                    os.replace(shared, path)
+            except (OSError, UnicodeDecodeError):
+                # Not there or not readable now: written below as usual.
+                pass
+        self._write_text_if_changed(path, content)
+
     def export_all(
         self,
         session: Session,
         target_dir: Optional[str] = None,
         copy_audio: bool = True,
         strict: bool = False,
+        suffix: str = "",
     ) -> List[str]:
         """
         Write every available artifact for this session into target_dir.
@@ -86,13 +112,16 @@ class ExportService:
         still swallowed (copying onto ourselves is a no-op, not a
         failure).
 
+        `suffix` keeps a meeting apart from others with the same name in
+        `target_dir` (services/export_names).
+
         Another folder is written by a service of its own. This one used
         to be pointed at it for the time of the export, and a second
         export meanwhile landed in that client's folder.
         """
         if target_dir:
             return ExportService(
-                str(Path(target_dir).expanduser())).export_all(
+                str(Path(target_dir).expanduser()), suffix).export_all(
                     session, copy_audio=copy_audio, strict=strict)
         out: List[str] = []
         # Transcript is the one artifact we always export when available,
@@ -141,7 +170,7 @@ class ExportService:
             lines.append("=" * 60)
             lines.append("")
         lines.append(session.full_transcript())
-        self._write_text_if_changed(path, "\n".join(lines))
+        self._write(path, "\n".join(lines))
         logger.info(f"Transcript exported: {path}")
         return str(path)
 
@@ -156,7 +185,7 @@ class ExportService:
             lines.append("=" * 60)
             lines.append("")
         lines.append(session.summary)
-        self._write_text_if_changed(path, "\n".join(lines))
+        self._write(path, "\n".join(lines))
         logger.info(f"Summary exported: {path}")
         return str(path)
 
@@ -171,7 +200,7 @@ class ExportService:
             lines.append("=" * 60)
             lines.append("")
         lines.append(session.action_items)
-        self._write_text_if_changed(path, "\n".join(lines))
+        self._write(path, "\n".join(lines))
         logger.info(f"Action items exported: {path}")
         return str(path)
 
@@ -186,7 +215,7 @@ class ExportService:
             lines.append("=" * 60)
             lines.append("")
         lines.append(session.decisions)
-        self._write_text_if_changed(path, "\n".join(lines))
+        self._write(path, "\n".join(lines))
         logger.info(f"Decisions exported: {path}")
         return str(path)
 
@@ -198,7 +227,7 @@ class ExportService:
         if not text:
             return ""
         path = self._dir / f"copilot_followups_{self._base_name(session)}.md"
-        self._write_text_if_changed(path, text)
+        self._write(path, text)
         logger.info(f"Co-Pilot follow-ups exported: {path}")
         return str(path)
 
@@ -210,7 +239,7 @@ class ExportService:
         if not text:
             return ""
         path = self._dir / f"what_i_missed_{self._base_name(session)}.md"
-        self._write_text_if_changed(path, text)
+        self._write(path, text)
         logger.info(f"Catch-up brief exported: {path}")
         return str(path)
 
@@ -222,7 +251,7 @@ class ExportService:
         if not text:
             return ""
         path = self._dir / f"slide_notes_{self._base_name(session)}.md"
-        self._write_text_if_changed(path, text)
+        self._write(path, text)
         logger.info(f"Slide notes exported: {path}")
         return str(path)
 
@@ -237,6 +266,6 @@ class ExportService:
             lines.append("=" * 60)
             lines.append("")
         lines.append(session.requirements)
-        self._write_text_if_changed(path, "\n".join(lines))
+        self._write(path, "\n".join(lines))
         logger.info(f"Requirements exported: {path}")
         return str(path)

@@ -93,8 +93,7 @@ def test_offered_on_macos_13_and_later(fake_bindings):
 
 
 def test_not_offered_on_macos_12(fake_bindings):
-    """The app supports macOS 12; ScreenCaptureKit audio starts at 13.
-    BlackHole remains the path there."""
+    """ScreenCaptureKit audio starts at macOS 13."""
     assert not msa.is_supported("darwin", "12.7.4")
 
 

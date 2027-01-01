@@ -5,10 +5,9 @@ running on a fresh Mac. It mirrors the Windows install path in `README.md`
 but covers the Mac-specific pieces (system audio, EventKit permissions,
 code signing, etc.).
 
-**You need an Apple Silicon Mac (M1 or later).** The backend needs PyTorch
-2.6, which has no Intel Mac build. macOS 13 or later is recommended: it
-records system audio without a driver. The app opens on macOS 12 too (the
-Tauri bundle's `minimumSystemVersion` is `12.0`), where you need BlackHole.
+**You need an Apple Silicon Mac (M1 or later) with macOS 14 or later.** The
+backend needs PyTorch 2.6, which has no Intel Mac build, and its audio
+decoder (`av`) and `onnxruntime` are only published for macOS 14 and later.
 
 **To install a released version** you need only step 3 (Python), then the
 `.zip` from Releases and [First launch](#first-launch). The other steps
@@ -45,9 +44,9 @@ In install order:
    ```
    (Only for building from source.)
 
-5. **macOS 12 only: BlackHole 2ch** — virtual audio loopback driver. Without
-   it, macOS 12 can only record your microphone, not the other participants.
-   macOS 13 and later don't need it.
+5. **Optional: BlackHole 2ch** — virtual audio loopback driver. The app
+   records system audio without it; see
+   [Audio routing](#audio-routing-for-system-audio-capture).
    ```sh
    brew install blackhole-2ch
    ```
@@ -129,7 +128,7 @@ Drag it into `/Applications` (or run it from where it is — Mac doesn't care).
 3. **Grant permissions when prompted:**
    - **Microphone** — required for any recording. macOS prompts on the
      first `sd.InputStream.start()`.
-   - **Screen & System Audio Recording** (macOS 13+) — needed to record the
+   - **Screen & System Audio Recording** — needed to record the
      other participants. macOS prompts at the first recording with system
      audio; stop and restart that recording once you have allowed it.
    - **Calendar (EventKit)** — needed for the Upcoming Meetings panel.
@@ -150,7 +149,7 @@ Drag it into `/Applications` (or run it from where it is — Mac doesn't care).
 
 ## Audio routing for system-audio capture
 
-### macOS 13 or later — no routing needed (recommended)
+### No routing needed (recommended)
 
 On the Record tab, set **System Audio** to **System audio — all apps (no
 BlackHole needed)**. The app records whatever your Mac plays, through any
@@ -163,7 +162,7 @@ permission. Allow it, or turn it on later under **System Settings →
 Privacy & Security → Screen & System Audio Recording**, then stop and
 restart the recording. Only audio is kept.
 
-### macOS 12, or if you prefer BlackHole
+### If you prefer BlackHole
 
 To capture what the other meeting participants are saying (not just your
 voice), route system audio through BlackHole. Two ways:

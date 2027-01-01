@@ -72,10 +72,9 @@ You still need:
 
 1. **API keys** (Anthropic + HuggingFace) entered in Settings — same as
    Windows; see [First-run setup](#first-run-setup) below.
-2. **System audio:** on macOS 13 or later, choose **System audio — all
-   apps (no BlackHole needed)** on the Record tab and allow **Screen &
-   System Audio Recording** when macOS asks. Only macOS 12 needs the
-   BlackHole driver — see
+2. **System audio:** choose **System audio — all apps (no BlackHole
+   needed)** on the Record tab and allow **Screen & System Audio
+   Recording** when macOS asks. See
    [MAC_SETUP.md → Audio routing](./MAC_SETUP.md#audio-routing-for-system-audio-capture).
 
 ## Build from source (macOS)
@@ -103,7 +102,7 @@ the permissions macOS asks for, and paste your API keys in Settings.
 
 Mac feature parity vs. Windows:
 - Mic recording: ✅ Core Audio via sounddevice
-- System audio: ✅ built in on macOS 13+ (ScreenCaptureKit), through any output including Bluetooth; via BlackHole 2ch on macOS 12
+- System audio: ✅ built in (ScreenCaptureKit), through any output including Bluetooth
 - Calendar (Upcoming Meetings panel): ✅ EventKit (reads iCloud, Exchange/Outlook for Mac, Google — anything synced into Calendar.app)
 - Follow-up email drafts: ✅ Mail.app and Outlook for Mac via AppleScript, .eml fallback
 - Auto-launch on login: ✅ LaunchAgent plist
@@ -212,7 +211,7 @@ this computer's keychain.
 ## Features
 
 ### Recording
-- **Captures mic + system audio** via WASAPI loopback (Win) or ScreenCaptureKit (macOS 13+; BlackHole on 12). Works with headphones.
+- **Captures mic + system audio** via WASAPI loopback (Win) or ScreenCaptureKit (macOS). Works with headphones.
 - **Live transcript panel** — what is said appears next to the recording controls while you record, a sentence or so at a time (8 seconds at most). Toggle off in Settings → Recording & Co-Pilot → Workflow on slow machines; the canonical post-stop transcript runs regardless.
 - **Live Co-Pilot** (optional) — keeps a board of questions to ask, risks and follow-ups during the call, from the live transcript, with your main AI provider or a free local one
 - **Long recordings** — streams to disk. A recording stops after 4 hours unless you change the hard cap; warnings and auto-stop after silence or past the meeting's end are in Settings → Recording & Co-Pilot → Auto-stop
@@ -294,7 +293,7 @@ this computer's keychain.
 
 ### macOS
 
-- An Apple Silicon Mac with macOS 12 Monterey or later (13 or later to record system audio without BlackHole)
+- An Apple Silicon Mac with macOS 14 Sonoma or later
 - Calendar.app set up with whichever calendars you care about (iCloud,
   Exchange / Outlook for Mac, Google) — Meeting Recorder reads through
   Calendar.app, not directly from the providers
@@ -396,12 +395,11 @@ In the **Record** view, set **System Audio** to the device you listen on.
 
 ### macOS
 
-- **macOS 13 or later:** in the **Record** view, set **System Audio** to
-  **System audio — all apps (no BlackHole needed)**. Allow **Screen &
-  System Audio Recording** when macOS asks, then stop and restart the
-  recording.
-- **macOS 12:** install the BlackHole driver and route your output through
-  it — see [MAC_SETUP.md → Audio routing](./MAC_SETUP.md#audio-routing-for-system-audio-capture).
+In the **Record** view, set **System Audio** to **System audio — all apps
+(no BlackHole needed)**. Allow **Screen & System Audio Recording** when
+macOS asks, then stop and restart the recording. For the BlackHole driver
+instead, see
+[MAC_SETUP.md → Audio routing](./MAC_SETUP.md#audio-routing-for-system-audio-capture).
 
 ## Troubleshooting
 
@@ -455,7 +453,7 @@ meeting-recorder-v2/
 │   │   └── secrets.py                # Keychain copy of the API keys
 │   ├── core/
 │   │   ├── audio_capture.py          # Mic + WASAPI/BlackHole loopback
-│   │   ├── mac_system_audio.py       # System audio on macOS 13+
+│   │   ├── mac_system_audio.py       # System audio on macOS
 │   │   ├── transcription.py          # Whisper (post-stop canonical)
 │   │   ├── live_transcriber.py       # Whisper on speech chunks during record
 │   │   ├── diarization.py            # Pyannote

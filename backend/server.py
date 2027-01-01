@@ -464,6 +464,7 @@ from services.export_service import ExportService
 from services.export_worker import (
     ExportWorker, HubPushWorker, resolve_export_folder)
 from services import export_reconcile
+from services.export_names import ExportNames, folder_key
 from services import export_sweep
 from services.pipeline_progress import PipelineProgress
 from services import archive_reconcile
@@ -3786,6 +3787,52 @@ def _client_export_folder(session: Session) -> Optional[str]:
     return resolve_export_folder(explicit, client, mirror_root)
 
 
+_EXPORT_NAMES = ExportNames(USER_DATA_DIR / "export_names.json")
+
+
+def _by_export_folder(
+        rows: list, folders: Optional[Dict[str, str]] = None) -> Dict[str, list]:
+    """The listed meetings by the folder their files go into. ``folders``
+    keeps each client's, so that its settings are read once."""
+    folders = {} if folders is None else folders
+    out: Dict[str, list] = {}
+    for row in rows:
+        client = str(row.get("client") or "")
+        if client not in folders:
+            folders[client] = _export_folder_for_client(client) or ""
+        folder = folders[client]
+        if folder:
+            out.setdefault(folder_key(folder), []).append(row)
+    return out
+
+
+def _export_to_folder(session: Session, folder: str) -> list:
+    """Write a meeting's text files into ``folder``, under the name that is
+    its own there, and return their paths."""
+    suffix = _EXPORT_NAMES.known(folder, session)
+    if suffix is None:
+        rows = _by_export_folder(svc.session_svc.list_sessions()).get(
+            folder_key(folder), [])
+        # As it is now: the list may not have caught up with it.
+        rows = [r for r in rows if r.get("session_id") != session.session_id]
+        suffix = _EXPORT_NAMES.assign(folder, [*rows, session]).get(
+            session.session_id, "")
+    paths = svc.export_svc.export_all(
+        session, target_dir=folder, copy_audio=False, strict=False,
+        suffix=suffix)
+    _EXPORT_NAMES.written(folder, session.session_id)
+    return paths
+
+
+def _files_owed(row: dict, folder: str, suffix: str) -> list:
+    """The files a listed meeting still has to put into ``folder``."""
+    missing = export_reconcile.missing_artifacts(row, folder, suffix)
+    if not missing and _EXPORT_NAMES.unsure(
+            folder, str(row.get("session_id") or "")):
+        return export_reconcile.expected_artifacts(row, suffix)
+    return missing
+
+
 def _do_export_session(session_id: str, _copy_audio: bool) -> None:
     """Worker-side export body — runs ONLY on the ExportWorker thread.
 
@@ -3820,8 +3867,7 @@ def _do_export_session(session_id: str, _copy_audio: bool) -> None:
     if not any((session.segments, session.summary, session.action_items,
                 session.decisions, session.requirements)):
         return
-    svc.export_svc.export_all(
-        session, target_dir=folder, copy_audio=False, strict=False)
+    _export_to_folder(session, folder)
     logger.info(f"Auto-exported session {session_id} to {folder}")
     # Deliberately NOT writing exported_audio_paths back to the session
     # JSON here: this worker holds a snapshot loaded BEFORE the copy, so
@@ -4012,6 +4058,8 @@ def _client_export_report(client: str) -> dict:
     summaries = svc.session_svc.list_sessions()
     mine = export_reconcile.sessions_for_client(summaries, client)
     folder_present = bool(folder) and Path(folder).expanduser().is_dir()
+    suffixes = _EXPORT_NAMES.assign(folder, _by_export_folder(
+        summaries).get(folder_key(folder), [])) if folder else {}
 
     pending: list[dict] = []
     complete = 0
@@ -4020,7 +4068,9 @@ def _client_export_report(client: str) -> dict:
         if not expected:
             # Nothing processed yet — owes the folder nothing.
             continue
-        missing = export_reconcile.missing_artifacts(row, folder)
+        # Without a folder nothing is owed.
+        missing = _files_owed(row, folder, suffixes.get(
+            row.get("session_id", ""), "")) if folder else []
         if missing:
             pending.append({
                 "session_id": row.get("session_id", ""),
@@ -4243,6 +4293,18 @@ def _reconcile_all_clients() -> None:
             total += _reconcile_client(name).get("queued", 0)
         except Exception as e:
             logger.warning(f"Reconcile of '{name}' failed: {e}")
+    try:
+        # Folders of the cloud mirror have no client settings to go by.
+        for folder, rows in _by_export_folder(
+                svc.session_svc.list_sessions()).items():
+            _EXPORT_NAMES.assign(folder, rows)
+            for row in rows:
+                sid = str(row.get("session_id") or "")
+                if _EXPORT_NAMES.unsure(folder, sid):
+                    _EXPORT_WORKER.enqueue(sid, copy_audio=False)
+                    total += 1
+    except Exception as e:  # noqa: BLE001 - best effort, like the rest
+        logger.warning(f"Same-named meetings were not looked at: {e}")
     if total:
         logger.info(f"Startup reconcile queued {total} session export(s)")
 
@@ -5996,6 +6058,8 @@ def _sweep_recent_exports() -> int:
     # rather than one per session, which would be the same answer 20
     # times over.
     folders: Dict[str, str] = {}
+    suffixes: Dict[str, Dict[str, str]] = {}
+    by_folder: Optional[Dict[str, list]] = None
     queued = 0
     for row in rows:
         try:
@@ -6010,9 +6074,15 @@ def _sweep_recent_exports() -> int:
             folder = folders[client]
             if not folder:
                 continue
-            if not export_reconcile.missing_artifacts(row, folder):
-                continue
+            if folder not in suffixes:
+                # All meetings, not only the recent ones looked at here.
+                if by_folder is None:
+                    by_folder = _by_export_folder(summaries, folders)
+                suffixes[folder] = _EXPORT_NAMES.assign(
+                    folder, by_folder.get(folder_key(folder), []))
             sid = str(row.get("session_id") or "")
+            if not _files_owed(row, folder, suffixes[folder].get(sid, "")):
+                continue
             if not sid:
                 continue
             _EXPORT_WORKER.enqueue(sid, copy_audio=False)

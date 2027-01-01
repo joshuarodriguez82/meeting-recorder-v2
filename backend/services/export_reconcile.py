@@ -79,7 +79,7 @@ _ARTIFACTS: Sequence[tuple[str, str, str]] = (
 )
 
 
-def _field(session, attr: str, summary_key: str):
+def field(session, attr: str, summary_key: str):
     """Read a field from either a Session object or a list_sessions()
     summary dict."""
     if isinstance(session, dict):
@@ -91,16 +91,10 @@ def _field(session, attr: str, summary_key: str):
     return getattr(session, attr, None)
 
 
-def expected_artifacts(session) -> List[str]:
-    """Filenames this session should have in its Designated Folder.
-
-    Driven by what the session actually holds: a meeting with only a
-    transcript expects exactly one file. An unprocessed session expects
-    none, so it can never be counted as "missing" and drive a pointless
-    re-export.
-    """
-    sid = _field(session, "session_id", "session_id") or ""
-    display = _field(session, "display_name", "display_name") or ""
+def stem_of(session) -> str:
+    """The name this session's files would have in a folder of its own."""
+    sid = field(session, "session_id", "session_id") or ""
+    display = field(session, "display_name", "display_name") or ""
     # SessionService.list_sessions() substitutes a "Session <id>"
     # placeholder for an empty display_name, but ExportService._base_name
     # sees the real (empty) value and stems the file "session_<id>".
@@ -109,15 +103,29 @@ def expected_artifacts(session) -> List[str]:
     # permanently missing and re-exports on every pass.
     if display == f"Session {sid}":
         display = ""
-    stem = base_name(display, sid)
+    return base_name(display, sid)
+
+
+def expected_artifacts(session, suffix: str = "") -> List[str]:
+    """Filenames this session should have in its Designated Folder.
+
+    `suffix` is what services/export_names gives this session, if anything.
+
+    Driven by what the session actually holds: a meeting with only a
+    transcript expects exactly one file. An unprocessed session expects
+    none, so it can never be counted as "missing" and drive a pointless
+    re-export.
+    """
+    stem = stem_of(session) + suffix
     out: List[str] = []
     for attr, summary_key, prefix in _ARTIFACTS:
-        if _field(session, attr, summary_key):
+        if field(session, attr, summary_key):
             out.append(f"{prefix}_{stem}.txt")
     return out
 
 
-def missing_artifacts(session, folder: Optional[str]) -> List[str]:
+def missing_artifacts(session, folder: Optional[str],
+                      suffix: str = "") -> List[str]:
     """Expected filenames absent from `folder`.
 
     Returns [] when the session has nothing to export or no folder is
@@ -128,7 +136,7 @@ def missing_artifacts(session, folder: Optional[str]) -> List[str]:
     present". Guessing "present" here would let a disconnected Drive
     mount mark a client fully mirrored when nothing had been written.
     """
-    expected = expected_artifacts(session)
+    expected = expected_artifacts(session, suffix)
     if not expected or not folder:
         return []
     base = Path(folder).expanduser()
@@ -175,5 +183,5 @@ def sessions_for_client(sessions, client: str) -> list:
         return []
     return [
         s for s in sessions
-        if normalize_client(_field(s, "client", "client") or "") == key
+        if normalize_client(field(s, "client", "client") or "") == key
     ]
