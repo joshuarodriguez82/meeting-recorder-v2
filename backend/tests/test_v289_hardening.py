@@ -316,6 +316,8 @@ def test_concurrent_push_session_serializes_without_duplicates(tmp_path, monkeyp
             if name == "use_tool"
             else "ok"
         )
+        if body["params"]["arguments"].get("name") == "list_sessions":
+            reply = '{"items": []}'
         return _FakeResp(
             json.dumps(
                 {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": reply}]}}
