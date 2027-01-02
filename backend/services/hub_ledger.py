@@ -2,10 +2,10 @@
 What each meeting has already sent to the Context Hub.
 
 Sending is repeated all the time: "Send past meetings" goes over every
-meeting, a meeting is processed again, a push is cut off half-way. The hub
-has no way to say that it has something already, so a record or task sent
-twice is there twice. Each meeting therefore keeps a note of
-what it sent, beside it in the recordings folder:
+meeting, a meeting is processed again, a push is cut off half-way. Each
+meeting therefore keeps a note of what it sent, beside it in the recordings
+folder. Without it everything would go again each time; the hub knows a
+repeat by its id, but not what was sent before 3.0.4, which had none:
 
     session_<id>.hub.json
     {"<workspace>/<project>": {"session": "...", "tasks": [...],

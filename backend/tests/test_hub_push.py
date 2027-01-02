@@ -141,6 +141,11 @@ def _patch_http(monkeypatch, handler):
     return calls
 
 
+def _nothing_there_yet(req, payload):
+    listing = payload["params"]["arguments"].get("name") == "list_sessions"
+    return _rpc_ok('{"items": []}' if listing else "Saved OK")
+
+
 def _sample_session(session_id: str = "SESS0001") -> Session:
     s = Session(session_id)
     s.display_name = "Acme Cutover Readiness"
@@ -216,7 +221,7 @@ def test_push_session_sends_structured_extraction_and_never_raw_transcript(tmp_p
         project_id="P-10",
         token=TOKEN,
     )
-    calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok("Saved OK"))
+    calls = _patch_http(monkeypatch, _nothing_there_yet)
     session = _sample_session()
 
     result = svc.push_session(session)
@@ -225,14 +230,15 @@ def test_push_session_sends_structured_extraction_and_never_raw_transcript(tmp_p
     assert result["tasks_created"] == 1  # only the open action item
 
     tool_names = [c["body"]["params"]["name"] for c in calls]
-    assert tool_names == ["record_session", "create_task"]
+    # Nothing is noted of it, so the hub is asked what it has.
+    assert tool_names == ["use_tool", "record_session", "create_task"]
     for c in calls:
         assert c["url"] == "https://hub.example.com/mcp"
         assert c["headers"].get("Authorization") == f"Bearer {TOKEN}"
         wire = json.dumps(c["body"])
         assert "SECRET_RAW_TRANSCRIPT_LINE_NEVER_PUSH" not in wire
 
-    rec_args = calls[0]["body"]["params"]["arguments"]
+    rec_args = calls[1]["body"]["params"]["arguments"]
     assert rec_args["workspace_id"] == "ws-personal"
     assert rec_args["project_id"] == "P-10"
     assert rec_args["kind"] == "meeting"
@@ -365,11 +371,14 @@ def test_partial_failure_retry_never_duplicates_completed_steps(tmp_path, fake_s
         ActionItem(text="Task one", owner="Jane Doe", status="open"),
         ActionItem(text="Task two", owner="John Roe", status="open"),
     ]
-    attempt_calls = []
+    attempt_calls, tried = [], []
 
     def fail_third(req, payload):
         tool = payload["params"]["name"]
+        if tool == "use_tool":
+            return _nothing_there_yet(req, payload)
         attempt_calls.append(tool)
+        tried.append(payload["params"]["arguments"]["external_id"])
         if len(attempt_calls) == 3:
             raise urllib.error.HTTPError(
                 req.full_url, 503, "Service Unavailable", {},
@@ -384,15 +393,16 @@ def test_partial_failure_retry_never_duplicates_completed_steps(tmp_path, fake_s
     assert attempt_calls == ["record_session", "create_task", "create_task"]
 
     # Retry: must NOT call record_session or task 0 again.
-    # Task 1 may have arrived, so it is looked for before it is sent.
-    retry_calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok(
-        "No matching tasks." if payload["params"]["name"] == "use_tool" else "OK"))
+    # Task 1 may have arrived, so it goes with the id it had: the hub then
+    # makes no second one.
+    first_id = tried[-1]
+    retry_calls = _patch_http(monkeypatch, lambda req, payload: _rpc_ok("OK"))
     res = svc.push_session(session)
     assert res["skipped"] is False
     params = [c["body"]["params"] for c in retry_calls]
-    assert [p["name"] for p in params] == ["use_tool", "create_task"]
-    assert params[0]["arguments"]["name"] == "list_tasks"
-    assert params[1]["arguments"]["title"] == "Task two"
+    assert [p["name"] for p in params] == ["create_task"]
+    assert params[0]["arguments"]["title"] == "Task two"
+    assert params[0]["arguments"]["external_id"] == first_id
 
 
 def test_pull_uses_short_timeout_and_caches_by_scope(tmp_path, fake_secrets, monkeypatch):
